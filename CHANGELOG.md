@@ -7,7 +7,8 @@
 - Connections to xrdp no longer fail with "invalid RDP Share Data Header".
   xrdp sends the PDU length in a Share Data Header's `compressedLength` for
   data that is not compressed, where Windows sends zero; the field is now
-  ignored unless the data is compressed, which is still refused.
+  ignored unless the data is compressed, which is still refused. Thanks to
+  @vchaindz for the fix (#13).
 
 ### Additions
 
