@@ -227,22 +227,23 @@ import Testing
     }
 }
 
-@Test func shareDataRejectsCompressedLengthWithoutCompressionFlags() throws {
-    #expect(throws: RDPDecodeError.invalidShareDataHeader) {
-        try RDPShareDataPDU.parseIfPresent(fromTPKT: shareDataPacket(
-            type: 0x24,
-            compressedLength: 1,
-            payload: Data()
-        ))
-    }
-    #expect(throws: RDPDecodeError.invalidShareDataHeader) {
-        try RDPShareDataPDU.parseIfPresent(fromTPKT: shareDataPacket(
-            type: 0x24,
-            compressedType: 0x01,
-            compressedLength: 1,
-            payload: Data()
-        ))
-    }
+@Test func shareDataIgnoresCompressedLengthWithoutCompressionFlag() throws {
+    // xrdp's Synchronize PDU: compressedLength repeats the PDU length, 22.
+    let synchronize = try #require(try RDPShareDataPDU.parseIfPresent(fromTPKT: shareDataPacket(
+        type: 0x1F,
+        compressedLength: 22,
+        payload: Data([0x01, 0x00, 0xEA, 0x03])
+    )))
+    #expect(synchronize.pduType2 == 0x1F)
+    #expect(synchronize.compressedLength == 22)
+
+    // A compression package named without PACKET_COMPRESSED compresses nothing.
+    #expect(try RDPShareDataPDU.parseIfPresent(fromTPKT: shareDataPacket(
+        type: 0x24,
+        compressedType: 0x01,
+        compressedLength: 1,
+        payload: Data()
+    )) != nil)
 }
 
 @Test func shareDataRejectsInvalidCompressionTypeBits() throws {

@@ -509,7 +509,7 @@ struct RDPShareDataPDU: Equatable, Sendable {
         let pduType2 = try cursor.readUInt8()
         let compressedType = try cursor.readUInt8()
         let compressedLength = try cursor.readLittleEndianUInt16()
-        try validateCompressionFields(compressedType: compressedType, compressedLength: compressedLength)
+        try validateCompressionFields(compressedType: compressedType)
         let payloadLength = Int(totalLength) - RDPShareHeaderLength.data
         guard payloadLength >= 0, payloadLength <= cursor.remaining else {
             throw RDPDecodeError.invalidShareDataHeader
@@ -588,7 +588,10 @@ struct RDPShareDataPDU: Equatable, Sendable {
         }
     }
 
-    private static func validateCompressionFields(compressedType: UInt8, compressedLength: UInt16) throws {
+    /// `compressedLength` is not validated: it only describes compressed
+    /// data, which is refused here, and xrdp sends the PDU length in it for
+    /// data that is not compressed, where Windows sends zero.
+    private static func validateCompressionFields(compressedType: UInt8) throws {
         let compressionPackage = compressedType & 0x0F
         let reservedFlags = compressedType & 0x10
 
@@ -596,9 +599,6 @@ struct RDPShareDataPDU: Equatable, Sendable {
             throw RDPDecodeError.invalidShareDataHeader
         }
         guard compressedType & 0x20 == 0 else {
-            throw RDPDecodeError.invalidShareDataHeader
-        }
-        guard compressedLength == 0 else {
             throw RDPDecodeError.invalidShareDataHeader
         }
     }
