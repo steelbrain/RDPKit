@@ -228,13 +228,18 @@ import Testing
 }
 
 @Test func shareDataIgnoresCompressedLengthWithoutCompressionFlag() throws {
-    // xrdp's Synchronize PDU: compressedLength repeats the PDU length, 22.
-    let synchronize = try #require(try RDPShareDataPDU.parseIfPresent(fromTPKT: shareDataPacket(
-        type: 0x1F,
-        compressedLength: 22,
-        payload: Data([0x01, 0x00, 0xEA, 0x03])
-    )))
+    // The Server Synchronize PDU xrdp 0.10.1 sent: uncompressedLength and
+    // compressedLength both repeat the PDU length, 22.
+    let xrdpSynchronize = Data([
+        0x16, 0x00, 0x17, 0x00, 0xEE, 0x03, 0xEA, 0x03, 0x01, 0x00, 0x00, 0x01,
+        0x16, 0x00, 0x1F, 0x00, 0x16, 0x00, 0x01, 0x00, 0xEA, 0x03
+    ])
+    let synchronize = try #require(try RDPShareDataPDU.parseIfPresent(
+        fromTPKT: mcsSendDataIndication(channelID: 1003, userData: xrdpSynchronize)
+    ))
     #expect(synchronize.pduType2 == 0x1F)
+    #expect(synchronize.compressedType == 0)
+    #expect(synchronize.uncompressedLength == 22)
     #expect(synchronize.compressedLength == 22)
 
     // A compression package named without PACKET_COMPRESSED compresses nothing.

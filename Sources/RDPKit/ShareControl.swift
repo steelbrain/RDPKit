@@ -590,7 +590,8 @@ struct RDPShareDataPDU: Equatable, Sendable {
 
     /// `compressedLength` is not validated: it only describes compressed
     /// data, which is refused here, and xrdp sends the PDU length in it for
-    /// data that is not compressed, where Windows sends zero.
+    /// data that is not compressed (its `xrdp_rdp_send_data_from_channel`,
+    /// seen on the wire from xrdp 0.10.1), where Windows sends zero.
     private static func validateCompressionFields(compressedType: UInt8) throws {
         let compressionPackage = compressedType & 0x0F
         let reservedFlags = compressedType & 0x10
