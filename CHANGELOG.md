@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0
+
 ### Compatibility and fixes
 
 - Connections to xrdp no longer fail with "invalid RDP Share Data Header".
