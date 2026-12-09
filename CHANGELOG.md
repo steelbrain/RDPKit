@@ -9,6 +9,10 @@
   reasonable time" on the size estimate for a graphics update held until its
   frame ends; the sum is now split into named parts. Thanks to @nhfruchter for
   the fix (#14).
+- RDPKit requires Swift 6.2: `Package.swift` declares
+  `swift-tools-version: 6.2`, so an older Swift names the version it needs
+  instead of failing to compile. CI builds with Swift 6.2 (Xcode 26.3) as well
+  as Xcode 26.6.
 
 ## 0.10.0
 
