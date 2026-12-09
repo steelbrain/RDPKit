@@ -1,16 +1,22 @@
 #!/bin/sh
 # The checks .github/workflows/ci.yml runs; each CI step calls this script.
 #
-#   Scripts/ci.sh                    every check, in CI's order
+#   Scripts/ci.sh                    every check but swift-6.2, in CI's order
 #   Scripts/ci.sh lint | test | example-tests | example-builds
 #   Scripts/ci.sh platform <name>    build RDPKit for iOS, tvOS, Mac Catalyst or visionOS
+#   Scripts/ci.sh swift-6.2          build RDPKit, its tests and the examples with Xcode 26.3
 #
-# Every check uses the Xcode CI uses, the macos-26 runner's default: a newer
-# Swift accepts code that it rejects, such as a Data.withUnsafeBytes closure
-# whose parameter type is left to inference.
+# Every other check uses the Xcode CI uses, the macos-26 runner's default: a
+# newer Swift accepts code that it rejects, such as a Data.withUnsafeBytes
+# closure whose parameter type is left to inference. swift-6.2 uses Xcode 26.3,
+# also on the runner, whose Swift 6.2.4 gives up type-checking some long
+# expressions that the default's Swift accepts.
 set -eu
 
-xcode_version=26.6
+case "${1:-}" in
+    swift-6.2) xcode_version=26.3 ;;
+    *) xcode_version=26.6 ;;
+esac
 
 cd "$(dirname "$0")/.."
 
@@ -35,7 +41,7 @@ scratch=".build/xcode-$xcode_version"
 examples_scratch="Examples/.build/xcode-$xcode_version"
 
 usage() {
-    echo "usage: $0 [lint | test | example-tests | example-builds | platform <name>]" >&2
+    echo "usage: $0 [lint | test | example-tests | example-builds | platform <name> | swift-6.2]" >&2
     exit 64
 }
 
@@ -69,6 +75,10 @@ check() {
         platform)
             [ $# -eq 2 ] || usage
             platform "$2"
+            ;;
+        swift-6.2)
+            swift build --build-tests --scratch-path "$scratch"
+            swift build --package-path Examples --build-tests --scratch-path "$examples_scratch"
             ;;
         *)
             usage

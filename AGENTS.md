@@ -55,6 +55,9 @@ Suggested checks:
 - Everything CI runs, with CI's Xcode (26.6): `Scripts/ci.sh`. Run it before
   code reaches `main`: the default Xcode's newer Swift accepts code that CI's
   rejects. `Scripts/ci.sh test` or `Scripts/ci.sh platform iOS` runs one part.
+- The Swift 6.2 build CI also runs, with Xcode 26.3: `Scripts/ci.sh swift-6.2`.
+  Its Swift 6.2.4 gives up type-checking some long expressions that 26.6's
+  accepts.
 - Library behavior: `swift test`
 - Swift style gate: `swiftlint lint --strict`
 - Example app and tool builds:

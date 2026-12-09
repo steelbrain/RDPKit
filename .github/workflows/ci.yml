@@ -36,6 +36,18 @@ jobs:
       - name: Build example apps and tools
         run: Scripts/ci.sh example-builds
 
+  swift-6-2:
+    name: Swift 6.2 build
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Build RDPKit, its tests and the examples with Xcode 26.3
+        run: Scripts/ci.sh swift-6.2
+
   apple-platforms:
     name: ${{ matrix.name }} build
     runs-on: macos-26
