@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Compatibility and fixes
+
+- RDPKit builds with Swift 6.2 again. Since 0.7.0, Swift 6.2.4 (Xcode 26.3)
+  stopped with "the compiler is unable to type-check this expression in
+  reasonable time" on the size estimate for a graphics update held until its
+  frame ends; the sum is now split into named parts. Thanks to @nhfruchter for
+  the fix (#14).
+
 ## 0.10.0
 
 ### Compatibility and fixes
