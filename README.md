@@ -21,7 +21,7 @@ and networking primitives instead of FreeRDP.
 ## Requirements
 
 - macOS 13.0+, iOS 17.0+, tvOS 17.0+, Mac Catalyst 17.0+, or visionOS 1.0+
-- Swift 6.0+
+- Swift 6.2+
 - macOS 14.0+ for the SwiftPM example app and diagnostic tools
 
 ## Installation
