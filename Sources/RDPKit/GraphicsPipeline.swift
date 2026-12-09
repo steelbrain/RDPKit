@@ -626,14 +626,18 @@ enum RDPPendingGraphicsUpdate {
     var byteCount: Int {
         switch self {
         case let .frame(frame), let .resolved(frame):
-            (frame.decodedBitmapData?.count ?? 0) + frame.encodedVideoData.count
-                + (frame.auxiliaryEncodedVideoData?.count ?? 0)
-                + (frame.regionRects.count + frame.auxiliaryRegionRects.count) * MemoryLayout<RDPFrameRect>.stride
-                + (frame.surfaceCopy?.blocks.count ?? 0) * MemoryLayout<RDPGraphicsSurfaceCopy.Block>.stride
+            let bitmapBytes = frame.decodedBitmapData?.count ?? 0
+            let videoBytes = frame.encodedVideoData.count
+            let auxiliaryVideoBytes = frame.auxiliaryEncodedVideoData?.count ?? 0
+            let regionRectCount = frame.regionRects.count + frame.auxiliaryRegionRects.count
+            let regionBytes = regionRectCount * MemoryLayout<RDPFrameRect>.stride
+            let copyBlockCount = frame.surfaceCopy?.blocks.count ?? 0
+            let copyBlockBytes = copyBlockCount * MemoryLayout<RDPGraphicsSurfaceCopy.Block>.stride
+            return bitmapBytes + videoBytes + auxiliaryVideoBytes + regionBytes + copyBlockBytes
         case let .stagedVideoCopy(copy):
-            copy.destinationPoints.count * MemoryLayout<RDPGFXPoint16>.stride
+            return copy.destinationPoints.count * MemoryLayout<RDPGFXPoint16>.stride
         case .deletedSurface, .evictedCacheSlot:
-            0
+            return 0
         }
     }
 
