@@ -1573,7 +1573,7 @@ final class PasteboardClipboardTests: XCTestCase {
         // Its size, then two ranges: the second may ask for 1 MiB.
         XCTAssertEqual(server.fileRequestCount, 3)
         XCTAssertEqual(requests.value.map(\.isSizeRequest), [true, false, false])
-        XCTAssertEqual(requests.value.dropFirst().map(\.position), [0, 512 * 1024])
+        XCTAssertEqual(requests.value.dropFirst().map(\.position), [0, 512 * 1024] as [UInt64])
         XCTAssertEqual(requests.value.dropFirst().map(\.byteCount), [512 * 1024, 1_500_000 - 512 * 1024])
         let fileURL = try XCTUnwrap(copiedFileURL())
         XCTAssertEqual(

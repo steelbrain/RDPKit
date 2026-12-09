@@ -1320,17 +1320,20 @@ private let rightOptionFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierF
         .unicode(codeUnit: 0xE1, isReleased: false),
         .unicode(codeUnit: 0xE1, isReleased: true),
     ]
-    #expect(input.events == altE + keyAPress + composedA
-        + altE + [.keyboard(scancode: returnKey, isReleased: false), .keyboard(scancode: returnKey, isReleased: true)]
-        + [
+    let expected: [[RDPSlowPathInputEvent]] = [
+        altE, keyAPress, composedA,
+        altE, [.keyboard(scancode: returnKey, isReleased: false), .keyboard(scancode: returnKey, isReleased: true)],
+        [
             .keyboard(scancode: rightAlt, isReleased: false),
             .keyboard(scancode: leftArrow, isReleased: false),
             .keyboard(scancode: leftArrow, isReleased: true),
             .keyboard(scancode: keyE, isReleased: false),
             .keyboard(scancode: keyE, isReleased: true),
             .keyboard(scancode: rightAlt, isReleased: true),
-        ] + keyAPress
-        + altE + composedA)
+        ], keyAPress,
+        altE, composedA,
+    ]
+    #expect(input.events == Array(expected.joined()))
 }
 
 /// US left Option-E goes as Alt-E, and macOS spends right Option-E after it on that dead key's
@@ -1519,13 +1522,16 @@ private let rightOptionFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierF
     // A key with no scancode sends nothing.
     try press(kVK_ANSI_KeypadClear, "\u{F739}", "\u{F739}")
 
-    #expect(input.events == [.keyboard(scancode: rightAlt, isReleased: false)]
-        + scancodes(0x26)
-        + [.keyboard(scancode: rightAlt, isReleased: true)]
-        + scancodes(0x0D, 0x12, 0x0D, 0x1C, 0x10)
-        + [.keyboard(scancode: leftShift, isReleased: false)]
-        + scancodes(0x10)
-        + [.keyboard(scancode: leftShift, isReleased: true)])
+    let expected: [[RDPSlowPathInputEvent]] = [
+        [.keyboard(scancode: rightAlt, isReleased: false)],
+        scancodes(0x26),
+        [.keyboard(scancode: rightAlt, isReleased: true)],
+        scancodes(0x0D, 0x12, 0x0D, 0x1C, 0x10),
+        [.keyboard(scancode: leftShift, isReleased: false)],
+        scancodes(0x10),
+        [.keyboard(scancode: leftShift, isReleased: true)],
+    ]
+    #expect(input.events == Array(expected.joined()))
 }
 
 /// Left Option goes as Alt at once, for shortcuts; right Option goes as Alt ahead of a key it
