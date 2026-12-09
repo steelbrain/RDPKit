@@ -587,8 +587,9 @@ import Testing
         let overBlack = try [UInt8](#require(pointer.drawnOverBlack))
         let overWhite = try [UInt8](#require(pointer.drawnOverWhite))
         // A pixel Windows draws darker over white than over black XORs the screen.
-        let xors = (0 ..< pointer.width * pointer.height).map { index in
-            (index * 3 ..< index * 3 + 3).contains { overWhite[$0] < overBlack[$0] }
+        let xors = (0 ..< pointer.width * pointer.height).map { (index: Int) -> Bool in
+            let channels = index * 3 ..< index * 3 + 3
+            return channels.contains { overWhite[$0] < overBlack[$0] }
         }
         #expect(bitmap.hotSpot == RDPRemotePoint(x: pointer.hotSpot[0], y: pointer.hotSpot[1]))
         for index in xors.indices {
@@ -598,21 +599,18 @@ import Testing
                 #expect(ours == black, "\(pointer.name) pixel \(index)")
             } else if ours == white, windows.0.allSatisfy({ $0 == 0 }), windows.1.allSatisfy({ $0 == 0xff }) {
                 let (row, column) = index.quotientAndRemainder(dividingBy: pointer.width)
-                #expect(
-                    (max(row - 1, 0) ... min(row + 1, pointer.height - 1)).contains { neighborRow in
-                        (max(column - 1, 0) ... min(column + 1, pointer.width - 1)).contains {
-                            xors[neighborRow * pointer.width + $0]
-                        }
-                    },
-                    "\(pointer.name) pixel \(index)"
-                )
+                let rows: ClosedRange<Int> = max(row - 1, 0) ... min(row + 1, pointer.height - 1)
+                let columns: ClosedRange<Int> = max(column - 1, 0) ... min(column + 1, pointer.width - 1)
+                let isNextToXOR = rows.contains { neighborRow in
+                    columns.contains { xors[neighborRow * pointer.width + $0] }
+                }
+                #expect(isNextToXOR, "\(pointer.name) pixel \(index)")
             } else {
                 // Premultiplied colors drawn over black, then over white.
                 #expect(Array(windows.0) == Array(ours[0 ..< 3]), "\(pointer.name) pixel \(index)")
-                #expect(
-                    windows.1.map(Int.init) == ours[0 ..< 3].map { Int($0) + 0xff - Int(ours[3]) },
-                    "\(pointer.name) pixel \(index)"
-                )
+                let windowsOverWhite: [Int] = windows.1.map { Int($0) }
+                let oursOverWhite: [Int] = ours[0 ..< 3].map { Int($0) + 0xff - Int(ours[3]) }
+                #expect(windowsOverWhite == oursOverWhite, "\(pointer.name) pixel \(index)")
             }
         }
     }

@@ -3428,8 +3428,9 @@ private enum MockKRDPFixtures {
         guard let layout = try RDPDisplayControlMonitorLayoutPDU.parseIfPresent(from: payload) else {
             return nil
         }
-        let primary = layout.monitors.first { $0.flags & RDPDisplayControlMonitorFlags.primary != 0 }
-            ?? layout.monitors[0]
+        let primary: RDPDisplayControlMonitorLayout = layout.monitors.first(where: {
+            $0.flags & RDPDisplayControlMonitorFlags.primary != 0
+        }) ?? layout.monitors[0]
         return MockDisplayControlLayoutSummary(
             monitorCount: UInt32(layout.monitors.count),
             primaryWidth: primary.width,
