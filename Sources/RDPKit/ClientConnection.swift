@@ -306,6 +306,13 @@ final class RDPClientConnection {
         return finishReport()
     }
 
+    /// Clears a previously recorded failure so a subsequent `failedReport`/`thrownError`
+    /// replaces it (for example, when `onServerRedirection` throws after a redirection PDU).
+    func clearRecordedFailure() {
+        report.error = nil
+        report.failure = nil
+    }
+
     /// Ends the attempt with `error` as the reason, for `run` after a thrown
     /// negotiation error.
     func failedReport(_ error: Error) -> RDPConnectionReport {
