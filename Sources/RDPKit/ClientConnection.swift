@@ -231,12 +231,20 @@ final class RDPClientConnection {
             callbacks: callbacks,
             onAttempt: { report.noteConnectAttempt($0, nextAttemptDate: $1) }
         ) {
-            try RDPTransport.connect(
-                host: configuration.host,
-                port: configuration.port,
-                timeoutSeconds: configuration.timeoutSeconds,
-                callbacks: callbacks
-            )
+            if let webSocket = configuration.webSocketTransport {
+                try RDPTransport.connectWebSocket(
+                    webSocket,
+                    timeoutSeconds: configuration.timeoutSeconds,
+                    callbacks: callbacks
+                )
+            } else {
+                try RDPTransport.connect(
+                    host: configuration.host,
+                    port: configuration.port,
+                    timeoutSeconds: configuration.timeoutSeconds,
+                    callbacks: callbacks
+                )
+            }
         }
         self.transport = transport
         let request = configuration.connectionRequest
