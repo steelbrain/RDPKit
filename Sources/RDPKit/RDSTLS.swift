@@ -3,11 +3,18 @@ import Foundation
 /// What a client authenticates with by RDSTLS after a Server Redirection whose
 /// Password field is PK-encrypted: the redirection's GUID, user name, domain and
 /// Password field, the last sent as the redirection gave it.
-struct RDPRDSTLSPasswordCredentials: Equatable, Sendable {
-    var redirectionGuid: Data
-    var username: String
-    var domain: String
-    var password: Data
+public struct RDPRDSTLSPasswordCredentials: Equatable, Sendable {
+    public var redirectionGuid: Data
+    public var username: String
+    public var domain: String
+    public var password: Data
+
+    public init(redirectionGuid: Data, username: String, domain: String, password: Data) {
+        self.redirectionGuid = redirectionGuid
+        self.username = username
+        self.domain = domain
+        self.password = password
+    }
 }
 
 /// The RDSTLS PDUs a client sends and reads, version 1 with password

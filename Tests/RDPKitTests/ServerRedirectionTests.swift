@@ -672,3 +672,212 @@ extension RDPServerRedirectionPDU {
     #expect(report("host.example:99999").targetHost == "host.example:99999")
     #expect(!report("host.example:3390").redirectionNamedHost)
 }
+
+@Test func serverRedirectionCopiesAllFieldsFromPDU() {
+    var pdu = RDPServerRedirectionPDU(
+        channelID: 1003,
+        sessionID: 42,
+        flags: [
+            .targetFQDN,
+            .targetNetAddress,
+            .targetNetBIOSName,
+            .targetNetAddresses,
+            .loadBalanceInfo,
+            .username,
+            .domain,
+            .password,
+            .passwordIsPKEncrypted,
+            .redirectionGuid,
+            .targetCertificate,
+            .noRedirect,
+        ]
+    )
+    pdu.targetFQDN = "host.example.com"
+    pdu.targetNetAddress = "192.0.2.10"
+    pdu.targetNetBIOSName = "HOST01"
+    pdu.targetNetAddresses = ["192.0.2.10", "192.0.2.11"]
+    pdu.loadBalanceInfo = Data("Cookie: msts=1234\r\n".utf8)
+    pdu.username = "alice"
+    pdu.domain = "CORP"
+    pdu.passwordCookie = Data([0x01, 0x02, 0x03])
+    pdu.redirectionGuid = Data([0xAA, 0xBB])
+    pdu.targetCertificate = Data([0x30, 0x82])
+
+    let redirection = RDPServerRedirection(pdu)
+    #expect(redirection.sessionID == 42)
+    #expect(redirection.targetHost == pdu.targetHost)
+    #expect(redirection.targetFQDN == "host.example.com")
+    #expect(redirection.targetNetAddress == "192.0.2.10")
+    #expect(redirection.targetNetBIOSName == "HOST01")
+    #expect(redirection.targetNetAddresses == ["192.0.2.10", "192.0.2.11"])
+    #expect(redirection.loadBalanceInfo == Data("Cookie: msts=1234\r\n".utf8))
+    #expect(redirection.routingToken == pdu.routingToken)
+    #expect(redirection.username == "alice")
+    #expect(redirection.domain == "CORP")
+    #expect(redirection.passwordCookie == Data([0x01, 0x02, 0x03]))
+    #expect(redirection.passwordIsPKEncrypted)
+    #expect(redirection.redirectionGuid == Data([0xAA, 0xBB]))
+    #expect(redirection.targetCertificate == Data([0x30, 0x82]))
+    #expect(redirection.noRedirect)
+}
+
+@Test func onServerRedirectionReplacesDefaultTCPRedirect() throws {
+    let targetServer = try MockKRDPServer()
+    defer { targetServer.stop() }
+    let targetPort = targetServer.port
+
+    let redirectingServer = try MockKRDPServer(
+        .init(redirectionBehavior: .redirectInsteadOfDemandActive)
+    )
+    defer { redirectingServer.stop() }
+
+    let observedRedirection = Locked<RDPServerRedirection?>(nil)
+    let config = RDPConnectionConfiguration(
+        host: "127.0.0.1",
+        port: redirectingServer.port,
+        credentials: RDPCredentials(username: "rdp-user", password: "secret"),
+        timeoutSeconds: 10,
+        hideCertificateWarnings: true,
+        graphicsFrameCaptureLimit: 1,
+        clipboardEnabled: false
+    )
+
+    let report = RDPSessionClient().run(
+        configuration: config,
+        onServerRedirection: { current, redirection in
+            observedRedirection.withLock { $0 = redirection }
+            var next = current
+            next.host = "127.0.0.1"
+            next.port = targetPort
+            next.redirectionRoutingToken = redirection.routingToken
+            next.redirectionSessionID = redirection.sessionID
+            next.redirectionPasswordCookie = redirection.passwordCookie
+            next.redirectionDepth = current.redirectionDepth + 1
+            return next
+        }
+    )
+    let redirection = try #require(observedRedirection.value)
+    #expect(redirection.loadBalanceInfo != nil)
+    #expect(report.status == "success")
+    #expect(report.redirectionDepth == 1)
+    #expect(report.targetPort == targetPort)
+    #expect(report.rdpGraphicsFirstFrame?.codecName == "avc420")
+}
+
+@Test func onServerRedirectionReturningNilStopsFollowingRedirect() throws {
+    let redirectingServer = try MockKRDPServer(
+        .init(redirectionBehavior: .redirectInsteadOfDemandActive)
+    )
+    defer { redirectingServer.stop() }
+
+    let calls = Locked(0)
+    let config = RDPConnectionConfiguration(
+        host: "127.0.0.1",
+        port: redirectingServer.port,
+        credentials: RDPCredentials(username: "rdp-user", password: "secret"),
+        timeoutSeconds: 10,
+        hideCertificateWarnings: true,
+        graphicsFrameCaptureLimit: 1,
+        clipboardEnabled: false
+    )
+
+    let report = RDPSessionClient().run(
+        configuration: config,
+        onServerRedirection: { _, _ in
+            calls.withLock { $0 += 1 }
+            return nil
+        }
+    )
+    #expect(calls.value == 1)
+    #expect(report.redirectionDepth == 0)
+    #expect(redirectingServer.transcript.value.requestedProtocols.count == 1)
+}
+
+@Test func onServerRedirectionThrowingFailsRunAndConnect() throws {
+    struct BrokerFailure: Error, CustomStringConvertible {
+        var description: String { "broker re-orchestration failed" }
+    }
+
+    let redirectingServer = try MockKRDPServer(
+        .init(redirectionBehavior: .redirectInsteadOfDemandActive)
+    )
+    defer { redirectingServer.stop() }
+
+    let config = RDPConnectionConfiguration(
+        host: "127.0.0.1",
+        port: redirectingServer.port,
+        credentials: RDPCredentials(username: "rdp-user", password: "secret"),
+        timeoutSeconds: 10,
+        hideCertificateWarnings: true,
+        graphicsFrameCaptureLimit: 1,
+        clipboardEnabled: false
+    )
+
+    let report = RDPSessionClient().run(
+        configuration: config,
+        onServerRedirection: { _, _ in
+            throw BrokerFailure()
+        }
+    )
+    #expect(report.status == "failure")
+    #expect(report.error?.contains("broker re-orchestration failed") == true)
+
+    let secondServer = try MockKRDPServer(
+        .init(redirectionBehavior: .redirectInsteadOfDemandActive)
+    )
+    defer { secondServer.stop() }
+    var secondConfig = config
+    secondConfig.port = secondServer.port
+    #expect {
+        _ = try RDPSessionClient().connect(
+            configuration: secondConfig,
+            onServerRedirection: { _, _ in
+                throw BrokerFailure()
+            }
+        )
+    } throws: { error in
+        String(describing: error).contains("broker re-orchestration failed")
+    }
+}
+
+@Test func onServerRedirectionEnforcesRedirectionDepthLimit() throws {
+    let server = try MockKRDPServer(
+        .init(redirectionBehavior: .redirectLikeGnomeHandover, gnomeHandoverCount: 3)
+    )
+    defer { server.stop() }
+
+    let calls = Locked(0)
+    let config = RDPConnectionConfiguration(
+        host: "127.0.0.1",
+        port: server.port,
+        credentials: RDPCredentials(username: "rdp-user", password: "secret"),
+        timeoutSeconds: 10,
+        hideCertificateWarnings: true,
+        graphicsFrameCaptureLimit: 1,
+        clipboardEnabled: false
+    )
+
+    let report = RDPSessionClient().run(
+        configuration: config,
+        onServerRedirection: { current, redirection in
+            calls.withLock { $0 += 1 }
+            var next = current
+            // Deliberately do not bump redirectionDepth; RDPSessionClient must enforce it.
+            next.redirectionRoutingToken = redirection.routingToken
+            next.redirectionSessionID = redirection.sessionID
+            next.redirectionPasswordCookie = redirection.passwordCookie
+            if let password = redirection.passwordCookie, redirection.passwordIsPKEncrypted {
+                next.redirectionRDSTLSCredentials = RDPRDSTLSPasswordCredentials(
+                    redirectionGuid: redirection.redirectionGuid ?? Data(),
+                    username: redirection.username ?? current.credentials?.username ?? "",
+                    domain: redirection.domain ?? current.credentials?.domain ?? "",
+                    password: password
+                )
+            }
+            return next
+        }
+    )
+    #expect(calls.value == 2)
+    #expect(report.redirectionDepth == 2)
+    #expect(server.transcript.value.requestedProtocols.count == 3)
+}

@@ -123,21 +123,21 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// characters ([MS-RDPBCGR] 2.2.1.3.2). Control characters are dropped and a longer
     /// name is cut; with nothing left it is "RDPKIT".
     public var clientName: String
-    var redirectionRoutingToken: Data?
-    var redirectionSessionID: UInt32?
-    var redirectionPasswordCookie: Data?
+    public var redirectionRoutingToken: Data?
+    public var redirectionSessionID: UInt32?
+    public var redirectionPasswordCookie: Data?
     /// Set after a Server Redirection that names a user or domain when no credentials are
     /// configured, such as on a server without Network Level Authentication where the user
     /// signed in at its logon screen: the Client Info PDU sends ``redirectionPasswordCookie``
     /// with this user name and domain. Its password is empty, and CredSSP never uses it.
-    var redirectionUser: RDPCredentials?
+    public var redirectionUser: RDPCredentials?
     /// Set after a Server Redirection whose password is PK-encrypted: the reconnect offers
     /// RDSTLS beside TLS and CredSSP, and authenticates with these when the target selects it.
-    var redirectionRDSTLSCredentials: RDPRDSTLSPasswordCredentials?
-    var redirectionDepth: Int
+    public var redirectionRDSTLSCredentials: RDPRDSTLSPasswordCredentials?
+    public var redirectionDepth: Int
     /// Set once a Server Redirection named the host to connect to, rather than only a routing
     /// token for the configured one.
-    var redirectionNamedHost = false
+    public var redirectionNamedHost = false
     /// Set when the run connects again after the server's licensing failed with the stored
     /// license: neither `storedClientLicense` nor the provider's is presented.
     var omitsStoredClientLicense = false
