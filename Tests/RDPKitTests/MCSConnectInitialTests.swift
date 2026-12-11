@@ -233,6 +233,21 @@ import Testing
     #expect(cluster.littleEndianUInt32(at: 8) == 0x1234_5678)
 }
 
+@Test func clientClusterDataDoesNotSetSessionIDValidFlagForSessionZero() {
+    let cluster = MCSConnectInitialPDU(configuration: MCSConnectInitialConfiguration(
+        redirectedSessionID: 0
+    )).encodedClientClusterData()
+
+    #expect(cluster == Data([
+        0x04, 0xC0, 0x0C, 0x00,
+        0x0D, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+    ]))
+    #expect(cluster.littleEndianUInt32(at: 4) & 0x0000_0001 != 0)
+    #expect(cluster.littleEndianUInt32(at: 4) & 0x0000_0002 == 0)
+    #expect(cluster.littleEndianUInt32(at: 8) == 0)
+}
+
 @Test func staticVirtualChannelOptionsMatchWindowsCompatibleDefaults() {
     #expect(RDPStaticVirtualChannel.drdynvc.options == 0xC080_0000)
     // 0.1.0 cliprdr: initialized | encryptRDP | compressRDP
