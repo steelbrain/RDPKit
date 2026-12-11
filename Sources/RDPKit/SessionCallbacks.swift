@@ -127,6 +127,7 @@ struct RDPSessionCallbacks {
     var onAudioSample: RDPAudioSampleHandler?
     var audioPlaybackDelay: RDPAudioPlaybackDelayHandler?
     var onCertificate: RDPServerCertificateHandler?
+    var onServerRedirection: RDPServerRedirectionHandler?
     var storedClientLicenseProvider: RDPStoredClientLicenseProvider?
     var onClientLicenseIssued: RDPClientLicenseIssuedHandler?
     var onWireReceive: RDPWireReceiveHandler?

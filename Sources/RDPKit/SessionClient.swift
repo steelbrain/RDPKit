@@ -51,6 +51,7 @@ public struct RDPSessionClient: Sendable {
         onAudioSample: RDPAudioSampleHandler? = nil,
         audioPlaybackDelay: RDPAudioPlaybackDelayHandler? = nil,
         onCertificate: RDPServerCertificateHandler? = nil,
+        onServerRedirection: RDPServerRedirectionHandler? = nil,
         storedClientLicenseProvider: RDPStoredClientLicenseProvider? = nil,
         onClientLicenseIssued: RDPClientLicenseIssuedHandler? = nil,
         onWireReceive: RDPWireReceiveHandler? = nil,
@@ -74,6 +75,7 @@ public struct RDPSessionClient: Sendable {
             onAudioSample: onAudioSample,
             audioPlaybackDelay: audioPlaybackDelay,
             onCertificate: onCertificate,
+            onServerRedirection: onServerRedirection,
             storedClientLicenseProvider: storedClientLicenseProvider,
             onClientLicenseIssued: onClientLicenseIssued,
             onWireReceive: onWireReceive,
@@ -111,6 +113,7 @@ public struct RDPSessionClient: Sendable {
         onAudioSample: RDPAudioSampleHandler? = nil,
         audioPlaybackDelay: RDPAudioPlaybackDelayHandler? = nil,
         onCertificate: RDPServerCertificateHandler? = nil,
+        onServerRedirection: RDPServerRedirectionHandler? = nil,
         storedClientLicenseProvider: RDPStoredClientLicenseProvider? = nil,
         onClientLicenseIssued: RDPClientLicenseIssuedHandler? = nil,
         onWireReceive: RDPWireReceiveHandler? = nil,
@@ -134,6 +137,7 @@ public struct RDPSessionClient: Sendable {
             onAudioSample: onAudioSample,
             audioPlaybackDelay: audioPlaybackDelay,
             onCertificate: onCertificate,
+            onServerRedirection: onServerRedirection,
             storedClientLicenseProvider: storedClientLicenseProvider,
             onClientLicenseIssued: onClientLicenseIssued,
             onWireReceive: onWireReceive,
@@ -202,12 +206,34 @@ public struct RDPSessionClient: Sendable {
                 continue
             }
             guard let redirection = connection.redirection,
-                  configuration.redirectionDepth < 2,
-                  let redirected = configuration.redirected(by: redirection)
+                  configuration.redirectionDepth < 2
             else {
                 return report
             }
-            configuration = redirected
+            let redirected: RDPConnectionConfiguration?
+            if let onServerRedirection = callbacks.onServerRedirection {
+                guard !redirection.flags.contains(.noRedirect) else {
+                    return report
+                }
+                do {
+                    redirected = try onServerRedirection(
+                        configuration,
+                        RDPServerRedirection(redirection)
+                    )
+                } catch {
+                    connection.clearRecordedFailure()
+                    return try onConnectionError(connection, error)
+                }
+            } else {
+                redirected = configuration.redirected(by: redirection)
+            }
+            guard var nextConfiguration = redirected else {
+                return report
+            }
+            if nextConfiguration.redirectionDepth <= configuration.redirectionDepth {
+                nextConfiguration.redirectionDepth = configuration.redirectionDepth + 1
+            }
+            configuration = nextConfiguration
         }
     }
 }
