@@ -393,7 +393,7 @@ final class RDPTransport {
     /// True from joining the MCS domain until `disconnect` sends the ultimatum.
     private let owesDisconnectUltimatum: NIOLoopBoundBox<Bool>
 
-    private init(
+    init(
         channel: Channel,
         reader: NIOLoopBound<RDPTransportReader>,
         timeoutSeconds: Int,

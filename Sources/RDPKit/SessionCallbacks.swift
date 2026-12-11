@@ -38,6 +38,17 @@ public typealias RDPInputSessionHandler = @Sendable (RDPInputSession) -> Void
 /// for a keyframe (`RDPDisplayControlSession.resendLayout()`); the session's
 /// `serverMonitors` already hold that frame's monitors.
 public typealias RDPDisplayControlSessionHandler = @Sendable (RDPDisplayControlSession) -> Void
+/// Called when the server opens a custom Dynamic Virtual Channel listed in
+/// ``RDPConnectionConfiguration/customDynamicChannels``, after the client has sent
+/// DYNVC_CREATE_RSP(0).
+public typealias RDPDynamicChannelOpenHandler = @Sendable (RDPDynamicChannelSession) -> Void
+/// Called with each reassembled message received from the server on a custom Dynamic Virtual
+/// Channel.
+public typealias RDPDynamicChannelDataHandler = @Sendable (_ session: RDPDynamicChannelSession, _ data: Data) -> Void
+/// Called when the server closes a custom Dynamic Virtual Channel (DYNVC_CLOSE) or when the
+/// RDP connection ends while the channel is still open. Not called for client-initiated
+/// ``RDPDynamicChannelSession/close()``.
+public typealias RDPDynamicChannelCloseHandler = @Sendable (RDPDynamicChannelSession) -> Void
 public typealias RDPClipboardSessionHandler = @Sendable (RDPClipboardSession) -> Void
 /// Receives the text of a remote copy, with the copy's number, which is higher than that of
 /// every copy, local or remote, before it: an application that hands the copy to another
@@ -117,6 +128,9 @@ struct RDPSessionCallbacks {
     var onRemotePointer: RDPRemotePointerHandler?
     var onInputReady: RDPInputSessionHandler?
     var onDisplayControlReady: RDPDisplayControlSessionHandler?
+    var onDynamicChannelOpen: RDPDynamicChannelOpenHandler?
+    var onDynamicChannelData: RDPDynamicChannelDataHandler?
+    var onDynamicChannelClose: RDPDynamicChannelCloseHandler?
     var onClipboardReady: RDPClipboardSessionHandler?
     var onClipboardText: RDPClipboardTextHandler?
     var onClipboardContent: RDPClipboardContentHandler?

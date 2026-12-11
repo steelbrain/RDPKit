@@ -408,6 +408,7 @@ final class RDPClientConnection {
 
     func finishReport() -> RDPConnectionReport {
         transport?.close()
+        closeCustomDynamicChannelsForDisconnect()
         if report.error == nil {
             report.status = "success"
             report.nextStage = nextStage
@@ -499,6 +500,25 @@ enum RDPDynamicChannelKind {
     case graphics
     case displayControl
     case audio
+    case custom(RDPDynamicChannelSession)
+
+    var isSingletonKind: Bool {
+        switch self {
+        case .graphics, .displayControl, .audio:
+            true
+        case .custom:
+            false
+        }
+    }
+
+    func matchesSingleton(_ other: RDPDynamicChannelKind) -> Bool {
+        switch (self, other) {
+        case (.graphics, .graphics), (.displayControl, .displayControl), (.audio, .audio):
+            true
+        default:
+            false
+        }
+    }
 }
 
 struct RDPDynamicChannelFragment {

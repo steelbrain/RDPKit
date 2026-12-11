@@ -6,7 +6,14 @@ import Foundation
 extension RDPClientConnection {
     /// Largest message reassembled from DataFirst/Data fragments per channel kind.
     private static func maximumMessageByteCount(for kind: RDPDynamicChannelKind) -> Int {
-        kind == .graphics ? RDPStaticVirtualChannelReassembler.defaultMaximumTotalLength : 1 << 20
+        switch kind {
+        case .graphics:
+            RDPStaticVirtualChannelReassembler.defaultMaximumTotalLength
+        case .custom:
+            4 << 20
+        case .displayControl, .audio:
+            1 << 20
+        }
     }
 
     /// Reported for unknown channel names: E_NOTIMPL ([MS-RDPEDYC] 2.2.2.2).
@@ -77,7 +84,22 @@ extension RDPClientConnection {
         case RDPGFXChannel.name: .graphics
         case RDPDisplayControlChannel.name: .displayControl
         case RDPAudioDynamicChannel.name where configuration.audioPlaybackEnabled: .audio
-        default: nil
+        default:
+            if configuration.customDynamicChannels.contains(request.channelName),
+               let channel = transport?.channel,
+               let staticChannelID = drdynvcChannelID
+            {
+                .custom(RDPDynamicChannelSession(
+                    channelName: request.channelName,
+                    channelID: request.channelID,
+                    userChannelID: userChannelID,
+                    staticChannelID: staticChannelID,
+                    channel: channel,
+                    connectionContext: connectionContext
+                ))
+            } else {
+                nil
+            }
         }
         let response = try sendDynamicChannelControl(RDPDynamicVirtualChannelCreateResponse(
             channelID: request.channelID,
@@ -86,11 +108,19 @@ extension RDPClientConnection {
         guard let kind else {
             return
         }
-        // A second channel of a kind replaces the first, whose data would otherwise reach the
-        // new channel's decoder or session, and whose Close would end them.
-        if let previous = dynamicChannels.first(where: { $0.value == kind && $0.key != request.channelID })?.key {
+        // A second channel of a built-in singleton kind replaces the first, whose data would
+        // otherwise reach the new channel's decoder or session, and whose Close would end them.
+        // Custom channels are keyed by channelID so multiple channels of the same name may coexist.
+        if kind.isSingletonKind,
+           let previous = dynamicChannels.first(where: { $0.value.matchesSingleton(kind) && $0.key != request.channelID })?.key
+        {
             dynamicChannels[previous] = nil
             discardDynamicChannelState(previous)
+        }
+        if case let .custom(previousSession) = dynamicChannels[request.channelID],
+           previousSession.markClosedByServer()
+        {
+            callbacks.onDynamicChannelClose?(previousSession)
         }
         discardDynamicChannelState(request.channelID)
         dynamicChannels[request.channelID] = kind
@@ -114,6 +144,8 @@ extension RDPClientConnection {
                 dynamicChannelID: request.channelID,
                 channel: channel
             )
+        case let .custom(session):
+            callbacks.onDynamicChannelOpen?(session)
         }
     }
 
@@ -130,8 +162,31 @@ extension RDPClientConnection {
             dynamicAudio = nil
         case .displayControl:
             endDisplayControlSession()
+        case let .custom(session):
+            // If the client initiated close(), this DYNVC_CLOSE is the server's reply: do not
+            // echo another DYNVC_CLOSE back or fire onDynamicChannelClose.
+            guard session.markClosedByServer() else {
+                return
+            }
+            callbacks.onDynamicChannelClose?(session)
         }
         try sendDynamicChannelControl(close.encoded())
+    }
+
+    /// Closes any still-open custom dynamic channels when the RDP connection tears down so
+    /// callers always receive a matching close notification.
+    func closeCustomDynamicChannelsForDisconnect() {
+        var customSessions: [RDPDynamicChannelSession] = []
+        for (channelID, kind) in dynamicChannels {
+            if case let .custom(session) = kind {
+                customSessions.append(session)
+                dynamicChannels[channelID] = nil
+                discardDynamicChannelState(channelID)
+            }
+        }
+        for session in customSessions where session.markClosedByServer() {
+            callbacks.onDynamicChannelClose?(session)
+        }
     }
 
     /// The server closed or replaced the DisplayControl channel: the session for it sends nothing more.
@@ -187,6 +242,7 @@ extension RDPClientConnection {
         case .graphics: recordDynamicChannelEvent(command.typeName)
         case .displayControl: recordDynamicChannelEvent("\(command.typeName):display-control")
         case .audio: recordDynamicChannelEvent("\(command.typeName):audio")
+        case let .custom(session): recordDynamicChannelEvent("\(command.typeName):\(session.channelName)")
         }
         guard let message = try reassembleDynamicChannelMessage(
             channelID: channelID,
@@ -204,6 +260,10 @@ extension RDPClientConnection {
         case .audio:
             if let dynamicAudio {
                 handleAudio(message, session: dynamicAudio)
+            }
+        case let .custom(session):
+            if !session.isEnded {
+                callbacks.onDynamicChannelData?(session, message)
             }
         }
     }

@@ -158,6 +158,11 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     public var clientName: String
     /// When set, connects through a WebSocket tunnel carrying raw RDP bytes instead of direct TCP.
     public var webSocketTransport: RDPWebSocketTransportConfiguration?
+    /// Additional Dynamic Virtual Channel names ([MS-RDPEDYC]) to accept when the server sends
+    /// a DYNVC_CREATE_REQ. Traffic on these channels is delivered through `onDynamicChannelOpen`,
+    /// `onDynamicChannelData`, and `onDynamicChannelClose` on ``RDPSessionClient``. Built-in
+    /// channels (RDPGFX, DisplayControl, Audio) are always handled by RDPKit directly.
+    public var customDynamicChannels: Set<String>
     public var redirectionRoutingToken: Data?
     public var redirectionSessionID: UInt32?
     public var redirectionPasswordCookie: Data?
@@ -214,7 +219,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         legacyCredSSP: Bool = false,
         sharedDrives: [RDPSharedDrive] = [],
         clientName: String = "RDPKIT",
-        webSocketTransport: RDPWebSocketTransportConfiguration? = nil
+        webSocketTransport: RDPWebSocketTransportConfiguration? = nil,
+        customDynamicChannels: Set<String> = []
     ) {
         self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.port = port
@@ -244,6 +250,7 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         self.sharedDrives = sharedDrives
         self.clientName = Self.validClientName(clientName)
         self.webSocketTransport = webSocketTransport
+        self.customDynamicChannels = customDynamicChannels
         self.redirectionRoutingToken = nil
         self.redirectionSessionID = nil
         self.redirectionPasswordCookie = nil
@@ -279,7 +286,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         legacyCredSSP: Bool = false,
         sharedDrives: [RDPSharedDrive] = [],
         clientName: String = "RDPKIT",
-        webSocketTransport: RDPWebSocketTransportConfiguration? = nil
+        webSocketTransport: RDPWebSocketTransportConfiguration? = nil,
+        customDynamicChannels: Set<String> = []
     ) {
         self.init(
             host: target.host,
@@ -310,7 +318,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
             legacyCredSSP: legacyCredSSP,
             sharedDrives: sharedDrives,
             clientName: clientName,
-            webSocketTransport: webSocketTransport
+            webSocketTransport: webSocketTransport,
+            customDynamicChannels: customDynamicChannels
         )
     }
 
