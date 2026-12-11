@@ -8,6 +8,7 @@ included:
   - Examples/RDPCommandLineSupport
   - Examples/RDPFrameBenchmark
   - Examples/RDPPreflight
+  - Examples/RDPAVDProbe
   - Examples/Tests
 
 only_rules:

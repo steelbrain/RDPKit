@@ -68,7 +68,7 @@ check() {
             swift test --package-path Examples --scratch-path "$examples_scratch"
             ;;
         example-builds)
-            for product in RDPClient RDPFirstFrameCapture RDPPreflight RDPFrameBenchmark; do
+            for product in RDPClient RDPFirstFrameCapture RDPPreflight RDPFrameBenchmark RDPAVDProbe; do
                 swift build --package-path Examples --scratch-path "$examples_scratch" --product "$product"
             done
             ;;

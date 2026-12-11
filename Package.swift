@@ -26,6 +26,11 @@ let package = Package(
             name: "RDPKitTesting",
             targets: ["RDPKitTesting"]
         ),
+        // Azure Virtual Desktop broker, .rdp gateway properties, and WebSocket session setup.
+        .library(
+            name: "RDPKitAVD",
+            targets: ["RDPKitAVD"]
+        ),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.80.0"),
@@ -55,6 +60,12 @@ let package = Package(
                 .product(name: "NIOEmbedded", package: "swift-nio"),
             ]
         ),
+        .target(
+            name: "RDPKitAVD",
+            dependencies: [
+                "RDPKit",
+            ]
+        ),
         // Stops a test process whose memory grows without bound; every test target links it.
         .target(
             name: "RDPKitTestMemoryLimit",
@@ -80,6 +91,10 @@ let package = Package(
         .testTarget(
             name: "RDPKitAppKitTests",
             dependencies: ["RDPKit", "RDPKitAppKit", "RDPKitTesting", "RDPKitTestMemoryLimit"]
+        ),
+        .testTarget(
+            name: "RDPKitAVDTests",
+            dependencies: ["RDPKit", "RDPKitAVD", "RDPKitTestMemoryLimit"]
         ),
     ]
 )
