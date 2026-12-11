@@ -1,9 +1,11 @@
 import Darwin
 import Foundation
 @preconcurrency import NIOCore
+import NIOHTTP1
 import NIOPosix
 @preconcurrency import NIOSSL
 import NIOTLS
+import NIOWebSocket
 
 /// How the inbound byte stream is split into messages.
 enum RDPTransportFraming: Equatable, Sendable {
@@ -492,6 +494,195 @@ final class RDPTransport {
         return RDPTransport(channel: channel, reader: reader, timeoutSeconds: timeoutSeconds, callbacks: callbacks)
     }
 
+    /// Connects through a WebSocket tunnel carrying raw RDP bytes from X.224 onward.
+    /// The pipeline is: TCP -> outer TLS (for `wss://`) -> WebSocket codec ->
+    /// `RDPWebSocketFrameHandler` -> `RDPTransportReader`. When `startTLS` runs for the
+    /// inner RDP TLS handshake, it inserts its `NIOSSLClientHandler` right before
+    /// `RDPTransportReader` (after `RDPWebSocketFrameHandler`).
+    static func connectWebSocket(
+        _ config: RDPWebSocketTransportConfiguration,
+        timeoutSeconds: Int,
+        callbacks: RDPSessionCallbacks
+    ) throws -> RDPTransport {
+        try callbacks.throwIfCancelled()
+        guard let components = URLComponents(url: config.url, resolvingAgainstBaseURL: false) else {
+            throw RDPConnectionError.invalidConfiguration("invalid WebSocket URL: \(config.url.absoluteString)")
+        }
+        let scheme = components.scheme?.lowercased()
+        let useTLS: Bool
+        let defaultPort: Int
+        switch scheme {
+        case "wss":
+            useTLS = true
+            defaultPort = 443
+        case "ws":
+            useTLS = false
+            defaultPort = 80
+        default:
+            throw RDPConnectionError.invalidConfiguration("WebSocket transport requires a ws:// or wss:// URL")
+        }
+        guard let gatewayHost = components.host, !gatewayHost.isEmpty else {
+            throw RDPConnectionError.invalidConfiguration("WebSocket transport URL has no host")
+        }
+        let gatewayPort = components.port ?? defaultPort
+        let encodedPath = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+        let requestURI = components.percentEncodedQuery.map { "\(encodedPath)?\($0)" } ?? encodedPath
+        let formattedHost = (gatewayHost.contains(":") && !gatewayHost.hasPrefix("["))
+            ? "[\(gatewayHost)]"
+            : gatewayHost
+        let hostHeader = gatewayPort == defaultPort ? formattedHost : "\(formattedHost):\(gatewayPort)"
+
+        let outerSSLContext: NIOSSLContext?
+        if useTLS {
+            var tlsConfig = TLSConfiguration.makeClientConfiguration()
+            tlsConfig.certificateVerification = config.verifiesGatewayTLS ? .fullVerification : .none
+            tlsConfig.shutdownTimeout = .seconds(1)
+            do {
+                outerSSLContext = try NIOSSLContext(configuration: tlsConfig)
+            } catch {
+                throw RDPConnectionError.tls("failed to configure gateway TLS: \(error)")
+            }
+        } else {
+            outerSSLContext = nil
+        }
+
+        let eventLoop = MultiThreadedEventLoopGroup.singleton.next()
+        let onWireReceive = callbacks.onWireReceive
+        let transcript = callbacks.wireTranscript
+        let headers = config.headers
+        let upgradePromise = eventLoop.makePromise(of: (Channel, NIOLoopBound<RDPTransportReader>).self)
+
+        let connected = ClientBootstrap(group: eventLoop)
+            .connectTimeout(.seconds(Int64(timeoutSeconds)))
+            .channelOption(.socketOption(.so_keepalive), value: 1)
+            .channelOption(.tcpOption(.tcp_nodelay), value: 1)
+            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPALIVE)), value: 30)
+            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPINTVL)), value: 10)
+            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPCNT)), value: 3)
+            .channelOption(.writeBufferWaterMark, value: RDPTransportReader.outboundWaterMark)
+            .channelInitializer { channel in
+                channel.eventLoop.makeCompletedFuture {
+                    if let outerSSLContext {
+                        let sslHandler = try NIOSSLClientHandler(
+                            context: outerSSLContext,
+                            serverHostname: sniHostname(for: gatewayHost)
+                        )
+                        try channel.pipeline.syncOperations.addHandler(sslHandler)
+                    }
+                    let requestEncoder = HTTPRequestEncoder()
+                    let responseDecoder = ByteToMessageHandler(
+                        HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes)
+                    )
+                    let headerValidator = NIOHTTPRequestHeadersValidator()
+                    let handshakeHandler = RDPWebSocketHandshakeHandler(
+                        requestURI: requestURI,
+                        hostHeader: hostHeader,
+                        headers: headers,
+                        upgradePromise: upgradePromise
+                    )
+                    let upgrader = NIOWebSocketClientUpgrader(
+                        maxFrameSize: RDPWebSocketFrameHandler.maximumFrameSize,
+                        automaticErrorHandling: true
+                    ) { channel, _ in
+                        channel.eventLoop.makeCompletedFuture {
+                            let frameHandler = RDPWebSocketFrameHandler()
+                            let reader = RDPTransportReader(onWireReceive: onWireReceive, transcript: transcript)
+                            try channel.pipeline.syncOperations.addHandler(frameHandler)
+                            try channel.pipeline.syncOperations.addHandler(reader)
+                            let boundReader = NIOLoopBound(reader, eventLoop: channel.eventLoop)
+                            // Complete on the next event-loop tick so NIOHTTPClientUpgradeHandler
+                            // finishes removing itself and replaying any buffered bytes first.
+                            channel.eventLoop.execute {
+                                upgradePromise.succeed((channel, boundReader))
+                            }
+                        }
+                    }
+                    let httpHandlers: [RemovableChannelHandler] = [
+                        requestEncoder,
+                        responseDecoder,
+                        headerValidator,
+                        handshakeHandler,
+                    ]
+                    let upgradeHandler = NIOHTTPClientUpgradeHandler(
+                        upgraders: [upgrader],
+                        httpHandlers: httpHandlers,
+                        upgradeCompletionHandler: { _ in }
+                    )
+                    try channel.pipeline.syncOperations.addHandlers([
+                        requestEncoder,
+                        responseDecoder,
+                        headerValidator,
+                        upgradeHandler,
+                        handshakeHandler,
+                    ])
+                }
+            }
+            .connect(host: gatewayHost, port: gatewayPort)
+
+        connected.whenFailure { error in
+            upgradePromise.fail(error)
+        }
+
+        let timeoutTask = eventLoop.scheduleTask(in: .seconds(Int64(timeoutSeconds))) {
+            upgradePromise.fail(RDPConnectionError.connect(
+                RDPSocketError(errno: ETIMEDOUT),
+                "timed out after \(timeoutSeconds) seconds"
+            ))
+            connected.whenSuccess { $0.close(promise: nil) }
+        }
+        upgradePromise.futureResult.whenComplete { _ in
+            timeoutTask.cancel()
+        }
+
+        let cancel: @Sendable () -> Void = {
+            upgradePromise.fail(RDPConnectionError.cancelled)
+            connected.whenSuccess { $0.close(promise: nil) }
+        }
+        let registration = callbacks.cancellation?.register(cancel)
+        defer { registration?.cancel() }
+
+        let (channel, reader): (Channel, NIOLoopBound<RDPTransportReader>)
+        do {
+            (channel, reader) = try wait(for: upgradePromise.futureResult, callbacks: callbacks, onCancel: cancel)
+        } catch let error as RDPConnectionError {
+            connected.whenSuccess { $0.close(promise: nil) }
+            throw error
+        } catch ChannelError.connectTimeout {
+            connected.whenSuccess { $0.close(promise: nil) }
+            throw RDPConnectionError.connect(RDPSocketError(errno: ETIMEDOUT), "timed out after \(timeoutSeconds) seconds")
+        } catch let error as NIOConnectionError {
+            connected.whenSuccess { $0.close(promise: nil) }
+            if error.connectionErrors.isEmpty, let dnsError = error.dnsAError ?? error.dnsAAAAError {
+                throw RDPConnectionError.addressResolution(connectionErrorDescription(dnsError))
+            }
+            let last = error.connectionErrors.last?.error
+            throw RDPConnectionError.connect(
+                RDPSocketError(errno: (last as? IOError)?.errnoCode),
+                last.map(connectionErrorDescription) ?? String(describing: error)
+            )
+        } catch RDPTransportError.closed {
+            connected.whenSuccess { $0.close(promise: nil) }
+            throw RDPConnectionError(
+                .connectionClosed,
+                description: "connect failed: the gateway closed the connection before WebSocket upgrade completed"
+            )
+        } catch let error as NIOSSLError {
+            connected.whenSuccess { $0.close(promise: nil) }
+            throw RDPConnectionError.tls("gateway TLS failed: \(error)")
+        } catch {
+            connected.whenSuccess { $0.close(promise: nil) }
+            if error is BoringSSLError {
+                throw RDPConnectionError.tls("gateway TLS failed: \(error)")
+            }
+            throw RDPConnectionError.connect(
+                RDPSocketError(errno: (error as? IOError)?.errnoCode),
+                connectionErrorDescription(error)
+            )
+        }
+
+        return RDPTransport(channel: channel, reader: reader, timeoutSeconds: timeoutSeconds, callbacks: callbacks)
+    }
+
     /// Closes the connection. Once this returns, messages still arriving reach
     /// neither `onWireReceive` nor the wire transcript.
     func close() {
@@ -743,7 +934,11 @@ final class RDPTransport {
                     reader.value.presentedCertificates = chain
                     verified.succeed(.certificateVerified)
                 }
-                try channel.pipeline.syncOperations.addHandler(handler, position: .first)
+                // Place directly before RDPTransportReader: on direct TCP that is the front of
+                // the pipeline; on a WebSocket tunnel it sits right after RDPWebSocketFrameHandler
+                // so the inner RDP TLS runs end to end inside the tunnel rather than wrapping
+                // the outer gateway TLS.
+                try channel.pipeline.syncOperations.addHandler(handler, position: .before(reader.value))
                 tls.value = handler
                 reader.value.awaitHandshake(handshake)
             } catch {
@@ -783,5 +978,163 @@ final class RDPTransport {
         return try channel.eventLoop.submit {
             (reader.value.presentedCertificates, tls.value?.tlsVersion)
         }.wait()
+    }
+}
+
+/// Sends the HTTP/1.1 WebSocket upgrade request once the TCP/TLS connection is active,
+/// and fails `upgradePromise` if the gateway rejects the upgrade or drops the connection.
+private final class RDPWebSocketHandshakeHandler: ChannelInboundHandler, RemovableChannelHandler {
+    typealias InboundIn = HTTPClientResponsePart
+    typealias OutboundOut = HTTPClientRequestPart
+
+    private let requestURI: String
+    private let hostHeader: String
+    private let headers: [RDPHTTPHeader]
+    private let upgradePromise: EventLoopPromise<(Channel, NIOLoopBound<RDPTransportReader>)>
+    private var sentRequest = false
+
+    init(
+        requestURI: String,
+        hostHeader: String,
+        headers: [RDPHTTPHeader],
+        upgradePromise: EventLoopPromise<(Channel, NIOLoopBound<RDPTransportReader>)>
+    ) {
+        self.requestURI = requestURI
+        self.hostHeader = hostHeader
+        self.headers = headers
+        self.upgradePromise = upgradePromise
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        sendUpgradeRequestIfNeeded(context: context)
+        context.fireChannelActive()
+    }
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        if context.channel.isActive {
+            sendUpgradeRequestIfNeeded(context: context)
+        }
+    }
+
+    private func sendUpgradeRequestIfNeeded(context: ChannelHandlerContext) {
+        guard !sentRequest else {
+            return
+        }
+        sentRequest = true
+
+        var httpHeaders = HTTPHeaders()
+        let hasHostHeader = headers.contains { $0.name.caseInsensitiveCompare("Host") == .orderedSame }
+        if !hasHostHeader {
+            httpHeaders.add(name: "Host", value: hostHeader)
+        }
+        for header in headers {
+            httpHeaders.add(name: header.name, value: header.value)
+        }
+
+        let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: requestURI, headers: httpHeaders)
+        context.write(wrapOutboundOut(.head(head)), promise: nil)
+        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        // Only reached when NIOHTTPClientUpgradeHandler declined to upgrade (non-101 or invalid accept).
+        let part = unwrapInboundIn(data)
+        if case let .head(response) = part {
+            upgradePromise.fail(RDPConnectionError.protocolViolation(
+                "WebSocket upgrade rejected with HTTP \(response.status.code) \(response.status.reasonPhrase)"
+            ))
+            context.close(promise: nil)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        upgradePromise.fail(RDPTransportError.closed)
+        context.fireChannelInactive()
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        upgradePromise.fail(error)
+        context.close(promise: nil)
+    }
+}
+
+/// Bridges a NIO WebSocket frame stream and the raw byte stream RDP (and its inner TLS) expects.
+/// Inbound binary and continuation frames forward their bytes directly; pings are answered with
+/// masked pongs; a close frame closes the channel (end of stream). Outbound buffers are sent as
+/// masked binary frames per RFC 6455.
+final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
+    typealias InboundIn = WebSocketFrame
+    typealias InboundOut = ByteBuffer
+    typealias OutboundIn = ByteBuffer
+    typealias OutboundOut = WebSocketFrame
+
+    /// Large enough for any RDP or RDPGFX PDU sent inside a single WebSocket binary frame.
+    static let maximumFrameSize = 16 * 1_024 * 1_024
+
+    private var sentClose = false
+    private var ignoringFragmentedNonBinary = false
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        switch frame.opcode {
+        case .binary:
+            ignoringFragmentedNonBinary = false
+            let payload = frame.unmaskedData
+            if payload.readableBytes > 0 {
+                context.fireChannelRead(wrapInboundOut(payload))
+            }
+        case .continuation:
+            guard !ignoringFragmentedNonBinary else {
+                if frame.fin {
+                    ignoringFragmentedNonBinary = false
+                }
+                return
+            }
+            let payload = frame.unmaskedData
+            if payload.readableBytes > 0 {
+                context.fireChannelRead(wrapInboundOut(payload))
+            }
+        case .ping:
+            let pong = WebSocketFrame(
+                fin: true,
+                opcode: .pong,
+                maskKey: .random(),
+                data: frame.unmaskedData
+            )
+            context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
+        case .connectionClose:
+            if !sentClose {
+                sentClose = true
+                var closePayload = frame.unmaskedData
+                let statusBytes = closePayload.readableBytes >= 2
+                    ? closePayload.readSlice(length: 2) ?? context.channel.allocator.buffer(capacity: 0)
+                    : context.channel.allocator.buffer(capacity: 0)
+                let reply = WebSocketFrame(
+                    fin: true,
+                    opcode: .connectionClose,
+                    maskKey: .random(),
+                    data: statusBytes
+                )
+                context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
+            }
+            context.close(promise: nil)
+        case .text:
+            ignoringFragmentedNonBinary = !frame.fin
+        case .pong:
+            break
+        default:
+            break
+        }
+    }
+
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        let buffer = unwrapOutboundIn(data)
+        let frame = WebSocketFrame(
+            fin: true,
+            opcode: .binary,
+            maskKey: .random(),
+            data: buffer
+        )
+        context.write(wrapOutboundOut(frame), promise: promise)
     }
 }

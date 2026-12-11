@@ -231,12 +231,20 @@ final class RDPClientConnection {
             callbacks: callbacks,
             onAttempt: { report.noteConnectAttempt($0, nextAttemptDate: $1) }
         ) {
-            try RDPTransport.connect(
-                host: configuration.host,
-                port: configuration.port,
-                timeoutSeconds: configuration.timeoutSeconds,
-                callbacks: callbacks
-            )
+            if let webSocket = configuration.webSocketTransport {
+                try RDPTransport.connectWebSocket(
+                    webSocket,
+                    timeoutSeconds: configuration.timeoutSeconds,
+                    callbacks: callbacks
+                )
+            } else {
+                try RDPTransport.connect(
+                    host: configuration.host,
+                    port: configuration.port,
+                    timeoutSeconds: configuration.timeoutSeconds,
+                    callbacks: callbacks
+                )
+            }
         }
         self.transport = transport
         let request = configuration.connectionRequest
@@ -304,6 +312,13 @@ final class RDPClientConnection {
             fail(error)
         }
         return finishReport()
+    }
+
+    /// Clears a previously recorded failure so a subsequent `failedReport`/`thrownError`
+    /// replaces it (for example, when `onServerRedirection` throws after a redirection PDU).
+    func clearRecordedFailure() {
+        report.error = nil
+        report.failure = nil
     }
 
     /// Ends the attempt with `error` as the reason, for `run` after a thrown

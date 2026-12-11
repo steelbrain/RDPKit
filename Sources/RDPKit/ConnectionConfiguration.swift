@@ -1,5 +1,38 @@
 import Foundation
 
+/// An HTTP header field sent on a WebSocket upgrade request.
+public struct RDPHTTPHeader: Equatable, Hashable, Sendable {
+    public var name: String
+    public var value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+}
+
+/// Connects to the RDP server through a WebSocket tunnel carrying raw RDP bytes
+/// from X.224 onward (such as an Azure Virtual Desktop gateway), instead of
+/// direct TCP to `host`:`port`.
+public struct RDPWebSocketTransportConfiguration: Equatable, Sendable {
+    public var url: URL
+    /// Additional HTTP headers sent on the WebSocket upgrade request.
+    public var headers: [RDPHTTPHeader]
+    /// When `true` (the default), verifies a `wss://` gateway's certificate
+    /// against the system trust store. Ignored for `ws://`.
+    public var verifiesGatewayTLS: Bool
+
+    public init(
+        url: URL,
+        headers: [RDPHTTPHeader] = [],
+        verifiesGatewayTLS: Bool = true
+    ) {
+        self.url = url
+        self.headers = headers
+        self.verifiesGatewayTLS = verifiesGatewayTLS
+    }
+}
+
 /// When a connection's TLS handshake offers only TLS 1.2 RSA key exchange cipher suites, which
 /// need only the keyEncipherment a server's certificate may limit itself to. RSA key exchange
 /// has no forward secrecy: whoever later gets the server's private key can read a recorded
@@ -123,21 +156,23 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// characters ([MS-RDPBCGR] 2.2.1.3.2). Control characters are dropped and a longer
     /// name is cut; with nothing left it is "RDPKIT".
     public var clientName: String
-    var redirectionRoutingToken: Data?
-    var redirectionSessionID: UInt32?
-    var redirectionPasswordCookie: Data?
+    /// When set, connects through a WebSocket tunnel carrying raw RDP bytes instead of direct TCP.
+    public var webSocketTransport: RDPWebSocketTransportConfiguration?
+    public var redirectionRoutingToken: Data?
+    public var redirectionSessionID: UInt32?
+    public var redirectionPasswordCookie: Data?
     /// Set after a Server Redirection that names a user or domain when no credentials are
     /// configured, such as on a server without Network Level Authentication where the user
     /// signed in at its logon screen: the Client Info PDU sends ``redirectionPasswordCookie``
     /// with this user name and domain. Its password is empty, and CredSSP never uses it.
-    var redirectionUser: RDPCredentials?
+    public var redirectionUser: RDPCredentials?
     /// Set after a Server Redirection whose password is PK-encrypted: the reconnect offers
     /// RDSTLS beside TLS and CredSSP, and authenticates with these when the target selects it.
-    var redirectionRDSTLSCredentials: RDPRDSTLSPasswordCredentials?
-    var redirectionDepth: Int
+    public var redirectionRDSTLSCredentials: RDPRDSTLSPasswordCredentials?
+    public var redirectionDepth: Int
     /// Set once a Server Redirection named the host to connect to, rather than only a routing
     /// token for the configured one.
-    var redirectionNamedHost = false
+    public var redirectionNamedHost = false
     /// Set when the run connects again after the server's licensing failed with the stored
     /// license: neither `storedClientLicense` nor the provider's is presented.
     var omitsStoredClientLicense = false
@@ -178,7 +213,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         legacyRSAKeyExchange: RDPLegacyRSAKeyExchange = .never,
         legacyCredSSP: Bool = false,
         sharedDrives: [RDPSharedDrive] = [],
-        clientName: String = "RDPKIT"
+        clientName: String = "RDPKIT",
+        webSocketTransport: RDPWebSocketTransportConfiguration? = nil
     ) {
         self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.port = port
@@ -207,6 +243,7 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         self.legacyCredSSP = legacyCredSSP
         self.sharedDrives = sharedDrives
         self.clientName = Self.validClientName(clientName)
+        self.webSocketTransport = webSocketTransport
         self.redirectionRoutingToken = nil
         self.redirectionSessionID = nil
         self.redirectionPasswordCookie = nil
@@ -241,7 +278,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         legacyRSAKeyExchange: RDPLegacyRSAKeyExchange = .never,
         legacyCredSSP: Bool = false,
         sharedDrives: [RDPSharedDrive] = [],
-        clientName: String = "RDPKIT"
+        clientName: String = "RDPKIT",
+        webSocketTransport: RDPWebSocketTransportConfiguration? = nil
     ) {
         self.init(
             host: target.host,
@@ -271,7 +309,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
             legacyRSAKeyExchange: legacyRSAKeyExchange,
             legacyCredSSP: legacyCredSSP,
             sharedDrives: sharedDrives,
-            clientName: clientName
+            clientName: clientName,
+            webSocketTransport: webSocketTransport
         )
     }
 

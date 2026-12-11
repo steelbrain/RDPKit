@@ -24,6 +24,10 @@ let package = Package(
             name: "RDPPreflight",
             targets: ["RDPPreflight"]
         ),
+        .executable(
+            name: "RDPAVDProbe",
+            targets: ["RDPAVDProbe"]
+        ),
     ],
     dependencies: [
         .package(name: "RDPKit", path: ".."),
@@ -67,6 +71,14 @@ let package = Package(
                 "RDPCommandLineSupport",
             ],
             path: "RDPPreflight"
+        ),
+        .executableTarget(
+            name: "RDPAVDProbe",
+            dependencies: [
+                .product(name: "RDPKit", package: "RDPKit"),
+                .product(name: "RDPKitAVD", package: "RDPKit"),
+            ],
+            path: "RDPAVDProbe"
         ),
         .testTarget(
             name: "RDPCommandLineToolTests",
