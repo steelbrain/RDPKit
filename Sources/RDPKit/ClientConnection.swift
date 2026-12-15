@@ -502,15 +502,7 @@ enum RDPDynamicChannelKind {
     case audio
     case custom(RDPDynamicChannelSession)
 
-    var isSingletonKind: Bool {
-        switch self {
-        case .graphics, .displayControl, .audio:
-            true
-        case .custom:
-            false
-        }
-    }
-
+    /// Whether both are the same built-in kind, of which a connection has one channel at a time.
     func matchesSingleton(_ other: RDPDynamicChannelKind) -> Bool {
         switch (self, other) {
         case (.graphics, .graphics), (.displayControl, .displayControl), (.audio, .audio):

@@ -60,7 +60,9 @@ public final class RDPDynamicChannelSession: @unchecked Sendable {
             dynamicChannelID: channelID
         )
         channel.eventLoop.execute {
-            guard !self.isEnded else {
+            // A close() after this send writes its DYNVC_CLOSE after this, so only the server's
+            // close, or the connection's end, drops it.
+            guard self.lock.withLock({ self.state != .closedByServer }) else {
                 return
             }
             for packet in packets {
@@ -73,8 +75,8 @@ public final class RDPDynamicChannelSession: @unchecked Sendable {
     }
 
     /// Initiates closing this dynamic virtual channel from the client side by sending a
-    /// DYNVC_CLOSE PDU ([MS-RDPEDYC] 2.2.4, 3.2.5.2). Idempotent; returns `true` the first
-    /// time the channel transitions from open to closed.
+    /// DYNVC_CLOSE PDU ([MS-RDPEDYC] 2.2.4, 3.2.5.2), after the data ``send(_:)`` took before it.
+    /// Idempotent; returns `true` the first time the channel transitions from open to closed.
     @discardableResult
     public func close() -> Bool {
         let shouldSend = lock.withLock {
@@ -93,9 +95,6 @@ public final class RDPDynamicChannelSession: @unchecked Sendable {
             dynamicChannelID: channelID
         )
         channel.eventLoop.execute {
-            guard self.channel.isActive else {
-                return
-            }
             var buffer = self.channel.allocator.buffer(capacity: packet.count)
             buffer.writeBytes(packet)
             self.channel.writeAndFlush(buffer, promise: nil)

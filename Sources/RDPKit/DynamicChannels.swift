@@ -111,9 +111,7 @@ extension RDPClientConnection {
         // A second channel of a built-in singleton kind replaces the first, whose data would
         // otherwise reach the new channel's decoder or session, and whose Close would end them.
         // Custom channels are keyed by channelID so multiple channels of the same name may coexist.
-        if kind.isSingletonKind,
-           let previous = dynamicChannels.first(where: { $0.value.matchesSingleton(kind) && $0.key != request.channelID })?.key
-        {
+        if let previous = dynamicChannels.first(where: { $0.value.matchesSingleton(kind) && $0.key != request.channelID })?.key {
             dynamicChannels[previous] = nil
             discardDynamicChannelState(previous)
         }
@@ -176,15 +174,7 @@ extension RDPClientConnection {
     /// Closes any still-open custom dynamic channels when the RDP connection tears down so
     /// callers always receive a matching close notification.
     func closeCustomDynamicChannelsForDisconnect() {
-        var customSessions: [RDPDynamicChannelSession] = []
-        for (channelID, kind) in dynamicChannels {
-            if case let .custom(session) = kind {
-                customSessions.append(session)
-                dynamicChannels[channelID] = nil
-                discardDynamicChannelState(channelID)
-            }
-        }
-        for session in customSessions where session.markClosedByServer() {
+        for case let .custom(session) in dynamicChannels.values where session.markClosedByServer() {
             callbacks.onDynamicChannelClose?(session)
         }
     }

@@ -47,15 +47,19 @@ import Testing
     }
     #expect(reassembled == largePayload)
 
-    // Client-initiated close sends one DYNVC_CLOSE PDU and blocks further sends/closes.
+    // Client-initiated close sends one DYNVC_CLOSE PDU after what was sent before it, and blocks
+    // further sends/closes.
+    #expect(session.send(Data("bye".utf8)))
     #expect(session.close())
     #expect(session.isEnded)
     #expect(!session.close())
     #expect(!session.send(Data("after-close".utf8)))
 
     let closePackets = try readAllOutbound(from: channel)
-    #expect(closePackets.count == 1)
-    let closeDVC = try extractStaticChannelPayload(fromTPKT: closePackets[0], expectedChannelID: 1005)
+    try #require(closePackets.count == 2)
+    let byeDVC = try extractStaticChannelPayload(fromTPKT: closePackets[0], expectedChannelID: 1005)
+    #expect(try RDPDynamicVirtualChannelDataPDU.parseIfPresent(from: byeDVC)?.payload == Data("bye".utf8))
+    let closeDVC = try extractStaticChannelPayload(fromTPKT: closePackets[1], expectedChannelID: 1005)
     let parsedClose = try #require(try RDPDynamicVirtualChannelClosePDU.parseIfPresent(from: closeDVC))
     #expect(parsedClose.channelID == 42)
     // Subsequent server close ack does not re-transition state.
