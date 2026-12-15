@@ -13,6 +13,45 @@
   `swift-tools-version: 6.2`, so an older Swift names the version it needs
   instead of failing to compile. CI builds with Swift 6.2 (Xcode 26.3) as well
   as Xcode 26.6.
+- A Server Redirection to session ID 0 no longer asks the target for session
+  0. The Client Cluster Data marked any redirected session ID as valid
+  ([MS-RDPBCGR] 2.2.1.3.5), and a session host refuses session 0 to a user
+  who is not an administrator with "The requested session access is denied",
+  as Azure Virtual Desktop's do. Only a non-zero ID is marked, as FreeRDP
+  does. Thanks to @mcuelenaere for the fix (#15).
+
+### Additions
+
+- `RDPSessionClient.run` and `connect` take `onServerRedirection`, which gets
+  a Server Redirection as `RDPServerRedirection` with the configuration that
+  received it, and returns the configuration to connect with next, or nil to
+  stop; what it throws fails the run. It replaces RDPKit's own redirection,
+  for a broker that has to be asked again where to connect. It is not called
+  for a redirection with `LB_NOREDIRECT` or past the second redirection. The
+  redirection fields of `RDPConnectionConfiguration`
+  (`redirectionRoutingToken`, `redirectionSessionID`,
+  `redirectionPasswordCookie`, `redirectionUser`,
+  `redirectionRDSTLSCredentials`, `redirectionDepth` and
+  `redirectionNamedHost`) and `RDPRDSTLSPasswordCredentials` are public, for
+  it to set. Thanks to @mcuelenaere for the change (#16).
+- `RDPConnectionConfiguration.webSocketTransport` connects through a `ws://`
+  or `wss://` gateway (`RDPWebSocketTransportConfiguration`) that tunnels the
+  RDP bytes from the X.224 Connection Request on, with extra upgrade headers
+  (`RDPHTTPHeader`). The RDP TLS runs inside the tunnel, end to end with the
+  server; `verifiesGatewayTLS`, on by default, checks a `wss://` gateway's
+  certificate against the system's trust. It uses NIOHTTP1 and NIOWebSocket
+  from swift-nio, which RDPKit already depends on. Thanks to @mcuelenaere for
+  the change (#17).
+- The `RDPKitAVD` library connects to Azure Virtual Desktop from a `.rdp`
+  file. `RDPAVDConnection.prepare` asks the AVD broker where to connect, with
+  a Microsoft Entra access token from the application's `tokenProvider`, and
+  returns an `RDPAVDPreparedConnection`: a configuration through the broker's
+  WebSocket gateway, an `onServerRedirection` that asks the broker again, and
+  `makeCertificateHandler`, which rejects a session host whose certificate is
+  not the one the broker named. A `.rdp` file without AVD brokering gives a
+  direct connection to its `full address`. `Examples/RDPAVDProbe` connects
+  with a `.rdp` file and an Entra refresh token and saves a frame as a PNG.
+  Thanks to @mcuelenaere for the change (#18).
 
 ## 0.10.0
 
