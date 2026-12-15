@@ -227,7 +227,6 @@ public enum RDPAVDConnection {
             next.redirectionPasswordCookie = brokerResult.redirectedPasswordCookie ?? redirection.passwordCookie
             next.redirectionNamedHost = true
             next.redirectionDepth = current.redirectionDepth + 1
-            next.legacyCredSSP = false
 
             let nextUsername = brokerResult.redirectedUsername ?? redirection.username ?? current.credentials?.username
             if let nextUsername {

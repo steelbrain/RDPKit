@@ -289,15 +289,20 @@ struct MockKRDPServerTests {
     }
 
     /// Agreeing to CredSSP below version 5 covers the server connected to, not a Server
-    /// Redirection's target, which is refused before any credential goes to it.
-    @Test func clientRefusesLegacyCredSSPFromARedirectionTarget() throws {
+    /// Redirection's target, which is refused before any credential goes to it, also when an
+    /// `onServerRedirection` handler hands back the configuration it got.
+    @Test(arguments: [false, true])
+    func clientRefusesLegacyCredSSPFromARedirectionTarget(throughHandler: Bool) throws {
+        let handler: RDPServerRedirectionHandler? = throughHandler ? { @Sendable current, _ in current } : nil
         let run = try runMock(.init(
             securityProtocol: .credSSP(credentials: mockCredentials),
             redirectionBehavior: .redirectFirstConnection,
             credSSPVersion: 3
-        )) {
+        ), {
             $0.legacyCredSSP = true
-        }
+        }, client: {
+            RDPSessionClient().run(configuration: $0, onServerRedirection: handler)
+        })
 
         #expect(run.connectionCount == 2)
         #expect(run.report.redirectionDepth == 1)
