@@ -5,6 +5,8 @@ import RDPKit
 /// server-redirection handler and dynamically updated session-host certificate pin
 /// (for AVD sessions).
 public struct RDPAVDPreparedConnection: Sendable {
+    /// Leaves `hideCertificateWarnings` off: only the application's `makeCertificateHandler`
+    /// checks the session host's self-signed certificate, against the broker's pin.
     public var configuration: RDPConnectionConfiguration
     public var isAVDBrokered: Bool
     /// Pass to ``RDPSessionClient/run`` or ``RDPSessionClient/connect`` as `onServerRedirection`
@@ -153,7 +155,6 @@ public enum RDPAVDConnection {
             port: 3389,
             credentials: credentials,
             timeoutSeconds: timeoutSeconds,
-            hideCertificateWarnings: initialResult.redirectedServerCertSHA256 != nil,
             graphicsFrameCaptureLimit: nil,
             desktopWidth: desktopWidth,
             desktopHeight: desktopHeight,
@@ -226,7 +227,6 @@ public enum RDPAVDConnection {
             next.redirectionPasswordCookie = brokerResult.redirectedPasswordCookie ?? redirection.passwordCookie
             next.redirectionNamedHost = true
             next.redirectionDepth = current.redirectionDepth + 1
-            next.hideCertificateWarnings = pinBox.value != nil
             next.legacyCredSSP = false
 
             let nextUsername = brokerResult.redirectedUsername ?? redirection.username ?? current.credentials?.username

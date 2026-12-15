@@ -253,6 +253,8 @@ import Testing
     #expect(prepared.configuration.redirectionRoutingToken == nil)
     #expect(prepared.configuration.earlyUserAuthorizationEnabled == true)
     #expect(prepared.configuration.clientName == "Regi")
+    // Only the application's certificate handler checks the pin, so the warnings stay.
+    #expect(!prepared.configuration.hideCertificateWarnings)
     #expect(prepared.expectedCertificateSHA256 == expectedSHA256)
 
     // Verify WebSocket transport URL & headers.
@@ -366,6 +368,7 @@ import Testing
     #expect(redirected.webSocketTransport?.url.absoluteString == "wss://gw-2.wvd.microsoft.com/ws")
     #expect(redirected.redirectionSessionID == 9)
     #expect(redirected.redirectionDepth == 1)
+    #expect(!redirected.hideCertificateWarnings)
     #expect(prepared.expectedCertificateSHA256 == RDPAVDProtocol.certificateSHA256Fingerprint(of: cert2))
     #expect(state.lock.withLock { state.lbis.last ?? nil } == "Cookie: msts=redirected-lbi")
 }
