@@ -140,7 +140,9 @@ import Testing
     #expect(try transport.receive(timeout: .seconds(5)) == postTLSServerTPKT)
 }
 
-@Test func webSocketTransportRejectsNon101UpgradeResponse() throws {
+// An IPv6 literal is bracketed in the URL, not in what the client connects to.
+@Test(arguments: [("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")])
+func webSocketTransportRejectsNon101UpgradeResponse(bindHost: String, urlHost: String) throws {
     let server = try ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
         .childChannelInitializer { channel in
             channel.eventLoop.makeCompletedFuture {
@@ -148,12 +150,12 @@ import Testing
                 try channel.pipeline.syncOperations.addHandler(RejectUpgradeHTTPHandler())
             }
         }
-        .bind(host: "127.0.0.1", port: 0)
+        .bind(host: bindHost, port: 0)
         .wait()
     defer { server.close(promise: nil) }
 
     let port = try #require(server.localAddress?.port)
-    let url = try #require(URL(string: "ws://127.0.0.1:\(port)/rdp"))
+    let url = try #require(URL(string: "ws://\(urlHost):\(port)/rdp"))
     let wsConfig = RDPWebSocketTransportConfiguration(url: url)
 
     #expect {

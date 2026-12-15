@@ -521,15 +521,14 @@ final class RDPTransport {
         default:
             throw RDPConnectionError.invalidConfiguration("WebSocket transport requires a ws:// or wss:// URL")
         }
-        guard let gatewayHost = components.host, !gatewayHost.isEmpty else {
+        // Keeps an IPv6 literal's brackets, which the Host header needs and connect and SNI do not.
+        guard let formattedHost = components.host, !formattedHost.isEmpty else {
             throw RDPConnectionError.invalidConfiguration("WebSocket transport URL has no host")
         }
+        let gatewayHost = formattedHost.hasPrefix("[") ? String(formattedHost.dropFirst().dropLast()) : formattedHost
         let gatewayPort = components.port ?? defaultPort
         let encodedPath = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
         let requestURI = components.percentEncodedQuery.map { "\(encodedPath)?\($0)" } ?? encodedPath
-        let formattedHost = (gatewayHost.contains(":") && !gatewayHost.hasPrefix("["))
-            ? "[\(gatewayHost)]"
-            : gatewayHost
         let hostHeader = gatewayPort == defaultPort ? formattedHost : "\(formattedHost):\(gatewayPort)"
 
         let outerSSLContext: NIOSSLContext?
