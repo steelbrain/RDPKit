@@ -3,7 +3,7 @@
 #
 #   Scripts/ci.sh                    every check but swift-6.2, in CI's order
 #   Scripts/ci.sh lint | test | example-tests | example-builds
-#   Scripts/ci.sh platform <name>    build RDPKit for iOS, tvOS, Mac Catalyst or visionOS
+#   Scripts/ci.sh platform <name>    build RDPKit and RDPKitAVD for iOS, tvOS, Mac Catalyst or visionOS
 #   Scripts/ci.sh swift-6.2          build RDPKit, its tests and the examples with Xcode 26.3
 #
 # Every other check uses the Xcode CI uses, the macos-26 runner's default: a
@@ -53,7 +53,9 @@ platform() {
         visionOS) destination='generic/platform=visionOS' ;;
         *) usage ;;
     esac
-    xcodebuild -quiet -scheme RDPKit -destination "$destination" CODE_SIGNING_ALLOWED=NO build
+    for scheme in RDPKit RDPKitAVD; do
+        xcodebuild -quiet -scheme "$scheme" -destination "$destination" CODE_SIGNING_ALLOWED=NO build
+    done
 }
 
 check() {
