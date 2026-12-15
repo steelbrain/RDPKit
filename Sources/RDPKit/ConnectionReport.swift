@@ -559,6 +559,8 @@ public enum RDPConnectionFailure: Encodable, Equatable, Sendable {
     case clientFailure
     /// The `onGraphicsFrame` handler threw an error other than `RDPGraphicsFrameNotPresented`.
     case graphicsFrameHandler
+    /// The `onServerRedirection` handler threw, such as when a broker would not say where to go.
+    case serverRedirectionHandler
     /// A live session activated, but showed no frame within
     /// `RDPConnectionConfiguration.timeoutSeconds`: the `onGraphicsFrame` handler got
     /// `framesReceived` frames and threw `RDPGraphicsFrameNotPresented` for each, the last

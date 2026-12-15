@@ -79,7 +79,7 @@ public struct RDPServerRedirection: Equatable, Sendable {
 /// Runs synchronously on the connection thread because ``RDPSessionClient/run`` and
 /// ``RDPSessionClient/connect`` block. Not invoked when the PDU carries `LB_NOREDIRECT`
 /// or the redirection depth limit has been reached. Return `nil` to stop following the
-/// redirection; throw to fail the run with that error.
+/// redirection; throw to fail the run with `RDPConnectionFailure.serverRedirectionHandler`.
 public typealias RDPServerRedirectionHandler = @Sendable (
     _ current: RDPConnectionConfiguration,
     _ redirection: RDPServerRedirection

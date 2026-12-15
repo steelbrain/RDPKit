@@ -222,7 +222,10 @@ public struct RDPSessionClient: Sendable {
                     )
                 } catch {
                     connection.clearRecordedFailure()
-                    return try onConnectionError(connection, error)
+                    return try onConnectionError(connection, RDPConnectionError(
+                        .serverRedirectionHandler,
+                        description: "server redirection handler failed: \(error)"
+                    ))
                 }
             } else {
                 redirected = configuration.redirected(by: redirection)

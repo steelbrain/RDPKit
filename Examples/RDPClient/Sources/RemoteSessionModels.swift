@@ -131,6 +131,8 @@ struct RDPSessionEndReason: Equatable {
             ("RDPClient failed on this Mac; the server was not at fault.", false)
         case .graphicsFrameHandler:
             ("RDPClient could not show the remote desktop.", false)
+        case .serverRedirectionHandler:
+            ("RDPClient could not follow the server to the session it passed on.", false)
         case let .noFramePresented(framesReceived, _):
             framesReceived == 0
                 ? ("The server sent no remote desktop in time.", false)

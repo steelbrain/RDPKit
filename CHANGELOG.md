@@ -25,9 +25,11 @@
 - `RDPSessionClient.run` and `connect` take `onServerRedirection`, which gets
   a Server Redirection as `RDPServerRedirection` with the configuration that
   received it, and returns the configuration to connect with next, or nil to
-  stop; what it throws fails the run. It replaces RDPKit's own redirection,
-  for a broker that has to be asked again where to connect. It is not called
-  for a redirection with `LB_NOREDIRECT` or past the second redirection. The
+  stop; what it throws fails the run with
+  `RDPConnectionFailure.serverRedirectionHandler`. It replaces RDPKit's own
+  redirection, for a broker that has to be asked again where to connect. It
+  is not called for a redirection with `LB_NOREDIRECT` or past the second
+  redirection. The
   redirection fields of `RDPConnectionConfiguration`
   (`redirectionRoutingToken`, `redirectionSessionID`,
   `redirectionPasswordCookie`, `redirectionUser`,

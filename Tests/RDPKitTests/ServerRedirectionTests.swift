@@ -820,6 +820,7 @@ extension RDPServerRedirectionPDU {
         }
     )
     #expect(report.status == "failure")
+    #expect(report.failure == .serverRedirectionHandler)
     #expect(report.error?.contains("broker re-orchestration failed") == true)
 
     let secondServer = try MockKRDPServer(
@@ -836,7 +837,8 @@ extension RDPServerRedirectionPDU {
             }
         )
     } throws: { error in
-        String(describing: error).contains("broker re-orchestration failed")
+        (error as? RDPConnectionError)?.failure == .serverRedirectionHandler
+            && String(describing: error).contains("broker re-orchestration failed")
     }
 }
 
