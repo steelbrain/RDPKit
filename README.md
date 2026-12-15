@@ -11,7 +11,7 @@ and networking primitives instead of FreeRDP.
   reconstruction, and zero-copy CoreVideo presentation where available
 - HEVC/H.265 Annex B parsing and VideoToolbox decode helpers
 - SwiftNIO and SwiftNIO SSL transport, including TLS upgrade on an existing RDP
-  socket
+  socket and tunnels through a WebSocket gateway
 - Keyboard, pointer, display control, clipboard, remote file transfer, drive
   redirection, audio, certificate trust, and live render metrics
 - Pure Swift protocol implementation with no FreeRDP, no C/C++/Rust RDP core,
@@ -62,6 +62,16 @@ announce):
 .target(
     name: "YourMacApp",
     dependencies: ["RDPKit", .product(name: "RDPKitAppKit", package: "RDPKit")]
+)
+```
+
+`RDPKitAVD` connects to Azure Virtual Desktop from a `.rdp` file, through the
+AVD broker and its WebSocket gateway (`RDPAVDConnection.prepare`):
+
+```swift
+.target(
+    name: "YourTarget",
+    dependencies: ["RDPKit", .product(name: "RDPKitAVD", package: "RDPKit")]
 )
 ```
 
@@ -262,7 +272,13 @@ let report = client.run(
   Deactivate All
 - Server redirection to a routing token or target host, with RDSTLS
   authentication when the redirection's password is PK-encrypted, as GNOME
-  Remote Login's handover sends it
+  Remote Login's handover sends it, or to the configuration an
+  `onServerRedirection` handler returns, such as a broker's
+- A WebSocket gateway transport (`webSocketTransport`, `ws://` or `wss://`)
+  with the RDP TLS end to end inside the tunnel
+- Azure Virtual Desktop through `RDPKitAVD`: `.rdp` file properties, the AVD
+  broker with a Microsoft Entra token from the application, and the session
+  host's certificate pinned to the one the broker names
 - New, upgraded, and stored RDP client license handling
 - System trust evaluation of the server's certificate chain, certificate
   SHA-256 reporting, early TLS certificate callbacks, configurable
@@ -452,7 +468,12 @@ cd Examples
 swift run RDPPreflight --host <host> --username <name> --password-env RDP_PASSWORD
 swift run RDPFirstFrameCapture --host <host> --username <name> --password-env RDP_PASSWORD --output frame.png
 swift run RDPFrameBenchmark --host <host> --username <name> --password-env RDP_PASSWORD --frames 60
+swift run RDPAVDProbe <file.rdp> <windows-username> <refresh-token-file> frame.png
 ```
+
+`RDPAVDProbe` connects to Azure Virtual Desktop with a `.rdp` file and a file
+holding a Microsoft Entra refresh token, asks for the Windows password, and
+saves a frame.
 
 The included app lets you save connections, store credentials and issued RDP
 client licenses in Keychain, review certificate warnings, control a remote
@@ -473,11 +494,12 @@ swift build --package-path Examples --product RDPClient
 swift build --package-path Examples --product RDPPreflight
 swift build --package-path Examples --product RDPFirstFrameCapture
 swift build --package-path Examples --product RDPFrameBenchmark
+swift build --package-path Examples --product RDPAVDProbe
 ```
 
-The `RDPPreflight`, `RDPFirstFrameCapture`, and `RDPFrameBenchmark` products are
-lower-level diagnostic tools, but the native `RDPClient` app is the recommended
-starting point.
+The `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark`, and
+`RDPAVDProbe` products are lower-level diagnostic tools, but the native
+`RDPClient` app is the recommended starting point.
 
 ## Architecture
 
@@ -488,9 +510,12 @@ Sources/RDPKit/                       Reusable RDP protocol, transport, media,
 Sources/RDPKitAppKit/                 macOS input and video views, frame clock,
                                       keyboard mapping, and pasteboard bridge
 Sources/RDPKitTesting/                In-memory server stand-ins for app tests
+Sources/RDPKitAVD/                    Azure Virtual Desktop broker, .rdp files
+                                      and certificate pinning
 Tests/RDPKitTests/                    Unit and mock-server integration tests
 Tests/RDPKitAppKitTests/              View, frame clock, keyboard and pasteboard
                                       tests
+Tests/RDPKitAVDTests/                 Broker, .rdp and decoding tests
 Tests/RDPKitTestMemoryLimit/          Memory limit for the test processes
 Scripts/                              CI checks and keyboard table capture
 Examples/Package.swift                SwiftPM example app and tool manifest
@@ -498,6 +523,7 @@ Examples/RDPClient/                   Native macOS viewer shell
 Examples/RDPPreflight/                Connection and protocol inspection tool
 Examples/RDPFirstFrameCapture/        Live graphics capture and decode tool
 Examples/RDPFrameBenchmark/           Live capture and decode benchmark tool
+Examples/RDPAVDProbe/                 Azure Virtual Desktop connection probe
 Examples/RDPCommandLineSupport/       Argument parsing shared by the tools
 ```
 
