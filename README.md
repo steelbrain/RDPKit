@@ -277,8 +277,9 @@ let report = client.run(
 - A WebSocket gateway transport (`webSocketTransport`, `ws://` or `wss://`)
   with the RDP TLS end to end inside the tunnel
 - Azure Virtual Desktop through `RDPKitAVD`: `.rdp` file properties, the AVD
-  broker with a Microsoft Entra token from the application, and the session
-  host's certificate pinned to the one the broker names
+  broker with a Microsoft Entra token from the application, and an
+  `onCertificate` handler (`makeCertificateHandler`) that pins the session
+  host's certificate to the one the broker names
 - New, upgraded, and stored RDP client license handling
 - System trust evaluation of the server's certificate chain, certificate
   SHA-256 reporting, early TLS certificate callbacks, configurable
