@@ -221,8 +221,9 @@ public struct RDPSessionClient: Sendable {
                         RDPServerRedirection(redirection)
                     )
                 } catch {
+                    // The connection was set up, so connect returns the report rather than throw.
                     connection.clearRecordedFailure()
-                    return try onConnectionError(connection, RDPConnectionError(
+                    return connection.failedReport(RDPConnectionError(
                         .serverRedirectionHandler,
                         description: "server redirection handler failed: \(error)"
                     ))

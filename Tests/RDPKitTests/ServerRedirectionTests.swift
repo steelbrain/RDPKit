@@ -829,17 +829,15 @@ extension RDPServerRedirectionPDU {
     defer { secondServer.stop() }
     var secondConfig = config
     secondConfig.port = secondServer.port
-    #expect {
-        _ = try RDPSessionClient().connect(
-            configuration: secondConfig,
-            onServerRedirection: { _, _ in
-                throw BrokerFailure()
-            }
-        )
-    } throws: { error in
-        (error as? RDPConnectionError)?.failure == .serverRedirectionHandler
-            && String(describing: error).contains("broker re-orchestration failed")
-    }
+    // The first connection was set up, so connect returns the failure rather than throw it.
+    let connected = try RDPSessionClient().connect(
+        configuration: secondConfig,
+        onServerRedirection: { _, _ in
+            throw BrokerFailure()
+        }
+    )
+    #expect(connected.failure == .serverRedirectionHandler)
+    #expect(connected.error?.contains("broker re-orchestration failed") == true)
 }
 
 @Test func onServerRedirectionEnforcesRedirectionDepthLimit() throws {

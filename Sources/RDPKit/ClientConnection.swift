@@ -322,7 +322,7 @@ final class RDPClientConnection {
     }
 
     /// Ends the attempt with `error` as the reason, for `run` after a thrown
-    /// negotiation error.
+    /// negotiation error and for both after the redirection handler throws.
     func failedReport(_ error: Error) -> RDPConnectionReport {
         fail(error)
         return finishReport()
