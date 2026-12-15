@@ -126,7 +126,7 @@ import Testing
 
     // UTF-16LE with BOM
     let utf16File = "full address:s:desktop.example.com:3390\r\n"
-    let utf16Data = Data([0xFF, 0xFE]) + utf16File.data(using: .utf16LittleEndian)!
+    let utf16Data = try Data([0xFF, 0xFE]) + #require(utf16File.data(using: .utf16LittleEndian))
     let decoded = try #require(RDPFileProperties.decodeText(from: utf16Data))
     let plain = RDPFileProperties(parsing: decoded)
     #expect(!plain.isAVDBrokered)
@@ -177,17 +177,17 @@ import Testing
         }
         let url = try #require(request.url)
         if attempt == 1 {
-            let resp = HTTPURLResponse(
+            let resp = try #require(HTTPURLResponse(
                 url: url,
                 statusCode: 401,
                 httpVersion: "HTTP/1.1",
                 headerFields: [
                     "WWW-Authenticate": "Claims:Authority=https://login.windows.net/4c5a5ec1-9ac5-4612-9b4c-6bed178bb65a;Client=a85cf173-4192-42f8-81fa-777a763e6e2c;Resource=https://www.wvd.microsoft.com;Site=501413"
                 ]
-            )!
+            ))
             return (Data(), resp)
         }
-        let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let resp = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil))
         return (Data(brokerRespJSON.utf8), resp)
     }
 
@@ -321,7 +321,7 @@ import Testing
         }
         let url = try #require(request.url)
         if call % 2 == 1 {
-            let resp = HTTPURLResponse(url: url, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: nil)!
+            let resp = try #require(HTTPURLResponse(url: url, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: nil))
             return (Data(), resp)
         }
         let isSecondHop = call > 2
@@ -332,7 +332,7 @@ import Testing
           "redirectedServerCert": "\(encodeRedirectedServerCert(certDER: isSecondHop ? cert2 : cert1, prependOtherElement: false))"
         }
         """
-        let resp = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        let resp = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil))
         return (Data(json.utf8), resp)
     }
 
