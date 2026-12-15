@@ -99,24 +99,28 @@ struct RDPAVDProbe {
                 pinErrorBox.value = error
             }
 
-            let report = await Task.detached {
-                RDPSessionClient().run(
-                    configuration: prepared.configuration,
-                    onGraphicsFrame: { frame in
-                        try decodeQueue.submitAndWait(
-                            frame,
-                            receivedAt: Date(),
-                            shouldContinue: { !cancellation.isCancelled }
-                        ).requirePresented()
-                    },
-                    onCertificate: { info in
-                        fputs("[cert] host=\(info.host) sha256=\(info.sha256 ?? "none") trusted=\(info.trusted)\n", stderr)
-                        certHandler(info)
-                    },
-                    onServerRedirection: prepared.onServerRedirection,
-                    cancellation: cancellation
-                )
-            }.value
+            // run blocks for the whole session, and the redirection handler blocks on the broker
+            // too: both need a thread of their own, never one of Swift concurrency's.
+            let report = await withCheckedContinuation { continuation in
+                Thread.detachNewThread {
+                    continuation.resume(returning: RDPSessionClient().run(
+                        configuration: prepared.configuration,
+                        onGraphicsFrame: { frame in
+                            try decodeQueue.submitAndWait(
+                                frame,
+                                receivedAt: Date(),
+                                shouldContinue: { !cancellation.isCancelled }
+                            ).requirePresented()
+                        },
+                        onCertificate: { info in
+                            fputs("[cert] host=\(info.host) sha256=\(info.sha256 ?? "none") trusted=\(info.trusted)\n", stderr)
+                            certHandler(info)
+                        },
+                        onServerRedirection: prepared.onServerRedirection,
+                        cancellation: cancellation
+                    ))
+                }
+            }
             decodeQueue.cancel()
 
             for warning in report.warnings {
