@@ -55,6 +55,16 @@
   direct connection to its `full address`. `Examples/RDPAVDProbe` connects
   with a `.rdp` file and an Entra refresh token and saves a frame as a PNG.
   Thanks to @mcuelenaere for the change (#18).
+- `RDPConnectionConfiguration.customDynamicChannels` names an application's
+  own dynamic virtual channels ([MS-RDPEDYC]) for RDPKit to accept, such as
+  one an agent in the session opens. `RDPSessionClient.run` and `connect`
+  hand each one the server opens to `onDynamicChannelOpen` as an
+  `RDPDynamicChannelSession`, which sends bytes on it and closes it from any
+  thread; `onDynamicChannelData` gets each message the server sends on it, up
+  to 4 MiB, and `onDynamicChannelClose` is called when the server closes it
+  or the connection ends. Several channels of one name can be open at once.
+  The server is still refused any other name. Thanks to @mcuelenaere for the
+  change (#19).
 
 ## 0.10.0
 

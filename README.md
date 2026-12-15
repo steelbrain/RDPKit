@@ -267,7 +267,8 @@ let report = client.run(
 - CredSSP with NTLM Network Level Authentication and Early User Authorization;
   CredSSP versions 2 to 4 only with `legacyCredSSP`
 - MCS connect, channel join, static virtual channels, and dynamic virtual
-  channels
+  channels, including an application's own (`customDynamicChannels`), which
+  it sends on and closes through `RDPDynamicChannelSession`
 - Connect-time and continuous bandwidth auto-detection, and reactivation after
   Deactivate All
 - Server redirection to a routing token or target host, with RDSTLS
