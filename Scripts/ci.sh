@@ -2,7 +2,7 @@
 # The checks .github/workflows/ci.yml runs; each CI step calls this script.
 #
 #   Scripts/ci.sh                    every check but swift-6.2, in CI's order
-#   Scripts/ci.sh lint | test | example-tests | example-builds
+#   Scripts/ci.sh lint | build-tests | test | example-tests | example-builds
 #   Scripts/ci.sh platform <name>    build RDPKit and RDPKitAVD for iOS, tvOS, Mac Catalyst or visionOS
 #   Scripts/ci.sh swift-6.2          build RDPKit, its tests and the examples with Xcode 26.3
 #
@@ -41,7 +41,7 @@ scratch=".build/xcode-$xcode_version"
 examples_scratch="Examples/.build/xcode-$xcode_version"
 
 usage() {
-    echo "usage: $0 [lint | test | example-tests | example-builds | platform <name> | swift-6.2]" >&2
+    echo "usage: $0 [lint | build-tests | test | example-tests | example-builds | platform <name> | swift-6.2]" >&2
     exit 64
 }
 
@@ -62,6 +62,9 @@ check() {
     case "$1" in
         lint)
             swiftlint lint --strict
+            ;;
+        build-tests)
+            swift build --build-tests --scratch-path "$scratch"
             ;;
         test)
             swift test --no-parallel --scratch-path "$scratch"
@@ -89,7 +92,7 @@ check() {
 }
 
 if [ $# -eq 0 ]; then
-    for name in lint test example-tests example-builds; do
+    for name in lint build-tests test example-tests example-builds; do
         check "$name"
     done
     for name in iOS tvOS 'Mac Catalyst' visionOS; do

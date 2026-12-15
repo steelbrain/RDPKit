@@ -26,6 +26,11 @@ jobs:
       - name: Lint Swift sources
         run: Scripts/ci.sh lint
 
+      # A cold build of the package and its tests takes 6 to 10 minutes on the runner, so it
+      # has a step of its own: the timeout below is for a test that hangs.
+      - name: Build RDPKit tests
+        run: Scripts/ci.sh build-tests
+
       - name: Run RDPKit tests
         timeout-minutes: 10
         run: Scripts/ci.sh test
