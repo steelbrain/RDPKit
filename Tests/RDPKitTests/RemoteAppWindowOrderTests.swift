@@ -1,0 +1,605 @@
+import Foundation
+@testable import RDPKit
+import Testing
+
+// Windowing orders ([MS-RDPERP] 2.2.1.3) and what they add up to. "Capture" is a network capture
+// in its section 4.
+
+/// The capture of a new window in 4.1.1.1. Its OrderSize and flags count one more byte than the
+/// dump shows, that of EnforceServerZOrder, added here as 0.
+private let newWindowCapture = hexData("""
+2e 81 00 9e df 08 19 58 01 12 00 00 00 00 00 00
+00 cf 14 00 01 00 00 05 1a 00 46 00 69 00 6c 00
+65 00 20 00 45 00 78 00 70 00 6c 00 6f 00 72 00
+65 00 72 00 1b 01 00 00 34 01 00 00 07 00 00 00
+07 00 00 00 00 00 00 00 07 00 00 00 8d 00 00 00
+9a 00 00 00 8e 00 00 00 9a 00 00 00 e6 05 00 00
+42 03 00 00 01 00 00 00 00 00 e6 05 42 03 8d 00
+00 00 9a 00 00 00 01 00 00 00 00 00 e6 05 42 03
+00
+""")
+
+/// A windowing order of `flags`, then `body`: a window or notification icon order's IDs and fields.
+private func order(_ flags: UInt32, _ body: Data = Data()) -> Data {
+    var data = Data([0x2E])
+    data.appendLittleEndianUInt16(UInt16(7 + body.count))
+    data.appendLittleEndianUInt32(flags)
+    data.append(body)
+    return data
+}
+
+private func windowOrder(_ id: UInt32, flags: UInt32, _ body: Data = Data()) -> Data {
+    order(0x0100_0000 | flags, uint32(id) + body)
+}
+
+private func newWindow(_ id: UInt32) -> Data {
+    windowOrder(id, flags: 0x1000_0000)
+}
+
+private func uint32(_ values: UInt32...) -> Data {
+    values.reduce(into: Data()) { $0.appendLittleEndianUInt32($1) }
+}
+
+private func unicodeString(_ string: String) -> Data {
+    let text = utf16LittleEndian(string)
+    var data = Data()
+    data.appendLittleEndianUInt16(UInt16(text.count))
+    return data + text
+}
+
+/// TS_ICON_INFO with these bitmaps.
+private func iconInfo(
+    entry: UInt16 = 0xFFFF,
+    cache: UInt8 = 0xFF,
+    bitsPerPixel: UInt8,
+    width: UInt16,
+    height: UInt16,
+    colorTable: Data? = nil,
+    mask: Data,
+    color: Data
+) -> Data {
+    var data = Data()
+    data.appendLittleEndianUInt16(entry)
+    data.appendUInt8(cache)
+    data.appendUInt8(bitsPerPixel)
+    data.appendLittleEndianUInt16(width)
+    data.appendLittleEndianUInt16(height)
+    if let colorTable {
+        data.appendLittleEndianUInt16(UInt16(colorTable.count))
+    }
+    data.appendLittleEndianUInt16(UInt16(mask.count))
+    data.appendLittleEndianUInt16(UInt16(color.count))
+    return data + mask + (colorTable ?? Data()) + color
+}
+
+/// A 1x1 opaque icon of one color.
+private func pixelIcon(entry: UInt16 = 0xFFFF, cache: UInt8 = 0xFF, blue: UInt8) -> Data {
+    iconInfo(
+        entry: entry,
+        cache: cache,
+        bitsPerPixel: 32,
+        width: 1,
+        height: 1,
+        mask: Data(),
+        color: Data([blue, 0, 0, 0xFF])
+    )
+}
+
+private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
+    guard case let .windowCreated(window) = event else {
+        return nil
+    }
+    return window.id
+}
+
+// MARK: Windows
+
+@Test func newWindowOrderMatchesTheSpecCapture() throws {
+    var model = RDPRemoteAppWindowModel()
+    let events = try model.apply(newWindowCapture)
+
+    var window = RDPRemoteAppWindow(id: 0x0012_0158)
+    window.style = 0x14CF_0000
+    window.extendedStyle = 0x0000_0100
+    window.showState = .normal
+    window.title = "File Explorer"
+    window.clientAreaOrigin = RDPRemoteAppPoint(x: 283, y: 308)
+    window.resizeMargins = .init(left: 7, top: 0, right: 7, bottom: 7)
+    window.origin = RDPRemoteAppPoint(x: 141, y: 154)
+    window.clientAreaDelta = RDPRemoteAppPoint(x: 142, y: 154)
+    window.size = RDPRemoteAppSize(width: 1_510, height: 834)
+    window.shape = [RDPFrameRect(left: 0, top: 0, right: 1_510, bottom: 834)]
+    window.visibleOrigin = RDPRemoteAppPoint(x: 141, y: 154)
+    window.visibleRegion = [RDPFrameRect(left: 0, top: 0, right: 1_510, bottom: 834)]
+    #expect(events == [.windowCreated(window)])
+    #expect(window.ownerID == nil)
+}
+
+/// Every field, each with a value of its own, so a field read out of turn shows.
+@Test func windowOrderFieldsAreReadInWireOrder() throws {
+    var body = uint32(0x0101) // OWNER
+    body += uint32(0x0202, 0x0303) // STYLE
+    body += Data([0x03]) // SHOW
+    body += unicodeString("Title\0")
+    body += uint32(UInt32(bitPattern: -5), 6) // CLIENTAREAOFFSET
+    body += uint32(70, 80) // CLIENTAREASIZE
+    body += uint32(1, 2) // RESIZE_MARGIN_X
+    body += uint32(3, 4) // RESIZE_MARGIN_Y
+    body += Data([0x01]) // RPCONTENT
+    body += uint32(0x0404) // ROOTPARENT
+    body += uint32(UInt32(bitPattern: -10), 11) // WNDOFFSET
+    body += uint32(12, 13) // CLIENTDELTA
+    body += uint32(140, 150) // WNDSIZE
+    body += hexData("02 00 01 00 02 00 03 00 04 00 05 00 06 00 07 00 08 00") // WNDRECTS
+    body += uint32(16, 17) // VISOFFSET
+    body += hexData("00 00") // VISIBILITY
+    body += unicodeString("Badge") // OVERLAY_DESCRIPTION
+    body += Data([0x00]) // TASKBAR_BUTTON
+    body += Data([0x01]) // ENFORCE_SERVER_ZORDER
+    body += Data([0x01]) // APPBAR_STATE
+    body += Data([0x03]) // APPBAR_EDGE
+
+    var model = RDPRemoteAppWindowModel()
+    let events = try model.apply(windowOrder(9, flags: 0x10EF_DFDF | 0x0800_0000, body))
+
+    var window = RDPRemoteAppWindow(id: 9)
+    window.ownerID = 0x0101
+    window.style = 0x0202
+    window.extendedStyle = 0x0303
+    window.showState = .maximized
+    window.title = "Title"
+    window.clientAreaOrigin = RDPRemoteAppPoint(x: -5, y: 6)
+    window.clientAreaSize = RDPRemoteAppSize(width: 70, height: 80)
+    window.resizeMargins = .init(left: 1, top: 3, right: 2, bottom: 4)
+    window.isDrawnByPlugIn = true
+    window.rootParentID = 0x0404
+    window.origin = RDPRemoteAppPoint(x: -10, y: 11)
+    window.clientAreaDelta = RDPRemoteAppPoint(x: 12, y: 13)
+    window.size = RDPRemoteAppSize(width: 140, height: 150)
+    window.shape = [
+        RDPFrameRect(left: 1, top: 2, right: 3, bottom: 4),
+        RDPFrameRect(left: 5, top: 6, right: 7, bottom: 8),
+    ]
+    window.visibleOrigin = RDPRemoteAppPoint(x: 16, y: 17)
+    window.overlayDescription = "Badge"
+    window.hasTaskbarButton = false
+    window.enforcesServerOrder = true
+    window.isAppBar = true
+    window.appBarEdge = .bottom
+    #expect(events == [.windowCreated(window)])
+}
+
+@Test func windowUpdatesMergeIntoTheStateSoFar() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindowCapture)
+    var window = try #require(model.windows[0x0012_0158])
+
+    // A title alone.
+    window.title = "Downloads"
+    #expect(try model.apply(windowOrder(window.id, flags: 0x04, unicodeString("Downloads"))) == [.windowUpdated(window)])
+    // Minimized, then moved.
+    window.showState = .minimized
+    #expect(try model.apply(windowOrder(window.id, flags: 0x10, Data([0x02]))) == [.windowUpdated(window)])
+    window.origin = RDPRemoteAppPoint(x: 1, y: 2)
+    window.visibleRegion = []
+    #expect(try model.apply(windowOrder(window.id, flags: 0x0A00, uint32(1, 2) + hexData("00 00")))
+        == [.windowUpdated(window)])
+
+    // Orders for a window the client does not know are ignored ([MS-RDPERP] 3.2.5.1.6).
+    #expect(try model.apply(windowOrder(5, flags: 0x04, unicodeString("x"))).isEmpty)
+    #expect(try model.apply(windowOrder(5, flags: 0x2000_0000)).isEmpty)
+    #expect(Array(model.windows.keys) == [window.id])
+}
+
+@Test func malformedWindowOrderLeavesTheWindowAsItWas() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindowCapture)
+    let window = model.windows[0x0012_0158]
+    let malformed = [
+        windowOrder(0x0012_0158, flags: 0x14, Data([0x02]) + hexData("08 00 41 00")), // title past the order
+        windowOrder(0x0012_0158, flags: 0x04, unicodeString(String(repeating: "t", count: 261))),
+        windowOrder(0x0012_0158, flags: 0x10, Data([0x01])), // no such ShowState
+        windowOrder(0x0012_0158, flags: 0x0100, hexData("ff ff 00 00")), // 65,535 rectangles
+        windowOrder(0x0012_0158, flags: 0x01, Data([0x04])), // no such edge
+        order(0x0000_0000, uint32(0x0012_0158)), // neither a window, an icon nor the desktop
+        order(0x0100_0000), // no WindowId
+    ]
+    for bytes in malformed {
+        #expect(throws: RDPDecodeError.self, "\(bytes.rdpHexString)") { try model.apply(bytes) }
+        #expect(model.windows == window.map { [$0.id: $0] })
+    }
+    #expect(throws: RDPDecodeError.self) { try model.apply(windowOrder(6, flags: 0x1000_0004, hexData("02"))) }
+    #expect(model.windows.count == 1)
+    // Any cut of a valid order.
+    for count in 0 ..< newWindowCapture.count {
+        var model = RDPRemoteAppWindowModel()
+        #expect(throws: RDPDecodeError.self) { try model.apply(newWindowCapture.prefix(count)) }
+        #expect(model.windows.isEmpty)
+    }
+}
+
+@Test func deletedWindowOrderMatchesTheSpecCapture() throws {
+    var model = RDPRemoteAppWindowModel()
+    // 4.1.1.2
+    let deleted = hexData("2e 0b 00 00 00 00 21 24 00 03 00")
+    #expect(try model.apply(deleted).isEmpty)
+    _ = try model.apply(newWindow(0x0003_0024))
+    #expect(try model.apply(deleted) == [.windowDeleted(id: 0x0003_0024)])
+    #expect(model.windows.isEmpty)
+}
+
+@Test func windowSentAsNewAgainStartsOverButForWhatOtherOrdersBring() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindowCapture)
+    _ = try model.apply(windowOrder(0x0012_0158, flags: 0x4000_0000, pixelIcon(blue: 0xFF)))
+    _ = model.setApplication("App", processID: 7, processImageName: "app.exe", ofWindow: 0x0012_0158)
+
+    let events = try model.apply(windowOrder(0x0012_0158, flags: 0x1000_0004, unicodeString("Again")))
+    var window = RDPRemoteAppWindow(id: 0x0012_0158)
+    window.title = "Again"
+    window.smallIcon = RDPRemoteAppIcon(width: 1, height: 1, pixels: Data([0, 0, 0xFF, 0xFF]))
+    window.applicationID = "App"
+    window.processID = 7
+    window.processImageName = "app.exe"
+    #expect(events == [.windowUpdated(window)])
+}
+
+@Test func windowAndNotificationIconCountsAreBounded() throws {
+    var model = RDPRemoteAppWindowModel()
+    for id in 1 ... UInt32(RDPRemoteAppWindowModel.maximumWindowCount) {
+        _ = try model.apply(newWindow(id))
+        _ = try model.apply(order(0x1200_0000, uint32(1, id)))
+    }
+    #expect(throws: RDPRemoteAppWindowModelError.tooManyWindows) { try model.apply(newWindow(0xFFFF)) }
+    #expect(throws: RDPRemoteAppWindowModelError.tooManyNotificationIcons) {
+        try model.apply(order(0x1200_0000, uint32(1, 0xFFFF)))
+    }
+    // One that is there can still be sent again, and another once one has gone.
+    #expect(try model.apply(newWindow(1)).count == 1)
+    _ = try model.apply(windowOrder(1, flags: 0x2000_0000))
+    #expect(try model.apply(newWindow(0xFFFF)).compactMap(windowID(created:)) == [0xFFFF])
+}
+
+// MARK: Icons
+
+@Test func windowIconsSmallLargeAndOverlay() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindow(1))
+    _ = try model.apply(windowOrder(1, flags: 0x4000_0000, pixelIcon(blue: 1)))
+    // An icon order's NEW flag does not start the window over.
+    _ = try model.apply(windowOrder(1, flags: 0x5000_2000, pixelIcon(blue: 2)))
+    _ = try model.apply(windowOrder(1, flags: 0x4010_0000, pixelIcon(blue: 3)))
+    var window = try #require(model.windows[1])
+    #expect(window.smallIcon?.pixels == Data([0, 0, 1, 0xFF]))
+    #expect(window.largeIcon?.pixels == Data([0, 0, 2, 0xFF]))
+    #expect(window.overlayIcon?.pixels == Data([0, 0, 3, 0xFF]))
+    // ICON_OVERLAY_NULL takes the badge away.
+    _ = try model.apply(windowOrder(1, flags: 0x0020_0000))
+    window.overlayIcon = nil
+    #expect(model.windows[1] == window)
+}
+
+@Test func cachedIconsStayWithinTheNegotiatedSize() throws {
+    var model = RDPRemoteAppWindowModel()
+    model.iconCacheSize = RDPRemoteAppIconCacheSize(caches: 3, entries: 12)
+    _ = try model.apply(newWindow(1))
+    // The order that fills the cache can be for a window the client does not know.
+    #expect(try model.apply(windowOrder(9, flags: 0x4000_0000, pixelIcon(entry: 11, cache: 2, blue: 7))).isEmpty)
+    _ = try model.apply(windowOrder(1, flags: 0x8000_0000, hexData("0b 00 02")))
+    #expect(model.windows[1]?.smallIcon?.pixels == Data([0, 0, 7, 0xFF]))
+    // It outlives the windows, as a resynchronization can name it.
+    _ = try model.apply(order(0x0400_000A))
+    _ = try model.apply(newWindow(2))
+    _ = try model.apply(windowOrder(2, flags: 0x8000_2000, hexData("0b 00 02")))
+    #expect(model.windows[2]?.largeIcon?.pixels == Data([0, 0, 7, 0xFF]))
+
+    for (entry, cache) in [(UInt16(12), UInt8(0)), (0, 3), (0xFFFF, 0xFF)] {
+        _ = try model.apply(windowOrder(2, flags: 0x4000_0000, pixelIcon(entry: entry, cache: cache, blue: 8)))
+        #expect(model.windows[2]?.smallIcon?.pixels == Data([0, 0, 8, 0xFF]))
+        var key = Data()
+        key.appendLittleEndianUInt16(entry)
+        key.appendUInt8(cache)
+        #expect(throws: RDPRemoteAppWindowModelError.iconNotCached) {
+            try model.apply(windowOrder(2, flags: 0x8000_0000, key))
+        }
+    }
+}
+
+private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
+    var cursor = ByteCursor(info)
+    _ = try RDPRemoteAppIconCacheKey(from: &cursor)
+    let icon = try RDPRemoteAppIcon(from: &cursor)
+    #expect(cursor.remaining == 0)
+    return icon
+}
+
+@Test func iconsDecodeAtEveryDepth() throws {
+    // Two pixels wide and high: red, green on top, blue and a masked pixel below. Rows come from
+    // the bottom, padded to 4 bytes.
+    let mask = hexData("40 00 00 00 00 00 00 00")
+    let expected = Data([
+        0xFF, 0, 0, 0xFF, 0, 0xFF, 0, 0xFF,
+        0, 0, 0xFF, 0xFF, 0, 0, 0, 0,
+    ])
+    let table = hexData("ff 00 00 00 00 ff 00 00 00 00 ff 00 12 34 56 00") // blue, green, red, other
+    let depths: [(UInt8, Data?, Data)] = [
+        (4, table, hexData("03 00 00 00 21 00 00 00")),
+        (8, table, hexData("00 03 00 00 02 01 00 00")),
+        (16, nil, hexData("1f 00 ff 7f 00 7c e0 03")),
+        (24, nil, hexData("ff 00 00 12 34 56 00 00 00 00 ff 00 ff 00 00 00")),
+        // No alpha at all, so the mask counts.
+        (32, nil, hexData("ff 00 00 00 12 34 56 00 00 00 ff 00 00 ff 00 00")),
+    ]
+    for (bitsPerPixel, colorTable, color) in depths {
+        let icon = try decodedIcon(iconInfo(
+            bitsPerPixel: bitsPerPixel,
+            width: 2,
+            height: 2,
+            colorTable: colorTable,
+            mask: mask,
+            color: color
+        ))
+        #expect(icon.width == 2 && icon.height == 2 && icon.bytesPerRow == 8)
+        #expect(icon.pixels == expected, "\(bitsPerPixel) bpp")
+    }
+    // 1 bpp: the two entries of its table.
+    let monochrome = try decodedIcon(iconInfo(
+        bitsPerPixel: 1,
+        width: 2,
+        height: 1,
+        colorTable: hexData("00 00 00 00 ff ff ff 00"),
+        mask: Data(),
+        color: hexData("40 00 00 00")
+    ))
+    #expect(monochrome.pixels == Data([0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]))
+}
+
+@Test func iconAlphaDecidesOverTheMaskAndMultipliesTheColors() throws {
+    let icon = try decodedIcon(iconInfo(
+        bitsPerPixel: 32,
+        width: 2,
+        height: 1,
+        mask: hexData("c0 00 00 00"),
+        color: hexData("00 00 ff 80 18 36 80 00")
+    ))
+    #expect(icon.pixels == Data([0x80, 0, 0, 0x80, 0, 0, 0, 0]))
+    #expect(icon.cgImage?.width == 2)
+}
+
+@Test func malformedIconsAreRejected() {
+    let color = Data(count: 8)
+    let malformed = [
+        iconInfo(bitsPerPixel: 2, width: 1, height: 1, mask: Data(), color: color),
+        iconInfo(bitsPerPixel: 32, width: 0, height: 1, mask: Data(), color: color),
+        iconInfo(bitsPerPixel: 32, width: 1, height: 0, mask: Data(), color: color),
+        iconInfo(bitsPerPixel: 1, width: 97, height: 1, colorTable: Data(), mask: Data(), color: Data(count: 16)),
+        iconInfo(bitsPerPixel: 1, width: 1, height: 97, colorTable: Data(), mask: Data(), color: Data(count: 400)),
+        iconInfo(bitsPerPixel: 32, width: 2, height: 2, mask: Data(), color: color), // half its colors
+        iconInfo(bitsPerPixel: 32, width: 1, height: 1, mask: Data(count: 2), color: color), // half its mask
+        iconInfo(bitsPerPixel: 32, width: 1, height: 1, mask: Data(), color: color).dropLast(),
+    ]
+    for info in malformed {
+        #expect(throws: RDPDecodeError.self) {
+            var cursor = ByteCursor(info)
+            _ = try RDPRemoteAppIconCacheKey(from: &cursor)
+            _ = try RDPRemoteAppIcon(from: &cursor)
+        }
+    }
+    // An index past the color table is black, not a crash.
+    #expect(throws: Never.self) {
+        let icon = try decodedIcon(iconInfo(
+            bitsPerPixel: 8,
+            width: 1,
+            height: 1,
+            colorTable: Data(count: 4),
+            mask: Data(),
+            color: hexData("ff 00 00 00")
+        ))
+        #expect(icon.pixels == Data([0, 0, 0, 0xFF]))
+    }
+}
+
+// MARK: Notification icons
+
+@Test func newNotificationIconMatchesTheSpecCapture() throws {
+    // 4.1.1.3, which stops at 0x120 of 0x49D bytes. The rest is zeros here, which the icon's
+    // bottom rows, the first sent, show nothing of.
+    var capture = hexData("""
+    2e 9d 04 01 00 00 52 8e 00 01 00 d2 9c 00 00 40
+    00 2a 20 0e 20 43 00 6f 00 6d 00 6d 00 75 00 6e
+    00 69 00 63 00 61 00 74 00 6f 00 72 00 20 00 2d
+    00 20 00 4e 00 6f 00 74 00 20 00 73 00 69 00 67
+    00 6e 00 65 00 64 00 20 00 69 00 6e 00 0e 20 2c
+    20 00 00 02 20 10 00 10 00 40 00 00 04 fe 03 00
+    00 fc 01 00 00 fc 01 00 00 c0 01 00 00 80 00 00
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+    00 00 00 00 00 00 00 00 00 00 00 00 00 80 00 00
+    00 80 01 00 00 f0 3f 00 00 f8 7f 00 00 00 00 00
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+    00 00 00 00 00 00 00 00 00 18 36 80 18 1e 38 7f
+    9c 19 35 96 ef 1a 3c b5 fe 1e 3e ad ee 15 34 8c
+    8d 14 30 77 1b 00 00 00 00 00 00 00 00 00 00 00
+    """)
+    capture.append(Data(count: 0x049D - capture.count))
+    var model = RDPRemoteAppWindowModel()
+    let events = try model.apply(capture)
+    guard case let .notificationIconCreated(icon) = events.first, events.count == 1 else {
+        Issue.record("\(events)")
+        return
+    }
+    #expect(icon.id == .init(windowID: 0x0001_008E, iconID: 0x9CD2))
+    #expect(icon.toolTip == "\u{202A}\u{200E}Communicator - Not signed in\u{200E}\u{202C}")
+    #expect(icon.isHidden == false)
+    let image = try #require(icon.icon)
+    #expect(image.width == 16 && image.height == 16)
+    // The bottom row's eighth pixel, 18 36 80 18: blue, green, red and alpha.
+    let pixel = (15 * 16 + 7) * 4
+    #expect(Array(image.pixels[pixel ..< pixel + 8]) == [
+        12, 5, 2, 0x18,
+        78, 34, 18, 0x9C,
+    ])
+    #expect(image.pixels.prefix(15 * 16 * 4).allSatisfy { $0 == 0 })
+
+    // 4.1.1.4: a deletion that sets the flags of fields it does not have.
+    _ = try model.apply(order(0x1200_0000, uint32(0x0003_01F4, 0)))
+    #expect(try model.apply(hexData("2e 0f 00 01 00 00 62 f4 01 03 00 00 00 00 00"))
+        == [.notificationIconDeleted(id: .init(windowID: 0x0003_01F4, iconID: 0))])
+}
+
+@Test func notificationIconUpdatesAndMessages() throws {
+    var model = RDPRemoteAppWindowModel()
+    var icon = RDPRemoteAppNotificationIcon(id: .init(windowID: 1, iconID: 2))
+    icon.version = 4
+    icon.toolTip = "Tip"
+    #expect(try model.apply(order(0x1200_0009, uint32(1, 2, 4) + unicodeString("Tip"))) == [.notificationIconCreated(icon)])
+
+    icon.isHidden = true
+    #expect(try model.apply(order(0x0200_0004, uint32(1, 2, 1))) == [.notificationIconUpdated(icon)])
+    let message = uint32(1, 2, 10_000, 0x12) + unicodeString("Disk full") + unicodeString("Warning")
+    #expect(try model.apply(order(0x0200_0002, message)) == [
+        .notificationIconUpdated(icon),
+        .notificationShown(RDPRemoteAppNotification(
+            iconID: icon.id,
+            title: "Warning",
+            text: "Disk full",
+            symbol: .warning,
+            playsSound: false,
+            timeoutMilliseconds: 10_000
+        )),
+    ])
+    // The same icon ID of another window is another icon, here one the client does not know.
+    #expect(try model.apply(order(0x0200_0004, uint32(9, 2, 1))).isEmpty)
+    #expect(try model.apply(order(0x2200_0000, uint32(9, 2))).isEmpty)
+    #expect(throws: RDPDecodeError.self) { try model.apply(order(0x0200_0001, uint32(1, 2) + hexData("ff ff"))) }
+}
+
+// MARK: The desktop
+
+@Test func desktopOrdersMatchTheSpecCaptures() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindow(5))
+    _ = try model.apply(newWindow(3))
+    _ = try model.apply(order(0x1200_0000, uint32(3, 1)))
+    // 4.1.1.5, with the window ID the dump leaves out and its explanation has.
+    #expect(try model.apply(hexData("2e 14 00 30 00 00 04 a0 00 01 00 02 66 00 02 00 a0 00 01 00")) == [
+        .windowOrderChanged([0x0002_0066, 0x0001_00A0]),
+        .activeWindowChanged(id: 0x0001_00A0),
+    ])
+    // 4.1.1.6: nothing the server had shows any more.
+    let notMonitored = hexData("2e 07 00 01 00 00 04")
+    #expect(try model.apply(notMonitored) == [
+        .windowDeleted(id: 3),
+        .windowDeleted(id: 5),
+        .notificationIconDeleted(id: .init(windowID: 3, iconID: 1)),
+        .desktopMonitoringChanged(isMonitored: false),
+    ])
+    #expect(try model.apply(notMonitored).isEmpty)
+}
+
+@Test func resynchronizationLeavesNoStaleWindow() throws {
+    var model = RDPRemoteAppWindowModel()
+    #expect(try model.apply(order(0x0400_0002)) == [.desktopMonitoringChanged(isMonitored: true)])
+    _ = try model.apply(newWindow(1))
+    _ = try model.apply(newWindow(2))
+    #expect(try model.apply(order(0x0400_000A)) == [
+        .windowDeleted(id: 1),
+        .windowDeleted(id: 2),
+        .synchronizationBegan,
+    ])
+    #expect(model.isSynchronizing)
+    #expect(try model.apply(newWindow(2)).compactMap(windowID(created:)) == [2])
+    #expect(try model.apply(order(0x0400_0004)) == [.synchronizationCompleted])
+    #expect(!model.isSynchronizing)
+    #expect(Array(model.windows.keys) == [2])
+}
+
+@Test func markerWindowIsNoWindowAndDecidesActivation() throws {
+    var model = RDPRemoteAppWindowModel()
+    for id: UInt32 in 1 ... 3 {
+        _ = try model.apply(newWindow(id))
+    }
+    // Windows Server 2016 and later send the marker as a window ([MS-RDPERP] note 35).
+    #expect(model.setMarkerWindow(3) == [.windowDeleted(id: 3)])
+    #expect(try model.apply(newWindow(3)).isEmpty)
+    #expect(try model.apply(windowOrder(3, flags: 0x2000_0000)).isEmpty)
+
+    func desktop(active: UInt32, order windows: [UInt32]) -> Data {
+        order(0x0400_0030, windows.reduce(into: uint32(active) + [UInt8(windows.count)]) { $0 += uint32($1) })
+    }
+    // In front of the marker, a window is to be activated; behind it, a window of this device is
+    // active ([MS-RDPERP] 3.2.5.2.9.2).
+    #expect(try model.apply(desktop(active: 1, order: [1, 3, 2])) == [
+        .windowOrderChanged([1, 2]),
+        .activeWindowChanged(id: 1),
+    ])
+    #expect(try model.apply(desktop(active: 2, order: [1, 3, 2])).last == .activeWindowChanged(id: nil))
+    #expect(try model.apply(desktop(active: 3, order: [3, 1, 2])).last == .activeWindowChanged(id: nil))
+    // The order sent last still counts for an active window sent on its own.
+    #expect(try model.apply(order(0x0400_0020, uint32(1))) == [.activeWindowChanged(id: nil)])
+    #expect(try model.apply(order(0x0400_0020, uint32(0))) == [.activeWindowChanged(id: nil)])
+    #expect(throws: RDPDecodeError.self) { try model.apply(order(0x0400_0010, Data([2]) + uint32(1))) }
+}
+
+@Test func channelPDUsChangeOnlyKnownWindows() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindow(1))
+    let limits = RDPRemoteAppWindow.SizeLimits(
+        maximizedOrigin: .init(x: 0, y: 0),
+        maximizedSize: .init(width: 1, height: 2),
+        minimumSize: .init(width: 3, height: 4),
+        maximumSize: .init(width: 5, height: 6)
+    )
+    var window = RDPRemoteAppWindow(id: 1)
+    window.sizeLimits = limits
+    #expect(model.setSizeLimits(limits, ofWindow: 1) == [.windowUpdated(window)])
+    window.isCloaked = true
+    #expect(model.setCloaked(true, window: 1) == [.windowUpdated(window)])
+    #expect(model.setSizeLimits(limits, ofWindow: 2).isEmpty)
+    #expect(model.setCloaked(true, window: 2).isEmpty)
+    #expect(model.setApplication("a", processID: nil, processImageName: nil, ofWindow: 2).isEmpty)
+}
+
+// MARK: Orders updates
+
+/// The windowing orders among `count` orders, and whether the rest could be read.
+private func windowingOrders(in data: Data, count: Int) -> (orders: [Data], isWhole: Bool) {
+    var orders: [Data] = []
+    do {
+        try RDPDrawingOrders.forEachWindowingOrder(in: data, count: count) { orders.append(Data($0)) }
+        return (orders, true)
+    } catch {
+        return (orders, false)
+    }
+}
+
+@Test func secondaryOrdersAreSkippedByTheirLength() {
+    // A 21-byte secondary order (TS_STANDARD | TS_SECONDARY): orderLength is 13 less.
+    let secondary = hexData("03 08 00 00 00 00") + Data(repeating: 0x2E, count: 15)
+    let first = newWindow(1)
+    let second = newWindow(2)
+    #expect(windowingOrders(in: first + secondary + second, count: 3) == ([first, second], true))
+    // orderLength is signed: a 12-byte order has -1.
+    let short = hexData("03 ff ff 00 00 00") + Data(count: 6)
+    #expect(windowingOrders(in: short + second, count: 2) == ([second], true))
+    // Only as many orders as the update counts.
+    #expect(windowingOrders(in: first + second, count: 1) == ([first], true))
+    #expect(windowingOrders(in: Data(), count: 0) == ([], true))
+}
+
+@Test func orderThatCannotBeSkippedEndsItsUpdate() {
+    let window = newWindow(1)
+    let unskippable = [
+        hexData("09 00 00 00"), // a primary order
+        hexData("36 00 00 00 00"), // TS_ALTSEC_FRAME_MARKER
+        hexData("00 00 00 00"), // no class at all
+        hexData("2e 05 00 00 00 00 01"), // a windowing order shorter than its header
+        hexData("2e ff ff 00 00 00 01"), // a windowing order longer than the update
+        hexData("03 00 80 00 00 00"), // a secondary order of negative size
+        hexData("2e"), // half a header
+        Data(), // fewer orders than counted
+    ]
+    for bytes in unskippable {
+        #expect(windowingOrders(in: window + bytes + window, count: 3) == ([window], false)
+            || bytes.isEmpty && windowingOrders(in: window + window, count: 3) == ([window, window], false))
+    }
+}

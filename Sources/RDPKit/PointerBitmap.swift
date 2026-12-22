@@ -123,24 +123,7 @@ public struct RDPRemotePointerBitmap: Equatable, Sendable {
 
     /// The pixels as an sRGB `CGImage`, for `NSImage(cgImage:size:)` or `UIImage(cgImage:)`.
     public var cgImage: CGImage? {
-        guard let provider = CGDataProvider(data: pixels as CFData),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-        else {
-            return nil
-        }
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
+        rdpPremultipliedRGBAImage(pixels, width: width, height: height)
     }
 
     private struct XORColor {
@@ -152,7 +135,7 @@ public struct RDPRemotePointerBitmap: Equatable, Sendable {
         var isNonZero: Bool
     }
 
-    private static func premultiplied(_ component: UInt8, by alpha: UInt8) -> UInt8 {
+    static func premultiplied(_ component: UInt8, by alpha: UInt8) -> UInt8 {
         UInt8((Int(component) * Int(alpha) + 127) / 255)
     }
 
@@ -187,4 +170,26 @@ public struct RDPRemotePointerBitmap: Equatable, Sendable {
             )
         }
     }
+}
+
+/// Rows from the top, 4 bytes a pixel: red, green, blue and alpha, the colors premultiplied.
+func rdpPremultipliedRGBAImage(_ pixels: Data, width: Int, height: Int) -> CGImage? {
+    guard let provider = CGDataProvider(data: pixels as CFData),
+          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+    else {
+        return nil
+    }
+    return CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )
 }

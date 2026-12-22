@@ -1,0 +1,335 @@
+import Foundation
+
+enum RDPRemoteAppWindowModelError: Error, CustomStringConvertible {
+    case tooManyWindows
+    case tooManyNotificationIcons
+    case iconNotCached
+
+    var description: String {
+        switch self {
+        case .tooManyWindows:
+            "more than \(RDPRemoteAppWindowModel.maximumWindowCount) RemoteApp windows"
+        case .tooManyNotificationIcons:
+            "more than \(RDPRemoteAppWindowModel.maximumNotificationIconCount) RemoteApp notification icons"
+        case .iconNotCached:
+            "a RemoteApp window order names an icon that is not in the cache"
+        }
+    }
+}
+
+/// The windows and notification icons the server's windowing orders describe so far
+/// ([MS-RDPERP] 3.2.5.1.6-3.2.5.1.8). An order that throws leaves them as they were.
+struct RDPRemoteAppWindowModel {
+    /// Bounds what a server can make the client keep.
+    static let maximumWindowCount = 1_024
+    static let maximumNotificationIconCount = 1_024
+
+    /// NumIconCaches and NumIconCacheEntries of the Confirm Active ([MS-RDPERP] 2.2.1.1.2).
+    var iconCacheSize = RDPRemoteAppIconCacheSize(caches: 0, entries: 0)
+    /// The marker window of Z-order sync ([MS-RDPERP] 3.3.1.3). It is no window to show, though
+    /// Windows Server 2016 and later send it as one (note 35).
+    private var markerWindowID: UInt32?
+    private(set) var windows: [UInt32: RDPRemoteAppWindow] = [:]
+    private var notificationIcons: [RDPRemoteAppNotificationIcon.ID: RDPRemoteAppNotificationIcon] = [:]
+    private var iconCache: [RDPRemoteAppIconCacheKey: RDPRemoteAppIcon] = [:]
+    /// The server's windows from front to back, the marker window included.
+    private var windowOrder: [UInt32] = []
+    private var isDesktopMonitored: Bool?
+    private(set) var isSynchronizing = false
+    /// The server has sent all its windows at least once.
+    private(set) var hasSynchronized = false
+
+    /// Whether there is nothing of the server's to see: no window but hidden ones, and no
+    /// notification icon.
+    var showsNothing: Bool {
+        notificationIcons.isEmpty && windows.values.allSatisfy { $0.showState == .hidden }
+    }
+
+    /// Forgets every window and icon, with an event for each.
+    mutating func removeAll() -> [RDPRemoteAppEvent] {
+        let events: [RDPRemoteAppEvent] = windows.keys.sorted().map { .windowDeleted(id: $0) }
+            + notificationIcons.keys
+            .sorted { ($0.windowID, $0.iconID) < ($1.windowID, $1.iconID) }
+            .map { .notificationIconDeleted(id: $0) }
+        windows = [:]
+        notificationIcons = [:]
+        windowOrder = []
+        return events
+    }
+
+    // MARK: Windowing orders
+
+    /// Applies one order, header included ([MS-RDPERP] 2.2.1.3).
+    mutating func apply(_ order: Data) throws -> [RDPRemoteAppEvent] {
+        var cursor = ByteCursor(order)
+        _ = try cursor.readUInt8()
+        _ = try cursor.readLittleEndianUInt16()
+        let fields = try RDPWindowingOrderFields(rawValue: cursor.readLittleEndianUInt32())
+        if fields.contains(.window) {
+            return try applyWindowOrder(fields, from: &cursor)
+        }
+        if fields.contains(.notificationIcon) {
+            return try applyNotificationIconOrder(fields, from: &cursor)
+        }
+        if fields.contains(.desktop) {
+            return try applyDesktopOrder(fields, from: &cursor)
+        }
+        throw RDPDecodeError.invalidDrawingOrder
+    }
+
+    /// 2.2.1.3.1.2. Orders for windows the client does not know are ignored (3.2.5.1.6).
+    private mutating func applyWindowOrder(
+        _ fields: RDPWindowingOrderFields,
+        from cursor: inout ByteCursor
+    ) throws -> [RDPRemoteAppEvent] {
+        let id = try cursor.readLittleEndianUInt32()
+        guard id != markerWindowID else {
+            return []
+        }
+        let known = windows[id]
+        if fields.contains(.deleted) {
+            windows[id] = nil
+            return known == nil ? [] : [.windowDeleted(id: id)]
+        }
+        if fields.contains(.icon) || fields.contains(.cachedIcon) {
+            // Read for unknown windows too, for the cache.
+            let icon = try readIcon(fields, from: &cursor)
+            return updateWindow(id) { window in
+                if fields.contains(.overlayIcon) {
+                    window.overlayIcon = icon
+                } else if fields.contains(.bigIcon) {
+                    window.largeIcon = icon
+                } else {
+                    window.smallIcon = icon
+                }
+            }
+        }
+        guard fields.contains(.new) else {
+            return try updateWindow(id) { try $0.merge(fields, from: &cursor) }
+        }
+        guard known != nil || windows.count < Self.maximumWindowCount else {
+            throw RDPRemoteAppWindowModelError.tooManyWindows
+        }
+        var window = RDPRemoteAppWindow(id: id)
+        if let known {
+            // xrdp sends its windows as new again when the client sends its work area
+            // (rail_restore_windows in chansrv/rail.c): the order starts the window over, but for
+            // what comes in other orders and PDUs.
+            window.smallIcon = known.smallIcon
+            window.largeIcon = known.largeIcon
+            window.overlayIcon = known.overlayIcon
+            window.isCloaked = known.isCloaked
+            window.sizeLimits = known.sizeLimits
+            window.applicationID = known.applicationID
+            window.processID = known.processID
+            window.processImageName = known.processImageName
+        }
+        try window.merge(fields, from: &cursor)
+        windows[id] = window
+        return [known == nil ? .windowCreated(window) : .windowUpdated(window)]
+    }
+
+    private mutating func updateWindow(
+        _ id: UInt32,
+        _ change: (inout RDPRemoteAppWindow) throws -> Void
+    ) rethrows -> [RDPRemoteAppEvent] {
+        guard var window = windows[id] else {
+            return []
+        }
+        try change(&window)
+        windows[id] = window
+        return [.windowUpdated(window)]
+    }
+
+    /// 2.2.1.3.2.2. The capture of a deleted icon in 4.1.1.4 has other fields' flags set too, with
+    /// no such fields, so the deletion comes first.
+    private mutating func applyNotificationIconOrder(
+        _ fields: RDPWindowingOrderFields,
+        from cursor: inout ByteCursor
+    ) throws -> [RDPRemoteAppEvent] {
+        let id = try RDPRemoteAppNotificationIcon.ID(
+            windowID: cursor.readLittleEndianUInt32(),
+            iconID: cursor.readLittleEndianUInt32()
+        )
+        let known = notificationIcons[id]
+        if fields.contains(.deleted) {
+            notificationIcons[id] = nil
+            return known == nil ? [] : [.notificationIconDeleted(id: id)]
+        }
+        guard known != nil || !fields.contains(.new) || notificationIcons.count < Self.maximumNotificationIconCount else {
+            throw RDPRemoteAppWindowModelError.tooManyNotificationIcons
+        }
+        var icon = (fields.contains(.new) ? nil : known) ?? RDPRemoteAppNotificationIcon(id: id)
+        var notification: RDPRemoteAppNotification?
+        if fields.contains(.notifyVersion) {
+            icon.version = try cursor.readLittleEndianUInt32()
+        }
+        if fields.contains(.notifyTip) {
+            icon.toolTip = try cursor.readRemoteAppString()
+        }
+        if fields.contains(.notifyInfoTip) {
+            notification = try Self.readNotification(id, from: &cursor)
+        }
+        if fields.contains(.notifyState) {
+            icon.isHidden = try cursor.readLittleEndianUInt32() == 1
+        }
+        if fields.contains(.icon) || fields.contains(.cachedIcon) {
+            icon.icon = try readIcon(fields, from: &cursor)
+        }
+        guard known != nil || fields.contains(.new) else {
+            return []
+        }
+        notificationIcons[id] = icon
+        var events: [RDPRemoteAppEvent] = [known == nil ? .notificationIconCreated(icon) : .notificationIconUpdated(icon)]
+        if let notification {
+            events.append(.notificationShown(notification))
+        }
+        return events
+    }
+
+    /// TS_NOTIFY_ICON_INFOTIP (2.2.1.3.2.2.3).
+    private static func readNotification(
+        _ id: RDPRemoteAppNotificationIcon.ID,
+        from cursor: inout ByteCursor
+    ) throws -> RDPRemoteAppNotification {
+        let timeout = try cursor.readLittleEndianUInt32()
+        let infoFlags = try cursor.readLittleEndianUInt32()
+        let text = try cursor.readRemoteAppString()
+        let symbol: RDPRemoteAppNotification.Symbol = switch infoFlags & 0x0F {
+        case 1: .information
+        case 2: .warning
+        case 3: .error
+        default: .none
+        }
+        return try RDPRemoteAppNotification(
+            iconID: id,
+            title: cursor.readRemoteAppString(),
+            text: text,
+            symbol: symbol,
+            playsSound: infoFlags & 0x10 == 0,
+            timeoutMilliseconds: timeout
+        )
+    }
+
+    /// TS_ICON_INFO, kept in the cache where it says so, or TS_CACHED_ICON_INFO.
+    private mutating func readIcon(
+        _ fields: RDPWindowingOrderFields,
+        from cursor: inout ByteCursor
+    ) throws -> RDPRemoteAppIcon {
+        let key = try RDPRemoteAppIconCacheKey(from: &cursor)
+        guard fields.contains(.icon) else {
+            guard let icon = iconCache[key] else {
+                throw RDPRemoteAppWindowModelError.iconNotCached
+            }
+            return icon
+        }
+        let icon = try RDPRemoteAppIcon(from: &cursor)
+        // A CacheId of 0xFF says not to keep it, as does any past the sizes agreed on.
+        if key.cache < iconCacheSize.caches, key.entry < iconCacheSize.entries {
+            iconCache[key] = icon
+        }
+        return icon
+    }
+
+    /// 2.2.1.3.3.2.
+    private mutating func applyDesktopOrder(
+        _ fields: RDPWindowingOrderFields,
+        from cursor: inout ByteCursor
+    ) throws -> [RDPRemoteAppEvent] {
+        if fields.contains(.desktopNone) {
+            isSynchronizing = false
+            return removeAll() + monitoringChanged(to: false)
+        }
+        let activeWindowID = fields.contains(.desktopActiveWindow) ? try cursor.readLittleEndianUInt32() : nil
+        var newOrder: [UInt32]?
+        if fields.contains(.desktopZOrder) {
+            let count = try cursor.readUInt8()
+            newOrder = try (0 ..< count).map { _ in try cursor.readLittleEndianUInt32() }
+        }
+
+        var events: [RDPRemoteAppEvent] = []
+        if fields.contains(.desktopSyncBegan) {
+            isSynchronizing = true
+            events += removeAll()
+        }
+        if fields.contains(.desktopHooked) || fields.contains(.desktopSyncBegan) {
+            events += monitoringChanged(to: true)
+        }
+        if fields.contains(.desktopSyncBegan) {
+            events.append(.synchronizationBegan)
+        }
+        if fields.contains(.desktopSyncCompleted) {
+            isSynchronizing = false
+            hasSynchronized = true
+            events.append(.synchronizationCompleted)
+        }
+        if let newOrder {
+            windowOrder = newOrder
+            events.append(.windowOrderChanged(newOrder.filter { $0 != markerWindowID }))
+        }
+        if let activeWindowID {
+            events.append(.activeWindowChanged(id: isRemoteWindowInFront(activeWindowID) ? activeWindowID : nil))
+        }
+        return events
+    }
+
+    private mutating func monitoringChanged(to isMonitored: Bool) -> [RDPRemoteAppEvent] {
+        guard isDesktopMonitored != isMonitored else {
+            return []
+        }
+        isDesktopMonitored = isMonitored
+        return [.desktopMonitoringChanged(isMonitored: isMonitored)]
+    }
+
+    /// The marker window stands for this device's own windows in the server's order, so only a
+    /// window in front of it is to be activated ([MS-RDPERP] 3.2.5.2.9.2).
+    private func isRemoteWindowInFront(_ id: UInt32) -> Bool {
+        guard id != 0, id != markerWindowID else {
+            return false
+        }
+        guard let markerWindowID,
+              let marker = windowOrder.firstIndex(of: markerWindowID),
+              let window = windowOrder.firstIndex(of: id)
+        else {
+            return true
+        }
+        return window < marker
+    }
+
+    // MARK: Channel PDUs
+
+    mutating func setMarkerWindow(_ id: UInt32) -> [RDPRemoteAppEvent] {
+        markerWindowID = id
+        return windows.removeValue(forKey: id) == nil ? [] : [.windowDeleted(id: id)]
+    }
+
+    mutating func setSizeLimits(_ limits: RDPRemoteAppWindow.SizeLimits, ofWindow id: UInt32) -> [RDPRemoteAppEvent] {
+        updateWindow(id) { $0.sizeLimits = limits }
+    }
+
+    mutating func setCloaked(_ isCloaked: Bool, window id: UInt32) -> [RDPRemoteAppEvent] {
+        updateWindow(id) { $0.isCloaked = isCloaked }
+    }
+
+    mutating func setApplication(
+        _ applicationID: String,
+        processID: UInt32?,
+        processImageName: String?,
+        ofWindow id: UInt32
+    ) -> [RDPRemoteAppEvent] {
+        updateWindow(id) { window in
+            window.applicationID = applicationID
+            window.processID = processID ?? window.processID
+            window.processImageName = processImageName ?? window.processImageName
+        }
+    }
+}
+
+/// How many icons the client keeps for the server to name again ([MS-RDPERP] 2.2.1.1.2).
+struct RDPRemoteAppIconCacheSize: Equatable, Sendable {
+    var caches: UInt8
+    var entries: UInt16
+
+    /// What xrdp offers (libxrdp/xrdp_caps.c) and FreeRDP takes.
+    static let maximum = RDPRemoteAppIconCacheSize(caches: 3, entries: 12)
+}

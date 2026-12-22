@@ -28,6 +28,8 @@ public enum RDPDecodeError: Error, Equatable, CustomStringConvertible {
     case invalidAudioPDU
     case invalidPointerPDU
     case invalidRDPGFXPDU
+    case invalidRemoteAppPDU
+    case invalidDrawingOrder
     case invalidCredSSPMessage
     case invalidBERTag(expected: UInt8, actual: UInt8)
     case invalidBERLength
@@ -89,6 +91,10 @@ public enum RDPDecodeError: Error, Equatable, CustomStringConvertible {
             "invalid RDP Pointer PDU"
         case .invalidRDPGFXPDU:
             "invalid RDP Graphics Pipeline PDU"
+        case .invalidRemoteAppPDU:
+            "invalid RemoteApp PDU"
+        case .invalidDrawingOrder:
+            "invalid RDP drawing order"
         case .invalidCredSSPMessage:
             "invalid CredSSP message"
         case let .invalidBERTag(expected, actual):
@@ -221,6 +227,17 @@ extension Data {
             appendLittleEndianUInt16(codeUnit)
         }
         append(Data(count: (codeUnitCount - codeUnits.count) * 2))
+    }
+}
+
+extension String {
+    /// The UTF-16LE text in `data`, any terminator included; an odd last byte is dropped.
+    init(utf16LittleEndian data: Data) {
+        let bytes = [UInt8](data)
+        let codeUnits = stride(from: 0, to: bytes.count - 1, by: 2).map {
+            UInt16(bytes[$0]) | UInt16(bytes[$0 + 1]) << 8
+        }
+        self = String(decoding: codeUnits, as: UTF16.self)
     }
 }
 
