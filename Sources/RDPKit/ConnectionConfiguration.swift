@@ -188,6 +188,10 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// window to see and the last notification icon are gone. Weston answers every launch as a
     /// success and xrdp answers none, so a program that did not start shows only in that no window
     /// comes.
+    ///
+    /// A run with a ``graphicsFrameCaptureLimit`` counts and records the frames that come while
+    /// there is a window or notification icon to see. The first of them has as long as the server
+    /// has to start its side, and as long again from then on.
     public var remoteApp: RDPRemoteApp?
     /// When ``remoteApp`` is launched; ``RDPRemoteAppLaunchCondition/always`` by default.
     public var remoteAppLaunchCondition: RDPRemoteAppLaunchCondition = .always

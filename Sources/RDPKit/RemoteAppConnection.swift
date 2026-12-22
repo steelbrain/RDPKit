@@ -276,6 +276,10 @@ extension RDPClientConnection {
         self.remoteApp?.deadline = nil
         report.rdpRemoteAppServerBuild = buildNumber
         report.rdpRemoteAppEnhanced = session.isEnhanced
+        if targetFrameCount != nil, stage == .graphics {
+            // The program has as long again to show something.
+            startPhase(awaitingFrame: true)
+        }
         // The app's own parameters, such as its work area, reach the server before the launch.
         callbacks.onRemoteAppReady?(session)
         // Otherwise this answers the launch.
@@ -447,6 +451,13 @@ extension RDPClientConnection {
                 break
             }
         }
+    }
+
+    /// Whether a frame counts for a run that captures them: in a RemoteApp session, one that comes
+    /// while there is a window or notification icon to see. Until then the picture is the server's
+    /// logon screen or an empty desktop.
+    var countsFramesForCapture: Bool {
+        remoteApp.map { !$0.model.showsNothing } ?? true
     }
 
     /// Moves the app made from any thread, which the window model takes over here, on the session's.

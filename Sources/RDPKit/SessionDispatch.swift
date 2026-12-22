@@ -66,7 +66,16 @@ extension RDPClientConnection {
     func startPhase(awaitingFrame: Bool = false) {
         phaseDeadline = awaitingFrame && targetFrameCount == nil && !awaitsFirstFrame
             ? nil
-            : .now() + .seconds(Int64(configuration.timeoutSeconds))
+            : .now() + .seconds(Int64(milestoneSeconds))
+    }
+
+    private var milestoneSeconds: Int {
+        capturesNoRemoteAppYet ? remoteAppStartSeconds : configuration.timeoutSeconds
+    }
+
+    /// A run that captures frames of a RemoteApp session, before the first that counts.
+    private var capturesNoRemoteAppYet: Bool {
+        remoteApp != nil && targetFrameCount != nil && stage == .graphics && report.rdpGraphicsFirstFrame == nil
     }
 
     /// A live session that has to show a frame soon to go on.
@@ -82,7 +91,7 @@ extension RDPClientConnection {
         }
         let isRunning = hasPresentedFrame || (remoteApp != nil && stage == .graphics)
         let waitsIndefinitely = targetFrameCount == nil && isRunning && !isDeactivated
-        return waitsIndefinitely ? nil : .seconds(Int64(configuration.timeoutSeconds))
+        return waitsIndefinitely ? nil : .seconds(Int64(milestoneSeconds))
     }
 
     private func dispatch(_ message: Data) throws {
@@ -550,7 +559,8 @@ extension RDPClientConnection {
         if isDeactivated {
             throw RDPConnectionError(.connectionClosed, description: deactivatedMessage)
         }
-        if stage == .graphics, report.rdpGraphicsFirstFrame != nil, !hasPartialGraphicsData {
+        let hasRun = report.rdpGraphicsFirstFrame != nil || (targetFrameCount == nil && remoteApp?.session != nil)
+        if stage == .graphics, hasRun, !hasPartialGraphicsData {
             sessionEnded = true
             return
         }
@@ -593,7 +603,7 @@ extension RDPClientConnection {
                 )
             }
             throw RDPConnectionError.receive(
-                "\(awaitedMessage) timed out after \(configuration.timeoutSeconds) seconds",
+                "\(awaitedMessage) timed out after \(milestoneSeconds) seconds",
                 failure: failure
             )
         default:
@@ -621,7 +631,7 @@ extension RDPClientConnection {
         switch stage {
         case .autoDetect: "RDP Post Auto-Detect Response"
         case .licensing: "RDP Post Licensing Response"
-        case .graphics: "RDP Graphics Update"
+        case .graphics: capturesNoRemoteAppYet ? "RemoteApp window" : "RDP Graphics Update"
         default: "RDP Client Info Response"
         }
     }

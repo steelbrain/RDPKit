@@ -3377,6 +3377,46 @@ struct MockKRDPServerTests {
         #expect(run.report.rdpAudioMessages?.isEmpty == true)
     }
 
+    /// The picture before the window is not one of the program's.
+    @Test func captureRunCountsTheFramesOfTheProgram() throws {
+        let run = try runMock(.init(remoteApp: .init(showsPictureFirst: true, staysOpen: true)), {
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: runLimited)
+        #expect(run.report.failure == nil)
+        #expect(run.report.status == "success")
+        #expect(run.report.rdpRemoteAppLaunchResults?.count == 1)
+        #expect(run.report.rdpGraphicsFrames?.map(\.regionRects) == [[RDPFrameRect(left: 0, top: 0, right: 8, bottom: 1)]])
+    }
+
+    @Test func captureRunWithoutAWindowFails() throws {
+        let run = try runMock(.init(remoteApp: .init(showsPictureFirst: true, opensWindow: false)), {
+            $0.timeoutSeconds = 1
+            $0.remoteAppStartSeconds = 2
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: runLimited)
+        #expect(run.report.failure == .timedOut)
+        #expect(run.report.error == "receive failed: RemoteApp window timed out after 2 seconds")
+        #expect(run.report.rdpGraphicsFirstFrame == nil)
+        #expect(run.report.rdpRemoteAppLaunchResults?.map(\.succeeded) == [true])
+    }
+
+    /// A connection closed without a word is the normal end of a session that ran, which a
+    /// RemoteApp session does from its handshake on. A run that captures frames still wants one.
+    @Test func closedConnectionEndsARemoteAppSessionThatRan() throws {
+        let runs: [(MockRemoteAppBehavior.Start, limit: Int?, RDPConnectionFailure?)] = [
+            (.after(0), nil, nil),
+            (.never, nil, .connectionClosed),
+            (.after(0), 1, .connectionClosed),
+        ]
+        for (start, limit, failure) in runs {
+            let run = try runMock(.init(remoteApp: .init(start: start, closesOnceStarted: true)), {
+                $0.graphicsFrameCaptureLimit = limit
+                $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+            }, client: runLimited)
+            #expect(run.report.failure == failure)
+        }
+    }
+
     @Test func sessionJoinedWithoutALaunchSendsNone() throws {
         let cancellation = RDPConnectionCancellation()
         let run = try runMock(.init(remoteApp: .init()), {

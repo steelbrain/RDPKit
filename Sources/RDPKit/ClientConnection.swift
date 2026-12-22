@@ -108,6 +108,8 @@ final class RDPClientConnection {
     var deletedGraphicsSurfaceIDs: Set<UInt16> = []
     var evictedGraphicsCacheSlots: Set<UInt16> = []
     var graphicsFramesDecoded: UInt32 = 0
+    /// Those of them that count for a run that captures frames.
+    var graphicsFramesCaptured = 0
     /// The `onGraphicsFrame` handler showed a frame: it returned without throwing
     /// `RDPGraphicsFrameNotPresented`. Until then a live session awaits its first frame.
     var hasPresentedFrame = false

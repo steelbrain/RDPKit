@@ -33,6 +33,7 @@ extension RDPClientConnection {
         graphicsFrameTracker = RDPGFXLogicalFrameTracker()
         // totalFramesDecoded counts from the channel's creation ([MS-RDPEGFX] 2.2.2.13).
         graphicsFramesDecoded = 0
+        graphicsFramesCaptured = 0
         startPhase()
         let advertise = RDPGFXCapsAdvertisePDU(capabilitySets: configuration.graphicsCapabilityProfile.capabilitySets)
         report.rdpGraphicsCapsAdvertiseHex = try sendDynamicChannelData(advertise.encoded(), channelID: channelID)
@@ -414,8 +415,11 @@ extension RDPClientConnection {
         let frames = try endedFrameSnapshots(frameID: frameID)
         pendingGraphicsUpdates = []
         stagedVideoExpansionCount = 0
-        // A capture run counts every frame; a live session's first frame is one it shows.
-        if try deliver(frames) || targetFrameCount != nil {
+        let countsFrame = countsFramesForCapture
+        let isShown = try deliver(frames)
+        // A capture run counts every frame, once there is something to capture; a live session's
+        // first frame is one it shows.
+        if targetFrameCount == nil ? isShown : countsFrame {
             startPhase(awaitingFrame: true)
         }
         guard let graphicsChannelID else {
@@ -425,7 +429,8 @@ extension RDPClientConnection {
         let acknowledge = RDPGFXFrameAcknowledgePDU(frameID: frameID, totalFramesDecoded: graphicsFramesDecoded)
         let packet = try sendDynamicChannelData(acknowledge.encoded(), channelID: graphicsChannelID)
         recordFrameAcknowledge(packet)
-        if let targetFrameCount, graphicsFramesDecoded >= UInt32(clamping: targetFrameCount) {
+        graphicsFramesCaptured += countsFrame ? 1 : 0
+        if let targetFrameCount, graphicsFramesCaptured >= targetFrameCount {
             disconnect()
         }
     }
@@ -440,7 +445,7 @@ extension RDPClientConnection {
             frame.graphicsResetCount = resetCount
             return frame
         }
-        for frame in frames {
+        for frame in frames where targetFrameCount == nil || countsFramesForCapture {
             if report.rdpGraphicsFirstFrame == nil {
                 report.rdpGraphicsFirstFrame = frame
             }
@@ -571,10 +576,12 @@ extension RDPClientConnection {
             appendWarning(code: "graphics-decode-error", message: String(describing: error))
             return
         }
-        if try deliver(frames) || (targetFrameCount != nil && !frames.isEmpty) {
+        let countsFrames = countsFramesForCapture && !frames.isEmpty
+        let isShown = try deliver(frames)
+        if targetFrameCount == nil ? isShown : countsFrames {
             startPhase(awaitingFrame: true)
         }
-        primaryFramesCaptured += frames.count
+        primaryFramesCaptured += countsFrames ? frames.count : 0
         if let targetFrameCount, primaryFramesCaptured >= targetFrameCount {
             disconnect()
         }

@@ -824,7 +824,12 @@ private let soundData = "07 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0
     // A run that captures frames still waits for each.
     let capture = try RemoteAppHarness(configure: { $0.graphicsFrameCaptureLimit = 1 })
     capture.connection.startPhase(awaitingFrame: true)
-    #expect(capture.connection.phaseDeadline != nil)
+    // As long as the server has to start its side.
+    #expect(try #require(capture.connection.phaseDeadline) - .now() > .seconds(25))
+    // And as long again once it has.
+    capture.connection.phaseDeadline = .now()
+    try capture.receive(handshake)
+    #expect(try #require(capture.connection.phaseDeadline) - .now() > .seconds(25))
     let desktop = try RemoteAppHarness(configure: { $0.remoteApp = nil })
     desktop.connection.startPhase(awaitingFrame: true)
     #expect(desktop.connection.phaseDeadline != nil)
