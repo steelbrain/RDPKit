@@ -742,10 +742,12 @@ public final class RDPInputSession: Sendable {
     /// server has deactivated the session; the releases among it of keys and buttons this session left down on
     /// the server go through the connection's next one.
     ///
-    /// Events go out in the order they were sent, at once, except after a newly pressed left or right
-    /// Alt: what follows it, in the same call or a later one, goes 50 ms after it, since an `mstsc`
-    /// running full screen in the session loses an Alt that comes together with the next key. A key
-    /// sent later than that does not wait.
+    /// Events go out in the order they were sent, at once but for those behind a newly pressed left or
+    /// right Alt: whatever follows it, in the same call or a later one, goes at least 50 ms after it,
+    /// since an `mstsc` running full screen in the session loses an Alt that comes together with the
+    /// next key. Each new Alt press so costs up to 50 ms, and Alt chords sent faster than that queue up
+    /// and delay everything sent after them, pointer moves too: with one every 30 ms, input falls 20 ms
+    /// further behind with each.
     public func send(_ events: [RDPSlowPathInputEvent]) {
         let supportedEvents = Self.supportedEvents(events.flatMap(\.wheelEventsSplit), serverInputFlags: serverInputFlags)
         guard !supportedEvents.isEmpty else {

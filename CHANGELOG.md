@@ -24,10 +24,13 @@
   Microsoft `mstsc` running full screen inside the session loses an Alt that
   arrives in the same instant as the next key: AltGr+Q typed "q" there and
   Alt+F4 did nothing, until a client paused like this. In
-  `RDPRemoteInputView` it applies to a key, click or scroll with right
-  Option, which goes to the server only then. Input sent later than that, or
-  without a new Alt press, does not wait, and disconnecting sends what still
-  waits first. Thanks to @BrooklynBanana for reporting it and finding the fix
+  `RDPRemoteInputView`, right Option goes to a server with Unicode input only
+  with the key, click or scroll that uses it, which then waits the 50 ms;
+  left Option, and right Option to a server without Unicode input, go at
+  once, so only input within 50 ms of pressing them waits. Alt chords sent
+  faster than one every 50 ms, as a program may, queue up and delay all input
+  behind them. Ending the session from the client sends what still waits
+  first. Thanks to @BrooklynBanana for reporting it and finding the fix
   (#21).
 - A run that `shouldCancel` cancels, or that a throwing `onGraphicsFrame`
   ends, sends the Disconnect Provider Ultimatum before it closes the
