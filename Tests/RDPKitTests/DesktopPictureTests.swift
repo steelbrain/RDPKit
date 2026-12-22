@@ -172,6 +172,50 @@ func videoSentBeforeItsSurfaceIsMappedShows(inWindow: Bool) throws {
     #expect(next.isGrey(60, 8, 8) && next.isGrey(100, 63, 63))
 }
 
+/// Video on a surface that shows nowhere stays there: a later frame's copies bring it, as do
+/// copies of more than their own frame's video changed, to several places, further left than the
+/// video was, through the cache, and within the surface.
+@Test(arguments: ["later", "with newer video", "twice", "in two copies", "left", "from the cache", "within the surface"])
+func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
+    let units = try greys(150, 200)
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
+    let strip = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 16)
+    let copies: [[Data]] = switch how {
+    case "later": [[video(9, units[0])], [copySurface(9, to: 1, corner, at: [(16, 16)])]]
+    case "with newer video": [
+            [video(9, units[0])],
+            [video(9, units[1], region: RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)), copySurface(9, to: 1, corner, at: [(16, 16)])],
+        ]
+    case "twice": [[video(9, units[0]), copySurface(9, to: 1, strip, at: [(16, 16), (16, 32)])]]
+    case "in two copies": [[
+            video(9, units[0]),
+            copySurface(9, to: 1, strip, at: [(16, 16)]),
+            copySurface(9, to: 1, strip, at: [(16, 32)]),
+        ]]
+    case "left": [[video(9, units[0]), copySurface(9, to: 1, RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64), at: [(16, 16)])]]
+    case "from the cache": [[video(9, units[0]), cache(9, slot: 1, corner), restore(slot: 1, to: 1, at: [(16, 16)])]]
+    default: [
+            [video(9, units[0], region: corner), copySurface(9, to: 9, corner, at: [(32, 32)])],
+            [copySurface(9, to: 1, RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64), at: [(16, 16)])],
+        ]
+    }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            video(1, try greys(100)[0]),
+            createSurface(9, width: 64, height: 64),
+        ],
+    ] + copies)
+
+    #expect(session.failures == [])
+    let desktop = try #require(session.pictures.last)
+    #expect(desktop.isGrey(how == "with newer video" ? 200 : 150, 16, 16))
+    #expect(desktop.isGrey(150, 24, 24) && desktop.isGrey(150, 47, 47))
+    #expect(desktop.isGrey(100, 15, 15) && desktop.isGrey(100, 48, 48))
+}
+
 /// Each copy the decoder makes onto a scaled output composes the whole target, so a frame's
 /// copies make one picture, which names all they changed.
 @Test func aFramesCopiesOnAScaledOutputMakeOnePicture() throws {

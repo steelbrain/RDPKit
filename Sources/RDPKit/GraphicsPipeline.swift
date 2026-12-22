@@ -130,6 +130,7 @@ extension RDPClientConnection {
                 compositor: compositor
             )
         }
+        try giveDecoderVideo(copiedBy: message, compositor: compositor)
         let decoderUpdate = try compositor.process(message, clearCodec: clearCodec)
         // No PDU both evicts one of the decoder's cache entries and copies.
         for slot in compositor.takeEvictedDecoderCacheSlots() {
@@ -173,6 +174,58 @@ extension RDPClientConnection {
             break
         }
         return nil
+    }
+
+    /// The decoder gets a surface it did not need so far when the server copies video out of it
+    /// that no staged copy brings.
+    private func giveDecoderVideo(copiedBy message: RDPGFXHeader, compositor: RDPGFXSurfaceCompositor) throws {
+        let surfaceID: UInt16
+        let rect: RDPGFXRect16
+        var copy: RDPGFXSurfaceToSurfacePDU?
+        switch message.commandID {
+        case RDPGFXCommandID.surfaceToSurface:
+            let surfaceCopy = try RDPGFXSurfaceToSurfacePDU.parse(from: message)
+            (surfaceID, rect) = (surfaceCopy.sourceSurfaceID, surfaceCopy.sourceRect)
+            copy = surfaceCopy
+        case RDPGFXCommandID.surfaceToCache:
+            let cacheCopy = try RDPGFXSurfaceToCachePDU.parse(from: message)
+            (surfaceID, rect) = (cacheCopy.surfaceID, cacheCopy.sourceRect)
+        default:
+            return
+        }
+        guard !compositor.isOnDecoder(surfaceID: surfaceID) else {
+            return
+        }
+        let video = pendingGraphicsUpdates.filter { $0.isVideo(surfaceID: surfaceID) }.compactMap(\.video)
+        compositor.giveDecoderVideo(
+            copiedFrom: surfaceID,
+            in: rect,
+            pendingVideo: video,
+            stagedVideo: copy.map { isStaged($0, video: video) } == true ? video : []
+        )
+    }
+
+    /// Whether a staged copy brings the frame's `video` everywhere `copy` puts it: the decoder of
+    /// another surface can place an access unit at one offset, and at none left of or above it.
+    private func isStaged(_ copy: RDPGFXSurfaceToSurfacePDU, video: [RDPGraphicsFrameSnapshot]) -> Bool {
+        guard copy.sourceSurfaceID != copy.destinationSurfaceID,
+              let point = copy.destinationPoints.first,
+              copy.destinationPoints.allSatisfy({ $0 == point }),
+              video.allSatisfy({ $0.destinationRect.moved(copying: copy.sourceRect, to: point) != nil })
+        else {
+            return false
+        }
+        for case let .stagedVideoCopy(first) in pendingGraphicsUpdates
+            where first.sourceSurfaceID == copy.sourceSurfaceID && first.destinationSurfaceID == copy.destinationSurfaceID
+        {
+            // All of them so far are at the first one's offset.
+            guard let firstPoint = first.destinationPoints.first else {
+                continue
+            }
+            return Int(firstPoint.x) - Int(first.sourceRect.left) == Int(point.x) - Int(copy.sourceRect.left)
+                && Int(firstPoint.y) - Int(first.sourceRect.top) == Int(point.y) - Int(copy.sourceRect.top)
+        }
+        return true
     }
 
     func appendPendingGraphicsUpdate(_ update: RDPPendingGraphicsUpdate) throws {

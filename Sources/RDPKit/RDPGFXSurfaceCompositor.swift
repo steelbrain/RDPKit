@@ -741,6 +741,35 @@ final class RDPGFXSurfaceCompositor {
         surfaces.values[index].holdVideo(frame, byteLimit: Self.maximumHeldVideoByteCount - otherByteCount)
     }
 
+    /// Has the decoder hold a surface whose video in `rect` the server copies, if it can decode
+    /// that video: what was held, or `pendingVideo`, the ended frame's so far. Video that
+    /// `stagedVideo` brings to the copy's destination by itself needs no such copy.
+    func giveDecoderVideo(
+        copiedFrom surfaceID: UInt16,
+        in rect: RDPGFXRect16,
+        pendingVideo: [RDPGraphicsFrameSnapshot],
+        stagedVideo: [RDPGraphicsFrameSnapshot]
+    ) {
+        guard let index = surfaces.index(forKey: surfaceID), !surfaces.values[index].isOnDecoder else {
+            return
+        }
+        let copied = surfaces.values[index].decodedRects.clipped(to: rect)
+        guard !copied.isEmpty,
+              !surfaces.values[index].heldVideo.isEmpty || pendingVideo.contains(where: \.startsWithParameterSet)
+        else {
+            return
+        }
+        let staged = stagedVideo.flatMap(\.videoSurfaceRegions).map(RDPGFXRect16.init)
+        // A frame can hold thousands of copies, each over as many regions; past this they are
+        // taken to bring all the video.
+        guard copied.count * staged.count <= 1 << 14,
+              copied.subtracting(staged, limit: Surface.maximumDirtyRectCount)?.isEmpty != true
+        else {
+            return
+        }
+        surfaces.values[index].isOnDecoder = true
+    }
+
     /// Returns and forgets the video held for a surface the decoder holds now, for it to decode
     /// before anything else there.
     func takeHeldVideo(surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
