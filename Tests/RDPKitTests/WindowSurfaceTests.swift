@@ -416,6 +416,42 @@ func aWindowsPictureHasTheAlphaOfTheAlphaCodec(alphaFirst: Bool) throws {
     }
 }
 
+/// A window is opaque up to its first see-through pixels, whatever brings those, and then where
+/// nothing was drawn, and opaque pixels copied over others cover them.
+@Test(arguments: ["alpha", "fill", "copy", "cache"])
+func aWindowsAlphaStartsWithItsFirstSeeThroughPixels(from source: String) throws {
+    let pixel = RDPGFXRect16(left: 0, top: 0, right: 1, bottom: 1)
+    let shadow: [UInt8] = [0, 0, 0, 0x40]
+    let shadowSurface = [createSurface(2, width: 1, height: 1), fill(2, shadow)]
+    let drawing: [Data] = switch source {
+    case "alpha": [
+            uncompressed(1, width: 1, height: 1, x: 1, [[0, 0, 0, 0xFF]]),
+            alpha(1, width: 1, height: 1, x: 1, [0x40]),
+        ]
+    case "fill": [fill(1, shadow, RDPGFXRect16(left: 1, top: 0, right: 2, bottom: 1))]
+    case "copy": shadowSurface + [copySurface(2, to: 1, pixel, at: [(1, 0)])]
+    default: shadowSurface + [cache(2, slot: 1, pixel), restore(slot: 1, to: 1, at: [(1, 0)])]
+    }
+    let session = try show([
+        [
+            resetGraphics(width: 8, height: 8),
+            createSurface(1, width: 3, height: 1),
+            mapToWindow(surface: 1, window: 5, width: 3, height: 1),
+            uncompressed(1, width: 1, height: 1, [red]),
+        ],
+        drawing,
+        [
+            createSurface(3, width: 1, height: 1, format: RDPGFXPixelFormat.xrgb8888),
+            // Nothing is drawn there, so its pixels are black, without the alpha they show with.
+            copySurface(3, to: 1, pixel, at: [(1, 0)]),
+        ],
+    ])
+
+    let undrawn: [UInt8] = [0, 0, 0, 0xFF]
+    #expect(session.pictures.map(\.pixels) == [[red, undrawn, undrawn], [red, shadow, undrawn], [red, undrawn, undrawn]])
+    #expect(session.pictures.map { $0.frame.windowMapping?.hasAlpha } == [false, true, true])
+}
+
 /// The output shows no alpha, but a surface keeps what the server writes to it there
 /// ([MS-RDPEGFX] 3.3.5.1), whose window shows it again.
 @Test func aSurfaceKeepsItsAlphaWhileInTheOutput() throws {
@@ -552,6 +588,33 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
     #expect(session.pictures[4].frame.windowMapping?.windowID == 5)
 }
 
+/// An opaque window's video scales as other pictures do.
+@Test(arguments: WindowVideo.allCases)
+private func anOpaqueWindowScalesItsVideo(video: WindowVideo) throws {
+    let updates = try video.updates(surface: 1, lumas: [20, 220])
+    let session = try show([
+        [
+            resetGraphics(width: 8, height: 8),
+            createSurface(1, width: 64, height: 64),
+            mapToWindow(surface: 1, window: 5, width: 60, height: 40, target: (30, 80)),
+            updates[0],
+        ],
+        [fill(1, red, RDPGFXRect16(left: 56, top: 0, right: 64, bottom: 4)), updates[1]],
+        [fill(1, red, RDPGFXRect16(left: 56, top: 0, right: 64, bottom: 4))],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.map(\.size) == [[30, 80], [30, 80], [30, 80]])
+    #expect(session.pictures.allSatisfy { !$0.isMarkedPremultiplied && $0.pixels.allSatisfy { $0[3] == 0xFF } })
+    for (picture, luma) in zip(session.pictures, [20, 220, 220]) {
+        #expect(picture.isGrey(luma, 0, 0) && picture.isGrey(luma, 27, 7) && picture.isGrey(luma, 29, 79))
+    }
+    let last = try #require(session.pictures.last)
+    #expect(last.pixel(28, 0) == red && last.pixel(29, 7) == red)
+    #expect(last.isGrey(220, 28, 8))
+    #expect(last.frame.regionRects == [RDPFrameRect(left: 28, top: 0, right: 30, bottom: 8)])
+}
+
 /// Alpha sent while the window's video waits for a keyframe is there when it comes.
 @Test func aWindowsAlphaWaitsForItsVideo() throws {
     let units = try encodeH264AnnexB(frames: [(luma: 20, chroma: 128), (luma: 120, chroma: 128)], usingSoftwareEncoder: true)
@@ -620,6 +683,50 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
     ])
 
     #expect(session.pictures.map(\.frame.contentKind) == [.video, .video, .bitmap, .video])
+}
+
+/// The decoder's own copy within a window brings the alpha the server had set there, however
+/// lately.
+@Test func aCopiedVideosAlphaIsItsLatest() throws {
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToWindow(surface: 1, window: 5, width: 64, height: 64),
+            video(1, try greys(100)[0]),
+            alpha(1, width: 64, height: 1, Array(repeating: 0x40, count: 64)),
+        ],
+        [
+            alpha(1, width: 8, height: 8, Array(repeating: 0x80, count: 64)),
+            copySurface(1, to: 1, RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8), at: [(32, 32)]),
+        ],
+    ])
+
+    #expect(session.failures == [])
+    let picture = try #require(session.pictures.last)
+    #expect([(0, 0), (39, 32), (39, 39)].allSatisfy { picture.pixel($0.0, $0.1)[3] == 0x80 && picture.isGrey(100, $0.0, $0.1) })
+    #expect([(40, 32), (0, 8)].allSatisfy { picture.pixel($0.0, $0.1)[3] == 0xFF })
+    #expect(picture.pixel(8, 0)[3] == 0x40)
+}
+
+/// Video drawn over a fill in the same frame hides the fill's colour, not its alpha.
+@Test func videoKeepsTheAlphaOfTheFillUnderIt() throws {
+    let updates = try greys(100, 200)
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToWindow(surface: 1, window: 5, width: 64, height: 64),
+            video(1, updates[0]),
+            alpha(1, width: 1, height: 1, x: 63, y: 63, [0x10]),
+        ],
+        [fill(1, [0, 0, 0, 0x40], RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)), video(1, updates[1])],
+    ])
+
+    #expect(session.failures == [])
+    let picture = try #require(session.pictures.last)
+    #expect(picture.pixel(7, 7)[3] == 0x40 && picture.isGrey(200, 7, 7))
+    #expect(picture.pixel(8, 8)[3] == 0xFF && picture.isGrey(200, 8, 8))
 }
 
 /// Pixels keep their alpha, or are opaque without, when they are copied to a window, from a
