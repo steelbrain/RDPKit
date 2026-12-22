@@ -28,6 +28,10 @@ let package = Package(
             name: "RDPAVDProbe",
             targets: ["RDPAVDProbe"]
         ),
+        .executable(
+            name: "RDPRemoteAppCapture",
+            targets: ["RDPRemoteAppCapture"]
+        ),
     ],
     dependencies: [
         .package(name: "RDPKit", path: ".."),
@@ -80,6 +84,14 @@ let package = Package(
             ],
             path: "RDPAVDProbe"
         ),
+        .executableTarget(
+            name: "RDPRemoteAppCapture",
+            dependencies: [
+                .product(name: "RDPKit", package: "RDPKit"),
+                "RDPCommandLineSupport",
+            ],
+            path: "RDPRemoteAppCapture"
+        ),
         .testTarget(
             name: "RDPCommandLineToolTests",
             dependencies: [
@@ -87,6 +99,7 @@ let package = Package(
                 "RDPFirstFrameCapture",
                 "RDPFrameBenchmark",
                 "RDPPreflight",
+                "RDPRemoteAppCapture",
             ],
             path: "Tests/RDPCommandLineToolTests"
         ),

@@ -22,9 +22,9 @@ Use this boundary when making changes:
   certificate pin belong in `Sources/RDPKitAVD`, on top of `RDPKit`'s
   WebSocket transport and `onServerRedirection`.
 - Command-line probes and demos belong in `Examples/RDPPreflight`,
-  `Examples/RDPFirstFrameCapture`, `Examples/RDPFrameBenchmark` or
-  `Examples/RDPAVDProbe`; argument parsing they share belongs in
-  `Examples/RDPCommandLineSupport`.
+  `Examples/RDPFirstFrameCapture`, `Examples/RDPFrameBenchmark`,
+  `Examples/RDPAVDProbe` or `Examples/RDPRemoteAppCapture`; argument parsing
+  they share belongs in `Examples/RDPCommandLineSupport`.
 
 The library should prefer Apple primitives and Apple-maintained Swift packages:
 VideoToolbox, CoreMedia, CoreVideo, AVFoundation, Security, SwiftNIO, and
@@ -70,6 +70,7 @@ Suggested checks:
   `swift build --package-path Examples --product RDPFirstFrameCapture`
   `swift build --package-path Examples --product RDPFrameBenchmark`
   `swift build --package-path Examples --product RDPAVDProbe`
+  `swift build --package-path Examples --product RDPRemoteAppCapture`
 - Example tests: `swift test --package-path Examples`
 
 For documentation-only changes, a full build is optional, but check links,
