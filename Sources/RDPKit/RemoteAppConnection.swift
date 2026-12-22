@@ -56,8 +56,7 @@ struct RDPRemoteAppConnectionState {
     }
 
     let app: RDPRemoteApp
-    /// Whether the session is one reconnected to automatically, which has the program already.
-    let joinsSession: Bool
+    let launchCondition: RDPRemoteAppLaunchCondition
     /// The rail channel, once joined.
     var channelID: UInt16?
     /// The server's sets, from its latest Demand Active.
@@ -80,7 +79,10 @@ struct RDPRemoteAppConnectionState {
             return nil
         }
         self.app = app
-        joinsSession = configuration.autoReconnectCookie != nil
+        // A session reconnected to automatically has the program already.
+        launchCondition = configuration.remoteAppLaunchCondition == .always && configuration.autoReconnectCookie != nil
+            ? .ifNoWindowIsOpen
+            : configuration.remoteAppLaunchCondition
     }
 }
 
@@ -136,7 +138,7 @@ extension RDPClientConnection {
         }
         self.remoteApp?.xrdpSessionRuns = true
         awaitRemoteAppHandshake()
-        guard !remoteApp.joinsSession, let session = makeRemoteAppSession(flags: []) else {
+        guard remoteApp.launchCondition == .always, let session = makeRemoteAppSession(flags: []) else {
             return
         }
         self.remoteApp?.launch = .sent
@@ -280,7 +282,7 @@ extension RDPClientConnection {
         guard case .waitsForHandshake = remoteApp.launch else {
             return
         }
-        self.remoteApp?.launch = .due
+        self.remoteApp?.launch = remoteApp.launchCondition == .never ? .done : .due
         try launchIfDue()
     }
 
@@ -317,7 +319,7 @@ extension RDPClientConnection {
             return
         }
         self.remoteApp?.deadline = nil
-        let joinsSession = remoteApp.joinsSession
+        let joinsSession = remoteApp.launchCondition == .ifNoWindowIsOpen
         guard !joinsSession || !remoteApp.hasShownSomething else {
             self.remoteApp?.launch = .done
             return

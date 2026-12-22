@@ -505,6 +505,45 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
     #expect(try harness.sentPDUs().isEmpty)
 }
 
+// MARK: The launch condition
+
+@Test func programIsLaunchedOnlyIntoASessionWithoutWindowsWhenAskedTo() throws {
+    let harness = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
+    try harness.receive(handshake)
+    let pdus = try harness.sentPDUs()
+    #expect(pdus.map { $0.littleEndianUInt16(at: 0) } == startOrderTypes)
+    // The user connects again, which is no TS_RAIL_CLIENTSTATUS_AUTORECONNECT.
+    #expect(pdus[1] == hexData("0b 00 08 00 b4 00 00 00"))
+    try harness.receiveOrders(synchronizationBegan, shownWindow, synchronizationCompleted)
+    #expect(harness.wait == nil)
+
+    let empty = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
+    try empty.receive(handshake)
+    try empty.receiveOrders(synchronizationBegan, synchronizationCompleted)
+    try empty.passDeadline()
+    #expect(try empty.sentOrderTypes() == startOrderTypes + [0x01])
+}
+
+@Test func sessionCanBeJoinedWithoutLaunching() throws {
+    for cookie in [nil, RDPAutoReconnectCookie(logonID: 1, arcRandomBits: Data(count: 16))] {
+        let harness = try RemoteAppHarness(configure: { configuration in
+            configuration.remoteApp = RDPRemoteApp(program: "")
+            configuration.remoteAppLaunchCondition = .never
+            configuration.autoReconnectCookie = cookie
+        })
+        try harness.receive(handshake)
+        #expect(harness.wait == nil)
+        try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
+        #expect(harness.wait == nil)
+        #expect(try harness.sentOrderTypes() == startOrderTypes)
+        // The app's own launches are up to it.
+        #expect(try harness.session?.launch(RDPRemoteApp(program: "||App")) == true)
+        try harness.receiveLaunchResult(3)
+        #expect(harness.wait == nil)
+        #expect(try harness.sentOrderTypes() == [0x01])
+    }
+}
+
 // MARK: xrdp and Weston, with what xrdp 0.10.1 and Weston in WSL sent
 
 /// Its orderLength does not count the header.
@@ -601,10 +640,13 @@ private let soundData = "07 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0
 }
 
 @Test func xrdpIsNotLaunchedOnWhenJoiningASession() throws {
-    for _ in 0 ..< 1 {
-        let harness = try xrdpHarness(configure: {
-            $0.autoReconnectCookie = RDPAutoReconnectCookie(logonID: 1, arcRandomBits: Data(count: 16))
-        })
+    let configurations: [(inout RDPConnectionConfiguration) -> Void] = [
+        { $0.autoReconnectCookie = RDPAutoReconnectCookie(logonID: 1, arcRandomBits: Data(count: 16)) },
+        { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen },
+        { $0.remoteAppLaunchCondition = .never },
+    ]
+    for configure in configurations {
+        let harness = try xrdpHarness(configure: configure)
         harness.connection.hasPresentedFrame = true
         try harness.receiveChannelData("cliprdr", clipboardData)
         #expect(try harness.sentPDUs().isEmpty)

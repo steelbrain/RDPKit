@@ -3377,6 +3377,29 @@ struct MockKRDPServerTests {
         #expect(run.report.rdpAudioMessages?.isEmpty == true)
     }
 
+    @Test func sessionJoinedWithoutALaunchSendsNone() throws {
+        let cancellation = RDPConnectionCancellation()
+        let run = try runMock(.init(remoteApp: .init()), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.remoteApp = RDPRemoteApp(program: "")
+            $0.remoteAppLaunchCondition = .never
+        }, client: {
+            RDPSessionClient().run(
+                configuration: $0,
+                onRemoteAppReady: { _ in
+                    Thread.detachNewThread {
+                        Thread.sleep(forTimeInterval: 0.5)
+                        cancellation.cancel()
+                    }
+                },
+                cancellation: cancellation
+            )
+        })
+        #expect(run.report.failure == .cancelled)
+        #expect(run.transcript.remoteAppPDUs.count == 8)
+        #expect(run.transcript.remoteAppLaunchCount == 0)
+    }
+
     @Test func serverWithoutRemoteAppIsRefusedBeforeTheConfirmActive() throws {
         let run = try runMock(.init(remoteApp: .init(isOffered: false)), {
             $0.remoteApp = RDPRemoteApp(program: "||Notepad")

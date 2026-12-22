@@ -82,6 +82,25 @@ public struct RDPRemoteApp: Equatable, Sendable {
     }
 }
 
+/// When a session launches ``RDPConnectionConfiguration/remoteApp``.
+///
+/// The server keeps the session of a user who disconnects, and a new connection commonly joins it:
+/// its windows are then sent again, and launching adds another instance beside them.
+///
+/// xrdp starts its RemoteApp side only for a launch. With anything but ``always`` it shows its
+/// desktop and never becomes ready, so the session ends with ``RDPConnectionFailure/timedOut``.
+public enum RDPRemoteAppLaunchCondition: Sendable {
+    /// Once the server is ready. With an ``RDPConnectionConfiguration/autoReconnectCookie``, which
+    /// joins the session it is for, this is ``ifNoWindowIsOpen``.
+    case always
+    /// Only when the session joined has no window or notification icon to see. A server that does
+    /// not say when it has sent them all has ``RDPConnectionConfiguration/timeoutSeconds``.
+    case ifNoWindowIsOpen
+    /// Not at all: the program and its strings are not looked at. The app launches what it wants
+    /// with ``RDPRemoteAppSession/launch(_:)``.
+    case never
+}
+
 /// Why an ``RDPRemoteApp`` cannot be sent.
 public enum RDPRemoteAppLaunchError: Error, Equatable, CustomStringConvertible, Sendable {
     case emptyProgram

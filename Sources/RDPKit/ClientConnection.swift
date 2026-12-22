@@ -229,7 +229,9 @@ final class RDPClientConnection {
         let configuration = configuration
         let callbacks = callbacks
         do {
-            _ = try configuration.remoteApp?.encodedExecuteBody()
+            if configuration.remoteAppLaunchCondition != .never {
+                _ = try configuration.remoteApp?.encodedExecuteBody()
+            }
         } catch {
             throw RDPConnectionError.invalidConfiguration(String(describing: error))
         }

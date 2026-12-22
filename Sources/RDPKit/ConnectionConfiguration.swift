@@ -173,8 +173,7 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// no RemoteApps. The server has 30 seconds, or ``timeoutSeconds`` when that is longer, to
     /// start its side once the session activates, and again once the user has logged on; in
     /// between, with a picture shown, it has as long as the user takes at its logon screen or its
-    /// other dialogs. With ``autoReconnectCookie`` set, the program is launched only if the server
-    /// has no window of it left, and never on xrdp, which starts its side only for a launch.
+    /// other dialogs.
     ///
     /// A program the server cannot start ends the session with
     /// ``RDPConnectionFailure/remoteAppLaunch(result:)``, unless there is something else to see or
@@ -190,6 +189,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// success and xrdp answers none, so a program that did not start shows only in that no window
     /// comes.
     public var remoteApp: RDPRemoteApp?
+    /// When ``remoteApp`` is launched; ``RDPRemoteAppLaunchCondition/always`` by default.
+    public var remoteAppLaunchCondition: RDPRemoteAppLaunchCondition = .always
     /// What the app does itself with a RemoteApp session's windows; none by default.
     public var remoteAppFeatures: RDPRemoteAppFeatures = []
     /// How long the server has to start its side: Microsoft's client-side handshake timer is 30
