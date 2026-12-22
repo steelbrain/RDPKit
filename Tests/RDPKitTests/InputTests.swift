@@ -163,10 +163,11 @@ private struct SentInput {
         RDPInputSession(shareID: 1, userChannelID: 1001, ioChannelID: 1003, channel: channel, serverInputFlags: serverInputFlags)
     }
 
-    /// The session a reactivation hands out in place of `earlier`, which it has deactivated.
-    func session(replacing earlier: RDPInputSession) -> RDPInputSession {
+    /// The session a reactivation hands out in place of `earlier`, which it has deactivated, to a
+    /// server that then takes `flags`.
+    func session(replacing earlier: RDPInputSession, serverInputFlags flags: UInt16? = nil) -> RDPInputSession {
         earlier.deactivate()
-        let session = Self.makeSession(channel: channel, serverInputFlags: serverInputFlags)
+        let session = Self.makeSession(channel: channel, serverInputFlags: flags ?? serverInputFlags)
         session.replace(earlier)
         return session
     }
@@ -425,16 +426,58 @@ func inputSessionReleasesTheKeysALostSynchronizeSetsUp(serverInputFlags: UInt16)
     input.session.send(pressed)
     #expect(try input.wrote([pressed]))
     input.session.deactivate()
-    input.session.send([up(leftShift), .synchronize(toggleFlags: .numLock), down(leftControl)])
+    input.session.send([up(leftShift), .synchronize(toggleFlags: .numLock), down(leftControl), down(f4)])
 
     let next = input.session(replacing: input.session)
-    #expect(try input.wrote([[up(leftShift), up(rightAlt), up(f4), .unicode(codeUnit: 0x40, isReleased: true)]]))
+    #expect(try input.wrote([[up(leftShift), up(rightAlt), .unicode(codeUnit: 0x40, isReleased: true)]]))
 
-    // One that comes once the next session exists does the same.
-    input.session.send(.synchronize(toggleFlags: .numLock))
-    #expect(try input.wrote([[up(leftControl)]]))
+    // One that comes once the next session exists does the same, and releases no key twice.
+    input.session.send([up(f4), .synchronize(toggleFlags: .numLock)])
+    #expect(try input.wrote([[up(f4), up(leftControl)]]))
     next.send(.pointerButton(button: .left, isDown: false, x: 5, y: 6))
     #expect(try input.wrote([[.pointerButton(button: .left, isDown: false, x: 5, y: 6)]]))
+}
+
+/// A Synchronize sets keys up, not mouse buttons, so a button held through one, sent by the session
+/// that pressed it or by the next, is still released when its release is lost.
+@Test(arguments: fastAndSlowPath)
+func inputSessionReleasesAButtonHeldThroughASynchronize(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    let press = RDPSlowPathInputEvent.pointerButton(button: .left, isDown: true, x: 3, y: 4)
+    let release = RDPSlowPathInputEvent.pointerButton(button: .left, isDown: false, x: 5, y: 6)
+    let synchronize = RDPSlowPathInputEvent.synchronize(toggleFlags: .numLock)
+    input.session.send([press, synchronize])
+    #expect(try input.wrote([[press, synchronize]]))
+    let second = input.session(replacing: input.session)
+    second.send(synchronize)
+    #expect(try input.wrote([[synchronize]]))
+
+    // One waiting behind an Alt changes that no more than one that went out.
+    second.send([down(leftAlt), synchronize])
+    #expect(try input.wrote([[down(leftAlt)]]))
+    input.session.send(release)
+
+    #expect(try input.wrote([[synchronize], [release]], after: 50))
+}
+
+/// A release goes through the next session only if the server still takes such events: one that no
+/// longer takes Unicode gets the key's release but not the character's.
+@Test(arguments: fastAndSlowPath)
+func inputSessionPassesOnOnlyReleasesTheServerStillTakes(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    let pressed: [RDPSlowPathInputEvent] = [
+        .unicode(codeUnit: 0x40, isReleased: false), .unicode(codeUnit: 0x41, isReleased: false), down(leftControl), down(f4),
+    ]
+    input.session.send(pressed)
+    #expect(try input.wrote([pressed]))
+    input.session.deactivate()
+    input.session.send([.unicode(codeUnit: 0x40, isReleased: true), up(f4)])
+
+    _ = input.session(replacing: input.session, serverInputFlags: serverInputFlags & ~RDPInputCapabilityFlags.unicode)
+    #expect(try input.wrote([[up(f4)]]))
+    // Also those a lost Synchronize stands for.
+    input.session.send(.synchronize(toggleFlags: .numLock))
+    #expect(try input.wrote([[up(leftControl)]]))
 }
 
 /// A client that disconnects during the pause still sends what it had sent before, without it.
