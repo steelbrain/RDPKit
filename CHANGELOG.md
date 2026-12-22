@@ -122,10 +122,10 @@
 - `RDPConnectionConfiguration.tcpKeepalive` (`RDPTCPKeepalive`) sets when a
   connection whose server went silent is given up as lost: TCP keepalive's
   idle time, probe interval and probe count, 30, 10 and 3 by default as
-  before, and `unacknowledgedDataTimeoutSeconds`, off by default, for data the
-  server does not acknowledge. It applies to direct connections and through a
-  WebSocket gateway. Thanks to @BrooklynBanana for the report and the design
-  (#20).
+  before, and `unacknowledgedDataTimeoutSeconds`, off by default and at 0 or
+  less, for data the server does not acknowledge. It applies to direct
+  connections and through a WebSocket gateway. Thanks to @BrooklynBanana for
+  the report and the design (#20).
 
 ## 0.10.0
 

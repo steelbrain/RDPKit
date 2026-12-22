@@ -112,9 +112,11 @@ private func keepaliveOptions(of transport: RDPTransport) throws -> [CInt] {
         [1, 10, 4, 3, 15]
     ),
     (
-        RDPTCPKeepalive(idleSeconds: 0, intervalSeconds: -1, probeCount: 0, unacknowledgedDataTimeoutSeconds: 0),
+        RDPTCPKeepalive(idleSeconds: 0, intervalSeconds: -1, probeCount: 0, unacknowledgedDataTimeoutSeconds: 1),
         [1, 1, 1, 1, 1]
     ),
+    (RDPTCPKeepalive(unacknowledgedDataTimeoutSeconds: 0), [1, 30, 10, 3, 0]),
+    (RDPTCPKeepalive(unacknowledgedDataTimeoutSeconds: -1), [1, 30, 10, 3, 0]),
     (
         RDPTCPKeepalive(idleSeconds: .max, intervalSeconds: .max, probeCount: .max, unacknowledgedDataTimeoutSeconds: .max),
         [1, 32_767, 32_767, 127, 32_767]

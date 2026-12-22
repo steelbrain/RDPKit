@@ -14,7 +14,8 @@ import NIOPosix
 /// `unacknowledgedDataTimeoutSeconds` or once TCP has retransmitted it 12 times, which takes
 /// longer the longer the round trip: 18 seconds and up on a local network.
 ///
-/// Values below 1 count as 1, and those above 32,767 seconds or 127 probes as that.
+/// Values below 1 count as 1, and those above 32,767 seconds or 127 probes as that. For
+/// `unacknowledgedDataTimeoutSeconds`, 0 or less means no limit, as nil does.
 public struct RDPTCPKeepalive: Equatable, Sendable {
     /// The seconds without a packet from the other end before the first probe (TCP_KEEPALIVE).
     public var idleSeconds: Int
@@ -55,7 +56,7 @@ extension ClientBootstrap {
             .channelOption(.tcpOption(.init(rawValue: TCP_KEEPALIVE)), value: seconds(keepalive.idleSeconds))
             .channelOption(.tcpOption(.init(rawValue: TCP_KEEPINTVL)), value: seconds(keepalive.intervalSeconds))
             .channelOption(.tcpOption(.init(rawValue: TCP_KEEPCNT)), value: CInt(min(127, max(1, keepalive.probeCount))))
-        guard let timeout = keepalive.unacknowledgedDataTimeoutSeconds else {
+        guard let timeout = keepalive.unacknowledgedDataTimeoutSeconds, timeout > 0 else {
             return bootstrap
         }
         return bootstrap.channelOption(.tcpOption(.init(rawValue: TCP_RXT_CONNDROPTIME)), value: seconds(timeout))
