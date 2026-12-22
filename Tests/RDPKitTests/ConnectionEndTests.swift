@@ -101,6 +101,19 @@ func aDroppedConnectionIsReportedLost(route: TransportRoute, isFoundByAWrite: Bo
     #expect(connection.end().error is IOError)
 }
 
+/// So is one that a write below the reader finds dropped, such as the answer to a gateway's ping.
+@Test func aPongThatFindsTheConnectionDroppedReportsItLost() throws {
+    let connection = try EstablishedConnection(route: .webSocket)
+    defer { connection.shutDown() }
+    try connection.whileClientWaits { server in
+        let tunnel = try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self)
+        tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .ping, data: ByteBuffer(string: "ping"))), promise: nil)
+        closeSocket(server, resetting: true)
+    }
+
+    #expect(connection.end().error is IOError)
+}
+
 /// How a connection ends that began to with a close_notify: the server's, then nothing more than
 /// what the names say, or only the gateway's.
 enum ConnectionClosing: CaseIterable, Sendable {

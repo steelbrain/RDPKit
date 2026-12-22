@@ -156,6 +156,7 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     var framing = RDPTransportFraming.rdp
     /// The transcript layer server messages are recorded under; nil records nothing.
     var recordedLayer: RDPWireLayer? = .x224
+    private let socket: RDPSocketMonitor
     private var onWireReceive: RDPWireReceiveHandler?
     private var transcript: RDPWireTranscript?
     private var context: ChannelHandlerContext?
@@ -167,9 +168,6 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// The first bytes the server sent, at most `firstReceivedByteLimit`.
     private(set) var firstReceivedBytes = Data()
     private static let firstReceivedByteLimit = 16
-    /// The socket error that failed a write. SwiftNIO then closes the channel and tells the
-    /// handlers only that it is inactive, as when the server closes it.
-    private var writeFailure: IOError?
     private var isTLSEstablished = false
     /// Whether the server ended TLS with a close_notify, its own or its gateway's.
     private var isTLSClosedByServer = false
@@ -179,7 +177,13 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// The certificate chain the server presented in the TLS handshake, leaf first.
     var presentedCertificates: [NIOSSLCertificate] = []
 
-    init(onWireReceive: RDPWireReceiveHandler?, transcript: RDPWireTranscript?) {
+    /// `socket` is the handler next to the socket on the same channel.
+    init(
+        socket: RDPSocketMonitor = RDPSocketMonitor(),
+        onWireReceive: RDPWireReceiveHandler?,
+        transcript: RDPWireTranscript?
+    ) {
+        self.socket = socket
         self.onWireReceive = onWireReceive
         self.transcript = transcript
     }
@@ -262,16 +266,6 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         }
     }
 
-    /// Keeps the socket error of a write that found the connection already dropped, by a reset
-    /// or a timeout, before the event loop read that error.
-    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
-        let promise = promise ?? context.eventLoop.makePromise()
-        promise.futureResult.assumeIsolated().whenFailure { error in
-            self.writeFailure = self.writeFailure ?? error as? IOError
-        }
-        context.write(data, promise: promise)
-    }
-
     func channelWritabilityChanged(context: ChannelHandlerContext) {
         resumeReadingIfNeeded()
         context.fireChannelWritabilityChanged()
@@ -326,14 +320,13 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
 
     /// How the connection ended, given the error the pipeline reports for it. Once the server
     /// closed it, what follows, such as a reset for data it no longer reads, is part of that
-    /// close.
+    /// close; and after a failed write the pipeline reports a close, or a TLS handshake cut
+    /// short, where the socket's own error tells what happened.
     private func connectionEnd(_ error: Error) -> Error {
         if isTLSClosedByServer {
             return RDPTransportError.closed
         }
-        // A write fails with a socket error only on a connection that is gone; one the server
-        // closed fails it with a ChannelError.
-        return isConnectionClose(error) ? writeFailure ?? error : error
+        return socket.failure ?? error
     }
 
     private func parseReceivedMessages() {
@@ -487,9 +480,11 @@ final class RDPTransport {
             .channelOption(.writeBufferWaterMark, value: RDPTransportReader.outboundWaterMark)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandler(
-                        RDPTransportReader(onWireReceive: onWireReceive, transcript: transcript)
-                    )
+                    let socket = RDPSocketMonitor()
+                    try channel.pipeline.syncOperations.addHandlers([
+                        socket,
+                        RDPTransportReader(socket: socket, onWireReceive: onWireReceive, transcript: transcript),
+                    ])
                 }
             }
             .connect(host: host, port: Int(port))
@@ -602,6 +597,8 @@ final class RDPTransport {
             .channelOption(.writeBufferWaterMark, value: RDPTransportReader.outboundWaterMark)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
+                    let socket = NIOLoopBound(RDPSocketMonitor(), eventLoop: channel.eventLoop)
+                    try channel.pipeline.syncOperations.addHandler(socket.value)
                     if let outerSSLContext {
                         let sslHandler = try NIOSSLClientHandler(
                             context: outerSSLContext,
@@ -625,8 +622,12 @@ final class RDPTransport {
                         automaticErrorHandling: true
                     ) { channel, _ in
                         channel.eventLoop.makeCompletedFuture {
-                            let frameHandler = RDPWebSocketFrameHandler()
-                            let reader = RDPTransportReader(onWireReceive: onWireReceive, transcript: transcript)
+                            let frameHandler = RDPWebSocketFrameHandler(isInsideTLS: outerSSLContext != nil)
+                            let reader = RDPTransportReader(
+                                socket: socket.value,
+                                onWireReceive: onWireReceive,
+                                transcript: transcript
+                            )
                             try channel.pipeline.syncOperations.addHandler(frameHandler)
                             try channel.pipeline.syncOperations.addHandler(reader)
                             let boundReader = NIOLoopBound(reader, eventLoop: channel.eventLoop)
@@ -1127,8 +1128,15 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     /// Large enough for any RDP or RDPGFX PDU sent inside a single WebSocket binary frame.
     static let maximumFrameSize = 16 * 1_024 * 1_024
 
+    /// Whether the WebSocket connection is inside TLS and, for all this handler heard, the
+    /// gateway ended it with a close_notify: NIOSSL reports an error when it did not.
+    private var isTLSEndClean: Bool
     private var sentClose = false
     private var ignoringFragmentedNonBinary = false
+
+    init(isInsideTLS: Bool = false) {
+        isTLSEndClean = isInsideTLS
+    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let frame = unwrapInboundIn(data)
@@ -1181,6 +1189,26 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
         default:
             break
         }
+    }
+
+    /// A gateway's TLS that ends without a close_notify says nothing about the server. The
+    /// channel goes inactive next, and the server's TLS inside the tunnel, which may have ended
+    /// with one, tells how the session did.
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        if case NIOSSLError.uncleanShutdown = error {
+            isTLSEndClean = false
+            return
+        }
+        context.fireErrorCaught(error)
+    }
+
+    /// NIOSSL answers a close_notify before it says that TLS is shut down, and an answer that
+    /// finds the socket broken makes the channel inactive at once.
+    func channelInactive(context: ChannelHandlerContext) {
+        if isTLSEndClean {
+            context.fireUserInboundEventTriggered(TLSUserEvent.shutdownCompleted)
+        }
+        context.fireChannelInactive()
     }
 
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
