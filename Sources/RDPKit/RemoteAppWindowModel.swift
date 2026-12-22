@@ -43,6 +43,8 @@ struct RDPRemoteAppWindowModel {
     private(set) var isSynchronizing = false
     /// The server has sent all its windows at least once.
     private(set) var hasSynchronized = false
+    /// Why the last order's picture was left out, when the rest of the order counts.
+    private(set) var pictureError: Error?
 
     /// Whether there is nothing of the server's to see: no window but hidden ones, and no
     /// notification icon.
@@ -70,6 +72,7 @@ struct RDPRemoteAppWindowModel {
 
     /// Applies one order, header included ([MS-RDPERP] 2.2.1.3).
     mutating func apply(_ order: Data) throws -> [RDPRemoteAppEvent] {
+        pictureError = nil
         var cursor = ByteCursor(order)
         _ = try cursor.readUInt8()
         _ = try cursor.readLittleEndianUInt16()
@@ -92,16 +95,13 @@ struct RDPRemoteAppWindowModel {
         from cursor: inout ByteCursor
     ) throws -> [RDPRemoteAppEvent] {
         let id = try cursor.readLittleEndianUInt32()
-        guard id != markerWindowID else {
-            return []
-        }
         let known = entries[id]
         if fields.contains(.deleted) {
             entries[id] = nil
             return known == nil ? [] : [.windowDeleted(id: id)]
         }
         if fields.contains(.icon) || fields.contains(.cachedIcon) {
-            // Read for unknown windows too, for the cache.
+            // Read for the marker and for unknown windows too, for the cache.
             let icon = try readIcon(fields, from: &cursor)
             return updateWindow(id) { window, _ in
                 if fields.contains(.overlayIcon) {
@@ -115,6 +115,9 @@ struct RDPRemoteAppWindowModel {
         }
         guard fields.contains(.new) else {
             return try updateWindow(id) { try $0.merge(fields, placement: &$1, from: &cursor) }
+        }
+        guard id != markerWindowID else {
+            return []
         }
         guard known != nil || entries.count < Self.maximumWindowCount else {
             throw RDPRemoteAppWindowModelError.tooManyWindows
@@ -181,10 +184,16 @@ struct RDPRemoteAppWindowModel {
             notification = try Self.readNotification(id, from: &cursor)
         }
         if fields.contains(.notifyState) {
-            icon.isHidden = try cursor.readLittleEndianUInt32() == 1
+            // NIS_HIDDEN; NIS_SHAREDICON (2) can be set beside it.
+            icon.isHidden = try cursor.readLittleEndianUInt32() & 1 != 0
         }
         if fields.contains(.icon) || fields.contains(.cachedIcon) {
-            icon.icon = try readIcon(fields, from: &cursor)
+            // The order's last field. An icon without a picture still tells what it is for.
+            do {
+                icon.icon = try readIcon(fields, from: &cursor)
+            } catch {
+                pictureError = error
+            }
         }
         guard known != nil || fields.contains(.new) else {
             return []

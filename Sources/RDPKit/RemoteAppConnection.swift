@@ -412,6 +412,9 @@ extension RDPClientConnection {
                     recordRemoteAppWarning("window order: \(error)")
                     return
                 }
+                if let pictureError = remoteApp?.model.pictureError {
+                    recordRemoteAppWarning("notification icon without its picture: \(pictureError)")
+                }
                 try deliverRemoteApp(events)
             }
         } catch let error as RDPDecodeError {

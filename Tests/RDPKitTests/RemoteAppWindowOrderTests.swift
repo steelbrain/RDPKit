@@ -348,6 +348,17 @@ extension RDPRemoteAppWindowModel {
     }
 }
 
+/// The marker window's orders fill the cache like any other's, which other windows then name.
+@Test func iconSentForTheMarkerWindowIsCached() throws {
+    var model = RDPRemoteAppWindowModel()
+    model.iconCacheSize = .maximum
+    _ = model.setMarkerWindow(9)
+    _ = try model.apply(newWindow(1))
+    #expect(try model.apply(windowOrder(9, flags: 0x4000_0000, pixelIcon(entry: 0, cache: 0, blue: 7))).isEmpty)
+    #expect(try model.apply(hexData("2e 0e 00 00 00 00 81 01 00 00 00 00 00 00")).count == 1)
+    #expect(model.windows[1]?.smallIcon?.pixels == Data([0, 0, 7, 0xFF]))
+}
+
 private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     var cursor = ByteCursor(info)
     _ = try RDPRemoteAppIconCacheKey(from: &cursor)
@@ -514,6 +525,63 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     #expect(try model.apply(order(0x0200_0004, uint32(9, 2, 1))).isEmpty)
     #expect(try model.apply(order(0x2200_0000, uint32(9, 2))).isEmpty)
     #expect(throws: RDPDecodeError.self) { try model.apply(order(0x0200_0001, uint32(1, 2) + hexData("ff ff"))) }
+}
+
+/// State, then the message, as 2.2.1.3.2.2.1 does not have them: InfoTip comes first on the wire.
+@Test func notificationIconFieldsAreReadInWireOrder() throws {
+    var model = RDPRemoteAppWindowModel()
+    model.iconCacheSize = .maximum
+    _ = try model.apply(windowOrder(9, flags: 0x4000_0000, pixelIcon(entry: 3, cache: 1, blue: 7)))
+    var icon = RDPRemoteAppNotificationIcon(id: .init(windowID: 1, iconID: 2))
+    icon.version = 3
+    icon.toolTip = "Tip"
+    icon.isHidden = true
+    icon.icon = RDPRemoteAppIcon(width: 1, height: 1, pixels: Data([0, 0, 7, 0xFF]))
+    var body = uint32(1, 2, 3) + unicodeString("Tip")
+    body += uint32(5_000, 0x01) + unicodeString("Text") + unicodeString("Title")
+    body += uint32(1) // STATE
+    body += hexData("03 00 01") // CACHED_ICON
+    #expect(try model.apply(order(0x9200_000F, body)) == [
+        .notificationIconCreated(icon),
+        .notificationShown(RDPRemoteAppNotification(
+            iconID: icon.id,
+            title: "Title",
+            text: "Text",
+            symbol: .information,
+            playsSound: true,
+            timeoutMilliseconds: 5_000
+        )),
+    ])
+    // NIS_HIDDEN and NIS_SHAREDICON are flags.
+    for (state, isHidden) in [(UInt32(2), false), (3, true), (0, false)] {
+        icon.isHidden = isHidden
+        #expect(try model.apply(order(0x0200_0004, uint32(1, 2, state))) == [.notificationIconUpdated(icon)])
+    }
+}
+
+@Test func notificationIconOutlivesABadPicture() throws {
+    let tooWide = iconInfo(bitsPerPixel: 1, width: 97, height: 1, colorTable: Data(), mask: Data(), color: Data(count: 16))
+    let pictures: [(UInt32, Data)] = [
+        (0x8000_0000, hexData("03 00 01")), // not cached
+        (0x4000_0000, tooWide),
+        (0x4000_0000, pixelIcon(blue: 1).dropLast()),
+    ]
+    for (flag, picture) in pictures {
+        var model = RDPRemoteAppWindowModel()
+        model.iconCacheSize = .maximum
+        var icon = RDPRemoteAppNotificationIcon(id: .init(windowID: 1, iconID: 2))
+        icon.toolTip = "Tip"
+        #expect(try model.apply(order(flag | 0x1200_0001, uint32(1, 2) + unicodeString("Tip") + picture))
+            == [.notificationIconCreated(icon)])
+        #expect(model.pictureError != nil)
+        // Later orders count, and one with a bad picture leaves the last good one.
+        _ = try model.apply(order(0x4200_0000, uint32(1, 2) + pixelIcon(blue: 5)))
+        #expect(model.pictureError == nil)
+        icon.icon = RDPRemoteAppIcon(width: 1, height: 1, pixels: Data([0, 0, 5, 0xFF]))
+        icon.toolTip = "Other"
+        #expect(try model.apply(order(flag | 0x0200_0001, uint32(1, 2) + unicodeString("Other") + picture))
+            == [.notificationIconUpdated(icon)])
+    }
 }
 
 // MARK: The desktop

@@ -628,6 +628,11 @@ private func earlyLaunchHarness() throws -> RemoteAppHarness {
     // An update too short for its count.
     try harness.connection.handleDrawingOrders(Data([1]), isSlowPath: false)
     #expect(harness.warnings.count == 3)
+    // A notification icon whose picture is not cached, but for the picture.
+    try harness.receiveOrders("2e 12 00 00 00 00 92 01 00 00 00 02 00 00 00 03 00 01")
+    #expect(harness.warnings.last
+        == "notification icon without its picture: a RemoteApp window order names an icon that is not in the cache")
+    #expect(harness.takeEvents().count == 1)
 }
 
 @Test func ordersAreIgnoredWithoutRemoteApp() throws {
