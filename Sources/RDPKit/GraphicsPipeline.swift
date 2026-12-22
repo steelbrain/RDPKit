@@ -251,7 +251,9 @@ extension RDPClientConnection {
             evictedGraphicsCacheSlots = []
             frames.append(frame)
         }
-        for update in try expandingStagedVideoCopies(pendingGraphicsUpdates) {
+        // Alpha follows the video it is for; `makeFrames` hands out the rest with its colour.
+        let alphaUpdates = compositor.takeAlphaFrames(frameID: frameID).map(RDPPendingGraphicsUpdate.frame)
+        for update in try expandingStagedVideoCopies(pendingGraphicsUpdates) + alphaUpdates {
             switch mapped(update, compositor: compositor) {
             case let .resolved(frame)?:
                 append(frame)
@@ -264,11 +266,19 @@ extension RDPClientConnection {
             }
         }
         compositor.makeFrames(frameID: frameID).forEach(append)
+        // Only a window's last bitmap or alpha update shows it: video may fail to decode.
+        var completedSurfaceIDs: Set<UInt16> = []
+        for index in frames.indices.reversed() where frames[index].windowMapping != nil {
+            frames[index].isCompletedLaterInFrame = completedSurfaceIDs.contains(frames[index].surfaceID)
+            if frames[index].contentKind == .bitmap || frames[index].contentKind == .alpha {
+                completedSurfaceIDs.insert(frames[index].surfaceID)
+            }
+        }
         return frames
     }
 
-    /// A queued frame mapped to the output as the surfaces are now; nil for video its
-    /// surface's decoder does not take. Anything else stays as it is.
+    /// A queued frame mapped to the output, or to a window, as the surfaces are now; nil for
+    /// video its surface's decoder does not take. Anything else stays as it is.
     private func mapped(_ update: RDPPendingGraphicsUpdate, compositor: RDPGFXSurfaceCompositor) -> RDPPendingGraphicsUpdate? {
         guard case let .frame(frame) = update else {
             return update
@@ -282,6 +292,7 @@ extension RDPClientConnection {
         mapped.monitorLayoutIssues = compositor.monitorLayoutIssues
         mapped.surfaceRect = compositor.surfaceRect(surfaceID: frame.surfaceID)
         mapped.mappedOutputRect = compositor.mappedOutputRect(surfaceID: frame.surfaceID)
+        mapped.windowMapping = compositor.windowMapping(surfaceID: frame.surfaceID)
         return .resolved(mapped)
     }
 
@@ -400,6 +411,7 @@ extension RDPClientConnection {
             monitorLayoutIssues: compositor.monitorLayoutIssues,
             surfaceRect: compositor.surfaceRect(surfaceID: wire.surfaceID),
             mappedOutputRect: compositor.mappedOutputRect(surfaceID: wire.surfaceID),
+            windowMapping: compositor.windowMapping(surfaceID: wire.surfaceID),
             destinationRect: destinationRect,
             regionRects: primary.regionRects.map(RDPFrameRect.init).boundedVideoRegions(within: destinationRect),
             encodedVideoData: primary.encodedBitstream,
@@ -624,8 +636,8 @@ extension RDPClientConnection {
 /// An update for the decoder, held until its RDPGFX frame ends.
 enum RDPPendingGraphicsUpdate {
     case frame(RDPGraphicsFrameSnapshot)
-    /// A frame mapped to the output already: one for a surface deleted later in the frame
-    /// is mapped as the surface was.
+    /// A frame mapped already: one for a surface deleted later in the frame is mapped as the
+    /// surface was.
     case resolved(RDPGraphicsFrameSnapshot)
     /// A SurfaceToSurface out of a surface the decoder does not hold, after video for it.
     case stagedVideoCopy(RDPGFXSurfaceToSurfacePDU)
@@ -779,6 +791,7 @@ private func stagedVideoCopy(
     staged.surfaceID = surfaceID
     staged.surfaceRect = nil
     staged.mappedOutputRect = nil
+    staged.windowMapping = nil
     staged.regionRects = regions
     staged.auxiliaryRegionRects = auxiliaryRegions
     return staged

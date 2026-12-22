@@ -32,7 +32,15 @@ final class RDPGFXSurfaceCompositor {
         var height: Int
         var pixelFormat: UInt8
         var data: Data
+        /// Where the surface shows: in the output, in a window or, with neither, nowhere.
         var outputMapping: OutputMapping?
+        var windowMapping: RDPGraphicsWindowMapping?
+        /// Whether some pixels here may not be opaque. The alpha channel then holds what the
+        /// alpha codec, fills and copies wrote, and is exact even where only the decoder holds
+        /// the colour; before that its bytes mean nothing and the surface is opaque.
+        private(set) var hasAlpha = false
+        /// Areas of a surface with alpha whose alpha the decoder may lack.
+        private(set) var staleAlphaRects: [RDPGFXRect16] = []
         /// Areas the decoder lacks: their pixels are changed here and not yet in a snapshot.
         var dirtyRects: [RDPGFXRect16] = []
         /// Areas whose pixels only the decoder holds: video it decoded, or pixels a copy it
@@ -62,6 +70,78 @@ final class RDPGFXSurfaceCompositor {
                 return nil
             }
             return RDPFrameRect(left: UInt16(outputMapping.x), top: UInt16(outputMapping.y), right: right, bottom: bottom)
+        }
+
+        /// The window mapping as frames carry it.
+        var shownWindowMapping: RDPGraphicsWindowMapping? {
+            guard var mapping = windowMapping else {
+                return nil
+            }
+            mapping.hasAlpha = hasAlpha
+            return mapping
+        }
+
+        private var wholeRect: RDPGFXRect16 {
+            RDPGFXRect16(left: 0, top: 0, right: UInt16(width), bottom: UInt16(height))
+        }
+
+        /// Whether what the server writes to the alpha channel counts: on a surface with valid
+        /// alpha ([MS-RDPEGFX] 2.2.1.4) that is not in the output, which shows no alpha. A
+        /// window's surface can get its pixels before it is mapped, as the RemoteApp server of
+        /// microsoft/weston-mirror (WSLg) sends them.
+        var takesAlpha: Bool {
+            pixelFormat == RDPGFXPixelFormat.argb8888 && outputMapping == nil
+        }
+
+        /// Makes the alpha channel count, opaque so far, ahead of the first write that is not.
+        mutating func startAlpha() {
+            guard !hasAlpha else {
+                return
+            }
+            makeOpaque()
+            hasAlpha = true
+            staleAlphaRects = [wholeRect]
+        }
+
+        /// Makes the surface opaque again, as one in the output is.
+        mutating func stopAlpha() {
+            guard hasAlpha else {
+                return
+            }
+            makeOpaque()
+            hasAlpha = false
+            staleAlphaRects = isOnDecoder ? [wholeRect] : []
+        }
+
+        private mutating func makeOpaque() {
+            data.withUnsafeMutableBytes { buffer in
+                for offset in stride(from: 3, to: buffer.count, by: 4) {
+                    buffer[offset] = 0xFF
+                }
+            }
+        }
+
+        mutating func markAlphaStale(_ rect: RDPGFXRect16) {
+            guard hasAlpha, let rect = clipped(rect) else {
+                return
+            }
+            staleAlphaRects = (staleAlphaRects.subtracting(rect) + [rect]).collapsed(beyond: Self.maximumDirtyRectCount)
+        }
+
+        /// Takes the surface off its window. The decoder no longer keeps its alpha when it
+        /// draws video there.
+        mutating func unmapWindow() {
+            windowMapping = nil
+            markAlphaStale(wholeRect)
+        }
+
+        /// Returns and forgets the areas whose alpha the decoder needs beside the dirty ones,
+        /// which it gets with their colour. Sending it alpha it has does no harm.
+        mutating func takeStaleAlphaRects() -> [RDPGFXRect16] {
+            defer {
+                staleAlphaRects = []
+            }
+            return staleAlphaRects.subtracting(dirtyRects, limit: Self.maximumDirtyRectCount) ?? staleAlphaRects
         }
 
         func contains(x: Int, y: Int, width: Int, height: Int) -> Bool {
@@ -102,6 +182,8 @@ final class RDPGFXSurfaceCompositor {
         }
 
         /// Copies a `width` x `height` BGRA block at (`sourceX`, `sourceY`) of `source` to (`x`, `y`).
+        /// By default the block is a decoded bitmap, whose alpha a surface with alpha ignores: only
+        /// the alpha codec changes it ([MS-RDPEGFX] 3.3.5.1).
         mutating func write(
             _ source: Data,
             bytesPerRow sourceBytesPerRow: Int,
@@ -110,7 +192,8 @@ final class RDPGFXSurfaceCompositor {
             width: Int,
             height: Int,
             x: Int,
-            y: Int
+            y: Int,
+            alpha: RDPPixelCopyAlpha? = nil
         ) throws {
             guard contains(x: x, y: y, width: width, height: height),
                   sourceX >= 0,
@@ -131,7 +214,8 @@ final class RDPGFXSurfaceCompositor {
                 destinationX: x,
                 destinationY: y,
                 width: width,
-                height: height
+                height: height,
+                alpha: alpha ?? (hasAlpha ? .kept : .copied)
             )
         }
 
@@ -240,6 +324,8 @@ final class RDPGFXSurfaceCompositor {
             if decoderLacks != nil {
                 isOnDecoder = true
             }
+            // The decoder's copy takes the alpha it holds, which can be stale at the source.
+            markAlphaStale(rect)
         }
 
         /// What a dirty list's box may leave out: `decodedRects` while it is exact.
@@ -265,6 +351,8 @@ final class RDPGFXSurfaceCompositor {
         var width: Int
         var height: Int
         var data: Data
+        /// Whether the source had alpha; the entry is opaque otherwise.
+        var hasAlpha = false
         /// Like a surface's, in entry coordinates.
         var decodedRects: [RDPGFXRect16] = []
         var decodedRectsAreExact = true
@@ -336,8 +424,8 @@ final class RDPGFXSurfaceCompositor {
     }
 
     /// Applies one RDPGFX PDU. Returns the update the decoder must make itself when the PDU
-    /// copies pixels only the decoder holds, or sets their alpha; its frame ID is the
-    /// caller's to set.
+    /// copies pixels only the decoder holds, sets their alpha, or moves a surface the decoder
+    /// holds to or off a window; its frame ID is the caller's to set.
     @discardableResult
     func process(_ message: RDPGFXHeader, clearCodec: RDPClearCodecDecoder) throws -> RDPGraphicsFrameSnapshot? {
         switch message.commandID {
@@ -350,9 +438,14 @@ final class RDPGFXSurfaceCompositor {
         case RDPGFXCommandID.deleteEncodingContext:
             try deleteEncodingContext(RDPGFXDeleteEncodingContextPDU.parse(from: message))
         case RDPGFXCommandID.mapSurfaceToOutput:
-            try mapSurfaceToOutput(RDPGFXMapSurfaceToOutputPDU.parse(from: message))
+            return try mapSurfaceToOutput(RDPGFXMapSurfaceToOutputPDU.parse(from: message))
+                .map { decoderCopyFrame($0, codecName: message.typeName) }
         case RDPGFXCommandID.mapSurfaceToScaledOutput:
-            try mapSurfaceToScaledOutput(RDPGFXMapSurfaceToScaledOutputPDU.parse(from: message))
+            return try mapSurfaceToScaledOutput(RDPGFXMapSurfaceToScaledOutputPDU.parse(from: message))
+                .map { decoderCopyFrame($0, codecName: message.typeName) }
+        case RDPGFXCommandID.mapSurfaceToWindow, RDPGFXCommandID.mapSurfaceToScaledWindow:
+            return try mapSurfaceToWindow(RDPGFXMapSurfaceToWindowPDU.parse(from: message))
+                .map { decoderCopyFrame($0, codecName: message.typeName) }
         case RDPGFXCommandID.wireToSurface1:
             return try wireToSurface(RDPGFXWireToSurface1PDU.parse(from: message), clearCodec: clearCodec)
         case RDPGFXCommandID.wireToSurface2:
@@ -393,12 +486,12 @@ final class RDPGFXSurfaceCompositor {
             surfaces.values[index].decoderHasVideoStream = true
         }
         for region in frame.videoSurfaceRegions {
-            surfaces.values[index].markWrittenByVideo(RDPGFXRect16(
-                left: region.left,
-                top: region.top,
-                right: region.right,
-                bottom: region.bottom
-            ))
+            let rect = RDPGFXRect16(left: region.left, top: region.top, right: region.right, bottom: region.bottom)
+            surfaces.values[index].markWrittenByVideo(rect)
+            // The decoder keeps the alpha under video only for a window.
+            if surfaces.values[index].windowMapping == nil {
+                surfaces.values[index].markAlphaStale(rect)
+            }
         }
     }
 
@@ -421,15 +514,52 @@ final class RDPGFXSurfaceCompositor {
         return frames
     }
 
+    /// The alpha the decoder lacks of the surfaces that show, outside what `makeFrames` hands
+    /// it next: for pixels only the decoder has the colour of, or whose alpha alone changed.
+    /// The caller maps them. A surface that shows nowhere keeps its list, as a copy out of it
+    /// makes the alpha stale wherever it goes.
+    func takeAlphaFrames(frameID: UInt32?) -> [RDPGraphicsFrameSnapshot] {
+        surfaces.keys.sorted().compactMap { surfaceID in
+            guard let index = surfaces.index(forKey: surfaceID),
+                  !surfaces.values[index].staleAlphaRects.isEmpty,
+                  surfaces.values[index].isOnDecoder,
+                  surfaces.values[index].windowMapping != nil || surfaces.values[index].outputMapping != nil
+            else {
+                return nil
+            }
+            let rects = surfaces.values[index].takeStaleAlphaRects()
+            guard !rects.isEmpty else {
+                return nil
+            }
+            let surface = surfaces.values[index]
+            return RDPGraphicsFrameSnapshot(
+                frameID: frameID,
+                surfaceID: surfaceID,
+                codecID: RDPGFXCodecID.alpha,
+                codecName: RDPGFXCodecID.name(for: RDPGFXCodecID.alpha),
+                pixelFormat: surface.pixelFormat,
+                destinationRect: RDPFrameRect(left: 0, top: 0, right: UInt16(surface.width), bottom: UInt16(surface.height)),
+                regionRects: rects.map(RDPFrameRect.init),
+                encodedVideoData: Data(),
+                contentKind: .alpha,
+                decodedBitmapData: surface.data,
+                decodedBitmapBytesPerRow: surface.bytesPerRow
+            )
+        }
+    }
+
     private func makeFrame(frameID: UInt32?, surface: Surface) -> RDPGraphicsFrameSnapshot? {
-        guard let mapping = surface.outputMapping,
-              let surfaceRect = surface.outputRect
+        let windowMapping = surface.shownWindowMapping
+        // A window's frame is in surface coordinates, the output's where the surface is mapped.
+        guard let drawnRect = windowMapping == nil
+            ? surface.outputRect
+            : RDPFrameRect(left: 0, top: 0, right: UInt16(surface.width), bottom: UInt16(surface.height))
         else {
             return nil
         }
         let mappedOutputRect: RDPFrameRect?
         do {
-            mappedOutputRect = try mapping.scaledRect()
+            mappedOutputRect = try surface.outputMapping?.scaledRect()
         } catch {
             return nil
         }
@@ -444,15 +574,16 @@ final class RDPGFXSurfaceCompositor {
             graphicsOutputRect: graphicsOutputRect,
             monitors: monitors,
             monitorLayoutIssues: monitorLayoutIssues,
-            surfaceRect: surfaceRect,
+            surfaceRect: surface.outputRect,
             mappedOutputRect: mappedOutputRect,
-            destinationRect: surfaceRect,
+            windowMapping: windowMapping,
+            destinationRect: drawnRect,
             regionRects: surface.dirtyRects.map {
                 RDPFrameRect(
-                    left: surfaceRect.left + $0.left,
-                    top: surfaceRect.top + $0.top,
-                    right: surfaceRect.left + $0.right,
-                    bottom: surfaceRect.top + $0.bottom
+                    left: drawnRect.left + $0.left,
+                    top: drawnRect.top + $0.top,
+                    right: drawnRect.left + $0.right,
+                    bottom: drawnRect.top + $0.bottom
                 )
             },
             encodedVideoData: Data(),
@@ -518,7 +649,8 @@ final class RDPGFXSurfaceCompositor {
     }
 
     private static func decoderCanDecode(_ frame: RDPGraphicsFrameSnapshot, on surface: Surface) -> Bool {
-        surface.outputMapping != nil || surface.decoderHasVideoStream || frame.isVideoResyncFrame
+        surface.outputMapping != nil || surface.windowMapping != nil || surface.decoderHasVideoStream
+            || frame.isVideoResyncFrame
     }
 
     /// Cache slots the decoder stored into, which it drops when the cache is.
@@ -544,6 +676,10 @@ final class RDPGFXSurfaceCompositor {
             return nil
         }
         return try? mapping.scaledRect()
+    }
+
+    func windowMapping(surfaceID: UInt16) -> RDPGraphicsWindowMapping? {
+        surfaces[surfaceID]?.shownWindowMapping
     }
 
     func outputRect() -> RDPFrameRect? {
@@ -607,14 +743,11 @@ final class RDPGFXSurfaceCompositor {
         )
     }
 
-    private func mapSurfaceToOutput(_ pdu: RDPGFXMapSurfaceToOutputPDU) throws {
-        try modifySurface(pdu.surfaceID) {
-            $0.outputMapping = OutputMapping(x: pdu.outputOriginX, y: pdu.outputOriginY)
-            $0.isOnDecoder = true
-        }
+    private func mapSurfaceToOutput(_ pdu: RDPGFXMapSurfaceToOutputPDU) throws -> RDPGraphicsSurfaceCopy? {
+        try map(pdu.surfaceID, to: OutputMapping(x: pdu.outputOriginX, y: pdu.outputOriginY))
     }
 
-    private func mapSurfaceToScaledOutput(_ pdu: RDPGFXMapSurfaceToScaledOutputPDU) throws {
+    private func mapSurfaceToScaledOutput(_ pdu: RDPGFXMapSurfaceToScaledOutputPDU) throws -> RDPGraphicsSurfaceCopy? {
         // The decoder allocates the scaled target for every frame; bound it like a surface.
         guard pdu.targetWidth <= RDPGFXResetGraphicsPDU.maximumDimension,
               pdu.targetHeight <= RDPGFXResetGraphicsPDU.maximumDimension,
@@ -622,15 +755,79 @@ final class RDPGFXSurfaceCompositor {
         else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
-        try modifySurface(pdu.surfaceID) {
-            $0.outputMapping = OutputMapping(
-                x: pdu.outputOriginX,
-                y: pdu.outputOriginY,
-                targetWidth: pdu.targetWidth,
-                targetHeight: pdu.targetHeight
-            )
-            $0.isOnDecoder = true
+        return try map(pdu.surfaceID, to: OutputMapping(
+            x: pdu.outputOriginX,
+            y: pdu.outputOriginY,
+            targetWidth: pdu.targetWidth,
+            targetHeight: pdu.targetHeight
+        ))
+    }
+
+    /// Returns a redraw for the decoder when the surface showed in a window until now.
+    private func map(_ surfaceID: UInt16, to mapping: OutputMapping) throws -> RDPGraphicsSurfaceCopy? {
+        try modifySurface(surfaceID) { surface in
+            let wasWindow = surface.windowMapping != nil
+            surface.windowMapping = nil
+            surface.stopAlpha()
+            surface.outputMapping = mapping
+            surface.isOnDecoder = true
+            return wasWindow ? Self.redraw(of: surfaceID) : nil
         }
+    }
+
+    /// Maps a surface to a window in place of where it showed before, and of the surface that
+    /// window showed: a server that resizes a window maps a new surface to it, then deletes the
+    /// old one (rdprail.c in microsoft/weston-mirror). Returns a redraw when the decoder already
+    /// holds the surface, as its pixels may not change with the mapping, such as when only the
+    /// target size does. A window of no size shows nothing, as a scaled output of none does.
+    private func mapSurfaceToWindow(_ pdu: RDPGFXMapSurfaceToWindowPDU) throws -> RDPGraphicsSurfaceCopy? {
+        let maximumDimension = RDPGFXResetGraphicsPDU.maximumDimension
+        guard let index = surfaces.index(forKey: pdu.surfaceID),
+              // The mapped region is a part of the surface.
+              pdu.mappedWidth <= surfaces.values[index].width,
+              pdu.mappedHeight <= surfaces.values[index].height,
+              pdu.targetSize.map({ $0.width <= maximumDimension && $0.height <= maximumDimension }) ?? true
+        else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
+        let mapping = RDPGraphicsWindowMapping(
+            windowID: pdu.windowID,
+            width: UInt16(pdu.mappedWidth),
+            height: UInt16(pdu.mappedHeight),
+            targetWidth: pdu.targetSize.map { UInt16($0.width) },
+            targetHeight: pdu.targetSize.map { UInt16($0.height) }
+        )
+        // A client holds a picture for each window, and a target size can make a tiny surface's
+        // as large as a desktop's: together they are bounded like the surfaces.
+        let otherPictureByteCount = surfaces.values.reduce(0) { byteCount, surface in
+            guard let other = surface.windowMapping, surface.surfaceID != pdu.surfaceID, other.windowID != pdu.windowID else {
+                return byteCount
+            }
+            return byteCount + other.pictureByteCount
+        }
+        guard otherPictureByteCount + mapping.pictureByteCount <= Self.maximumSurfaceByteCount else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
+
+        for (surfaceID, surface) in surfaces where surfaceID != pdu.surfaceID && surface.windowMapping?.windowID == pdu.windowID {
+            surfaces[surfaceID]?.unmapWindow()
+        }
+        guard mapping.width > 0, mapping.height > 0, mapping.pictureWidth > 0, mapping.pictureHeight > 0 else {
+            surfaces.values[index].outputMapping = nil
+            surfaces.values[index].unmapWindow()
+            return nil
+        }
+        return try modifySurface(pdu.surfaceID) { surface in
+            let wasOnDecoder = surface.isOnDecoder
+            surface.outputMapping = nil
+            surface.windowMapping = mapping
+            surface.isOnDecoder = true
+            return wasOnDecoder ? Self.redraw(of: pdu.surfaceID) : nil
+        }
+    }
+
+    private static func redraw(of surfaceID: UInt16) -> RDPGraphicsSurfaceCopy {
+        RDPGraphicsSurfaceCopy(source: .surface(surfaceID), destination: .surface(surfaceID), blocks: [])
     }
 
     private func wireToSurface(
@@ -677,6 +874,17 @@ final class RDPGFXSurfaceCompositor {
         case RDPGFXCodecID.alpha:
             let alphaStream = try RDPGFXAlphaBitmapStream.parse(from: pdu.bitmapData, pixelCount: width * height)
             return try modifySurface(pdu.surfaceID) { surface in
+                if surface.takesAlpha {
+                    // Opaque alpha for an opaque surface changes nothing: WSLg sends it with
+                    // every update of a window.
+                    guard surface.hasAlpha || !alphaStream.isOpaque else {
+                        return nil
+                    }
+                    surface.startAlpha()
+                    try surface.setAlpha(alphaStream.alphaValues, x: x, y: y, width: width, height: height)
+                    surface.markAlphaStale(rect)
+                    return nil
+                }
                 try surface.setAlpha(alphaStream.alphaValues, x: x, y: y, width: width, height: height)
                 // Only the decoder has the colour of pixels video wrote last; it takes their alpha.
                 let decoded = surface.decodedRects.clipped(to: rect)
@@ -884,9 +1092,13 @@ final class RDPGFXSurfaceCompositor {
     private func solidFill(_ pdu: RDPGFXSolidFillPDU) throws {
         try modifySurface(pdu.surfaceID) { surface in
             try surface.checkPixelsWritten(pdu.fillRects.reduce(0) { $0 + Int($1.width) * Int($1.height) })
+            if surface.takesAlpha, pdu.fillPixel.alpha != 0xFF {
+                surface.startAlpha()
+            }
             for rect in pdu.fillRects {
                 surface.fill(rect, color: pdu.fillPixel)
                 surface.markDirty(rect)
+                surface.markAlphaStale(rect)
             }
         }
     }
@@ -904,6 +1116,7 @@ final class RDPGFXSurfaceCompositor {
             pixels,
             width: Int(pdu.sourceRect.width),
             height: Int(pdu.sourceRect.height),
+            hasAlpha: source.hasAlpha,
             to: pdu.destinationPoints,
             surfaceID: pdu.destinationSurfaceID,
             decoded: decoded,
@@ -959,6 +1172,7 @@ final class RDPGFXSurfaceCompositor {
             width: Int(pdu.sourceRect.width),
             height: Int(pdu.sourceRect.height),
             data: pixels,
+            hasAlpha: source.hasAlpha,
             decodedRects: decoded,
             decodedRectsAreExact: decodedIsExact,
             decoderLacks: decoderLacks
@@ -985,6 +1199,7 @@ final class RDPGFXSurfaceCompositor {
             entry.data,
             width: entry.width,
             height: entry.height,
+            hasAlpha: entry.hasAlpha,
             to: pdu.destinationPoints,
             surfaceID: pdu.surfaceID,
             decoded: entry.decodedRects,
@@ -1016,11 +1231,13 @@ final class RDPGFXSurfaceCompositor {
     /// Copies a packed `width` x `height` BGRA bitmap to each destination point of a surface
     /// and returns the rectangles written. `decoded` and `decoderLacks` are in bitmap
     /// coordinates, as `Surface.markCopied` takes them. A point outside the surface rejects
-    /// the whole copy before anything is written, as the decoder never gets it.
+    /// the whole copy before anything is written, as the decoder never gets it. A copy brings
+    /// its alpha to a surface that takes alpha, `hasAlpha` false for an opaque bitmap.
     private func copy(
         _ pixels: Data,
         width: Int,
         height: Int,
+        hasAlpha: Bool,
         to points: [RDPGFXPoint16],
         surfaceID: UInt16,
         decoded: [RDPGFXRect16],
@@ -1037,10 +1254,14 @@ final class RDPGFXSurfaceCompositor {
                 }
                 return RDPGFXRect16(left: UInt16(x), top: UInt16(y), right: UInt16(x + width), bottom: UInt16(y + height))
             }
+            if hasAlpha, surface.takesAlpha, !rects.isEmpty {
+                surface.startAlpha()
+            }
+            let alpha: RDPPixelCopyAlpha = surface.hasAlpha && !hasAlpha ? .opaque : .copied
             for rect in rects {
                 let x = Int(rect.left)
                 let y = Int(rect.top)
-                try surface.write(pixels, bytesPerRow: width * 4, width: width, height: height, x: x, y: y)
+                try surface.write(pixels, bytesPerRow: width * 4, width: width, height: height, x: x, y: y, alpha: alpha)
                 surface.markCopied(
                     into: rect,
                     decoded: decoded.offsetBy(dx: x, dy: y),
@@ -1165,6 +1386,31 @@ private extension [RDPGFXRect16] {
     }
 }
 
+/// What copying BGRA pixels does to the alpha channel.
+enum RDPPixelCopyAlpha {
+    /// The source's alpha goes along.
+    case copied
+    /// The destination keeps its own.
+    case kept
+    /// The destination becomes opaque.
+    case opaque
+
+    func copyRow(to destination: UnsafeMutableRawPointer, from source: UnsafeRawPointer, pixelCount: Int) {
+        guard self != .copied else {
+            memcpy(destination, source, pixelCount * 4)
+            return
+        }
+        // Alpha is the last byte, so the high one of a little-endian pixel.
+        let keptMask: UInt32 = self == .kept ? 0xFF00_0000 : 0
+        let setMask: UInt32 = self == .kept ? 0 : 0xFF00_0000
+        for offset in stride(from: 0, to: pixelCount * 4, by: 4) {
+            let color = source.loadUnaligned(fromByteOffset: offset, as: UInt32.self) & 0x00FF_FFFF
+            let alpha = destination.loadUnaligned(fromByteOffset: offset, as: UInt32.self) & keptMask | setMask
+            destination.storeBytes(of: color | alpha, toByteOffset: offset, as: UInt32.self)
+        }
+    }
+}
+
 /// Copies a `width` x `height` block of 4-byte pixels between row-major buffers.
 private func copyPixels(
     from source: Data,
@@ -1176,7 +1422,8 @@ private func copyPixels(
     destinationX: Int,
     destinationY: Int,
     width: Int,
-    height: Int
+    height: Int,
+    alpha: RDPPixelCopyAlpha = .copied
 ) {
     source.withUnsafeBytes { sourceBuffer in
         destination.withUnsafeMutableBytes { destinationBuffer in
@@ -1186,10 +1433,10 @@ private func copyPixels(
                 return
             }
             for row in 0 ..< height {
-                memcpy(
-                    destinationBase + (destinationY + row) * destinationBytesPerRow + destinationX * 4,
-                    sourceBase + (sourceY + row) * sourceBytesPerRow + sourceX * 4,
-                    width * 4
+                alpha.copyRow(
+                    to: destinationBase + (destinationY + row) * destinationBytesPerRow + destinationX * 4,
+                    from: sourceBase + (sourceY + row) * sourceBytesPerRow + sourceX * 4,
+                    pixelCount: width
                 )
             }
         }

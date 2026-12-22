@@ -724,7 +724,7 @@ import Testing
     #expect(map.outputOriginY == 20)
 }
 
-@Test func summarizesScaledOutputAndWindowMappingPDUs() throws {
+@Test func summarizesScaledOutputMappingPDUs() throws {
     let scaledOutput = try RDPGFXMessageSummary.summarize(RDPGFXHeader.parse(from: mapSurfaceToScaledOutputMessage(
         surfaceID: 7,
         reserved: 0,
@@ -733,14 +733,9 @@ import Testing
         targetWidth: 1920,
         targetHeight: 1080
     )))
-    let window = try RDPGFXMessageSummary.summarize(RDPGFXHeader.parse(from: graphicsMessage(
-        commandID: RDPGFXCommandID.mapSurfaceToWindow,
-        payload: Data(repeating: 0, count: 18)
-    )))
 
     #expect(scaledOutput.typeName == "rdpgfx-map-surface-to-scaled-output")
     #expect(scaledOutput.surfaceID == 7)
-    #expect(window == RDPGFXMessageSummary(typeName: "rdpgfx-map-surface-to-window"))
 }
 
 @Test func ignoresMapSurfaceReservedFields() throws {

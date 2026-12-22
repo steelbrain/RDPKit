@@ -582,6 +582,41 @@ struct RDPGFXMapSurfaceToScaledOutputPDU: Equatable, Sendable {
     }
 }
 
+/// RDPGFX_MAP_SURFACE_TO_WINDOW_PDU ([MS-RDPEGFX] 2.2.2.20) or, with a target size,
+/// RDPGFX_MAP_SURFACE_TO_SCALED_WINDOW_PDU (2.2.2.23).
+struct RDPGFXMapSurfaceToWindowPDU: Equatable, Sendable {
+    var surfaceID: UInt16
+    var windowID: UInt64
+    var mappedWidth: UInt32
+    var mappedHeight: UInt32
+    var targetSize: Size?
+
+    struct Size: Equatable, Sendable {
+        var width: UInt32
+        var height: UInt32
+    }
+
+    static func parse(from message: RDPGFXHeader) throws -> RDPGFXMapSurfaceToWindowPDU {
+        let isScaled = message.commandID == RDPGFXCommandID.mapSurfaceToScaledWindow
+        guard isScaled || message.commandID == RDPGFXCommandID.mapSurfaceToWindow,
+              message.payload.count == (isScaled ? 26 : 18)
+        else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
+
+        var cursor = ByteCursor(message.payload)
+        return try RDPGFXMapSurfaceToWindowPDU(
+            surfaceID: cursor.readLittleEndianUInt16(),
+            windowID: cursor.readLittleEndianUInt64(),
+            mappedWidth: cursor.readLittleEndianUInt32(),
+            mappedHeight: cursor.readLittleEndianUInt32(),
+            targetSize: isScaled
+                ? Size(width: cursor.readLittleEndianUInt32(), height: cursor.readLittleEndianUInt32())
+                : nil
+        )
+    }
+}
+
 struct RDPGFXSolidFillPDU: Equatable, Sendable {
     var surfaceID: UInt16
     var fillPixel: RDPGFXColor32

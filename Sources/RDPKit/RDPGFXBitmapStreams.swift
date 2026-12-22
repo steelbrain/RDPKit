@@ -111,6 +111,12 @@ struct RDPGFXAlphaBitmapStream: Equatable, Sendable {
 
     var alphaValues: Data
 
+    var isOpaque: Bool {
+        alphaValues.withUnsafeBytes { (values: UnsafeRawBufferPointer) in
+            values.allSatisfy { $0 == 0xFF }
+        }
+    }
+
     static func parse(from data: Data, pixelCount: Int) throws -> RDPGFXAlphaBitmapStream {
         var cursor = ByteCursor(data)
         guard pixelCount >= 0,

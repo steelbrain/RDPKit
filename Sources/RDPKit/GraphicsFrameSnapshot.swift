@@ -72,7 +72,8 @@ public struct RDPGraphicsSurfaceCopy: Encodable, Equatable, Sendable {
 
     public var source: Location
     public var destination: Location
-    /// Every block copies the source as it was before the copy, so blocks may overlap.
+    /// Every block copies the source as it was before the copy, so blocks may overlap. A copy
+    /// of a surface to itself with none only shows the surface again, where it is mapped now.
     public var blocks: [Block]
 
     public init(source: Location, destination: Location, blocks: [Block]) {
@@ -226,6 +227,66 @@ public enum RDPAVC444SubframeLayout: String, Encodable, Equatable, Sendable {
     case chroma420Only
 }
 
+/// The RemoteApp window a surface shows in ([MS-RDPEGFX] 2.2.2.20, 2.2.2.23): the surface's
+/// top-left ``width`` x ``height`` pixels are the window's whole content, whatever covers it on
+/// the server. The window's place, order and visibility come in its window orders ([MS-RDPERP]
+/// 2.2.1.3.1), under the same ID.
+public struct RDPGraphicsWindowMapping: Encodable, Equatable, Sendable {
+    public var windowID: UInt64
+    /// The part of the surface the window shows, from the surface's top-left.
+    public var width: UInt16
+    public var height: UInt16
+    /// The size that part is scaled to; nil when it is shown as it is.
+    public var targetWidth: UInt16?
+    public var targetHeight: UInt16?
+    /// Whether some of the window's pixels may not be opaque, such as a shadow's or a rounded
+    /// corner's. The colours of its picture are then premultiplied by its alpha. An opaque
+    /// window's picture can be video as it was decoded.
+    public var hasAlpha: Bool
+
+    public init(
+        windowID: UInt64,
+        width: UInt16,
+        height: UInt16,
+        targetWidth: UInt16? = nil,
+        targetHeight: UInt16? = nil,
+        hasAlpha: Bool = false
+    ) {
+        self.windowID = windowID
+        self.width = width
+        self.height = height
+        self.targetWidth = targetWidth
+        self.targetHeight = targetHeight
+        self.hasAlpha = hasAlpha
+    }
+
+    /// The size of the window's picture: the target size, or the mapped one without scaling.
+    public var pictureWidth: UInt16 {
+        targetWidth ?? width
+    }
+
+    public var pictureHeight: UInt16 {
+        targetHeight ?? height
+    }
+
+    var isScaled: Bool {
+        pictureWidth != width || pictureHeight != height
+    }
+
+    /// The mapped part of the surface.
+    var mappedRect: RDPFrameRect {
+        RDPFrameRect(left: 0, top: 0, right: width, bottom: height)
+    }
+
+    var pictureRect: RDPFrameRect {
+        RDPFrameRect(left: 0, top: 0, right: pictureWidth, bottom: pictureHeight)
+    }
+
+    var pictureByteCount: Int {
+        Int(pictureWidth) * Int(pictureHeight) * 4
+    }
+}
+
 public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     public var frameID: UInt32?
     public var surfaceID: UInt16
@@ -255,9 +316,16 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     public var graphicsResetCount: UInt32
     /// Where the surface is in the graphics output. Nil with a ``graphicsOutputRect`` for a
     /// surface not mapped to the output: a decoder keeps the update for later copies out of
-    /// the surface and presents nothing.
+    /// the surface and presents nothing, unless ``windowMapping`` maps it to a window.
     public var surfaceRect: RDPFrameRect?
     public var mappedOutputRect: RDPFrameRect?
+    /// The RemoteApp window the surface shows in, nil for the graphics output. Such a surface is
+    /// no part of the output ([MS-RDPEGFX] 3.3.1.8, 3.3.1.15), so ``surfaceRect`` is nil, and
+    /// ``destinationRect`` and ``regionRects`` are in the surface's own coordinates;
+    /// ``graphicsOutputRect`` and ``monitors`` still tell the server's desktop. A decoded
+    /// presentation of the frame is the window's whole picture and nothing of the desktop's, so
+    /// a client keeps the pictures apart by window, one view and one frame pacer each.
+    public var windowMapping: RDPGraphicsWindowMapping?
     public var destinationRect: RDPFrameRect
     public var regionRects: [RDPFrameRect]
     public var encodedVideoData: Data
@@ -276,6 +344,10 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// Cache slots a ``surfaceCopy`` stored into that the server has since evicted or
     /// refilled without one. A decoder drops them before using this frame.
     public var evictedCacheSlots: [UInt16]
+    /// Whether a later update of the same RDPGFX frame, one that always applies, completes the
+    /// window's picture: this one's alone would show for an instant, such as video without its
+    /// alpha.
+    var isCompletedLaterInFrame = false
 
     public init(
         frameID: UInt32?,
@@ -290,6 +362,7 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
         graphicsResetCount: UInt32 = 0,
         surfaceRect: RDPFrameRect? = nil,
         mappedOutputRect: RDPFrameRect? = nil,
+        windowMapping: RDPGraphicsWindowMapping? = nil,
         destinationRect: RDPFrameRect,
         regionRects: [RDPFrameRect],
         encodedVideoData: Data,
@@ -315,6 +388,7 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
         self.graphicsResetCount = graphicsResetCount
         self.surfaceRect = surfaceRect
         self.mappedOutputRect = mappedOutputRect
+        self.windowMapping = windowMapping
         self.destinationRect = destinationRect
         self.regionRects = regionRects
         self.encodedVideoData = encodedVideoData
@@ -378,6 +452,7 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
         case graphicsResetCount
         case surfaceRect
         case mappedOutputRect
+        case windowMapping
         case destinationRect
         case regionRects
         case videoByteCount
@@ -409,6 +484,7 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
         }
         try container.encodeIfPresent(surfaceRect, forKey: .surfaceRect)
         try container.encodeIfPresent(mappedOutputRect, forKey: .mappedOutputRect)
+        try container.encodeIfPresent(windowMapping, forKey: .windowMapping)
         try container.encode(destinationRect, forKey: .destinationRect)
         try container.encode(regionRects, forKey: .regionRects)
         try container.encode(videoByteCount, forKey: .videoByteCount)

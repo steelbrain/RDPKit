@@ -4,6 +4,8 @@ import Foundation
 public struct RDPGFXMessageSummary: Encodable, Equatable, Sendable {
     public var typeName: String
     public var surfaceID: UInt16?
+    /// The RemoteApp window a surface is mapped to; ``width`` and ``height`` are the mapped size.
+    public var windowID: UInt64?
     public var width: UInt32?
     public var height: UInt32?
     public var pixelFormat: UInt8?
@@ -61,6 +63,12 @@ public struct RDPGFXMessageSummary: Encodable, Equatable, Sendable {
             summary.surfaceID = try RDPGFXMapSurfaceToOutputPDU.parse(from: message).surfaceID
         case RDPGFXCommandID.mapSurfaceToScaledOutput:
             summary.surfaceID = try RDPGFXMapSurfaceToScaledOutputPDU.parse(from: message).surfaceID
+        case RDPGFXCommandID.mapSurfaceToWindow, RDPGFXCommandID.mapSurfaceToScaledWindow:
+            let map = try RDPGFXMapSurfaceToWindowPDU.parse(from: message)
+            summary.surfaceID = map.surfaceID
+            summary.windowID = map.windowID
+            summary.width = map.mappedWidth
+            summary.height = map.mappedHeight
         case RDPGFXCommandID.solidFill:
             summary.surfaceID = try RDPGFXSolidFillPDU.parse(from: message).surfaceID
         case RDPGFXCommandID.surfaceToSurface:

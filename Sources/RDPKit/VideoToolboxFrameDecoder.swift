@@ -43,9 +43,12 @@ public final class RDPVideoToolboxFrameDecoder {
     public func decode(_ frame: RDPGraphicsFrameSnapshot) throws -> CGImage {
         let ciImage = CIImage(cvImageBuffer: try decodeDetailed(frame).imageBuffer)
         let extent = ciImage.extent
-        let height = CGFloat(frame.height)
+        // A window's bitmap is its whole surface, of which the window can show less.
+        let mapping = frame.contentKind == .bitmap ? frame.windowMapping : nil
+        let width = CGFloat(min(frame.width, mapping?.width ?? .max))
+        let height = CGFloat(min(frame.height, mapping?.height ?? .max))
         // Core Image counts rows from the bottom.
-        let shown = CGRect(x: extent.minX, y: extent.maxY - height, width: CGFloat(frame.width), height: height)
+        let shown = CGRect(x: extent.minX, y: extent.maxY - height, width: width, height: height)
             .intersection(extent)
         guard let image = imageContext.createCGImage(ciImage, from: shown) else {
             throw RDPVideoDecodeError.imageConversionFailed
@@ -208,13 +211,14 @@ private final class RDPBitmapFrameDecoder {
 }
 
 /// Creates an IOSurface-backed, Metal-compatible BGRA pixel buffer, optionally filled with
-/// `height` rows of `width * 4` bytes read from `source` at `bytesPerRow` stride. A `pool`
-/// reuses buffers its earlier ones were released into.
+/// `height` rows of `width * 4` bytes read from `source` at `bytesPerRow` stride, whose alpha
+/// `alpha` can replace. A `pool` reuses buffers its earlier ones were released into.
 func rdpMakeBGRAPixelBuffer(
     width: Int,
     height: Int,
     copying source: Data? = nil,
     bytesPerRow: Int = 0,
+    alpha: RDPPixelCopyAlpha = .copied,
     pool: RDPBGRAPixelBufferPool? = nil
 ) throws -> CVPixelBuffer {
     var pixelBuffer: CVPixelBuffer?
@@ -250,10 +254,10 @@ func rdpMakeBGRAPixelBuffer(
             return
         }
         for row in 0 ..< height {
-            memcpy(
-                destination.advanced(by: row * destinationBytesPerRow),
-                sourceBase.advanced(by: row * bytesPerRow),
-                width * 4
+            alpha.copyRow(
+                to: destination.advanced(by: row * destinationBytesPerRow),
+                from: sourceBase.advanced(by: row * bytesPerRow),
+                pixelCount: width
             )
         }
     }
