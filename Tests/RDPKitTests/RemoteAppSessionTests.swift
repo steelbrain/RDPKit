@@ -614,15 +614,15 @@ private func earlyLaunchHarness() throws -> RemoteAppHarness {
 
 @Test func malformedOrdersCostOnlyThemselves() throws {
     let harness = try RemoteAppHarness()
-    // A window without its ShowState byte's meaning, then a good one.
-    try harness.receiveOrders("2e 0c 00 10 00 00 11 07 00 00 00 09", shownWindow)
+    // A window whose title is past the end of the order, then a good one.
+    try harness.receiveOrders("2e 0d 00 04 00 00 11 07 00 00 00 08 00", shownWindow)
     #expect(harness.takeEvents().count == 1)
     // Then a primary order, which ends the update.
     try harness.receiveOrders(hiddenWindow, "09 00 00 00", "2e 0b 00 00 00 00 21 01 00 00 00")
     #expect(harness.takeEvents().count == 1)
     #expect(harness.connection.remoteApp?.model.windows.count == 2)
     #expect(harness.warnings == [
-        "window order: invalid RDP drawing order",
+        "window order: truncated input: needed 8 bytes, had 0",
         "dropped the rest of an Orders update: invalid RDP drawing order",
     ])
     // An update too short for its count.

@@ -194,10 +194,7 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     let window = model.windows[0x0012_0158]
     let malformed = [
         windowOrder(0x0012_0158, flags: 0x14, Data([0x02]) + hexData("08 00 41 00")), // title past the order
-        windowOrder(0x0012_0158, flags: 0x04, unicodeString(String(repeating: "t", count: 261))),
-        windowOrder(0x0012_0158, flags: 0x10, Data([0x01])), // no such ShowState
         windowOrder(0x0012_0158, flags: 0x0100, hexData("ff ff 00 00")), // 65,535 rectangles
-        windowOrder(0x0012_0158, flags: 0x01, Data([0x04])), // no such edge
         order(0x0000_0000, uint32(0x0012_0158)), // neither a window, an icon nor the desktop
         order(0x0100_0000), // no WindowId
     ]
@@ -213,6 +210,39 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
         #expect(throws: RDPDecodeError.self) { try model.apply(newWindowCapture.prefix(count)) }
         #expect(model.windows.isEmpty)
     }
+}
+
+/// xrdp sends titles of any length (rail_win_get_text in chansrv/rail.c), past the 520 bytes that
+/// [MS-RDPERP] 2.2.1.2.1 allows.
+@Test(arguments: [261, 300, 32_000]) func longTitleIsCutAndCostsNoWindow(length: Int) throws {
+    var model = RDPRemoteAppWindowModel()
+    let title = String(repeating: "t", count: length)
+    // SHOW, TITLE and WNDOFFSET: the fields after the title still count.
+    let body = Data([0x05]) + unicodeString(title) + uint32(30, 40)
+    guard case let .windowCreated(window) = try model.apply(windowOrder(6, flags: 0x1000_0814, body)).first else {
+        Issue.record("no window")
+        return
+    }
+    #expect(window.title == String(title.prefix(260)))
+    #expect(window.origin == RDPRemoteAppPoint(x: 30, y: 40))
+    #expect(try model.apply(windowOrder(6, flags: 0x04, unicodeString("Short"))).count == 1)
+    #expect(model.windows[6]?.title == "Short")
+
+    // A character outside the Basic Multilingual Plane at the cut goes whole.
+    _ = try model.apply(windowOrder(6, flags: 0x04, unicodeString(String(repeating: "t", count: 259) + "😀 and on")))
+    #expect(model.windows[6]?.title == String(repeating: "t", count: 259))
+    _ = try model.apply(windowOrder(6, flags: 0x04, unicodeString(String(repeating: "t", count: 258) + "😀 and on")))
+    #expect(model.windows[6]?.title == String(repeating: "t", count: 258) + "😀")
+}
+
+@Test func unknownShowStateAndEdgeCostNoWindow() throws {
+    var model = RDPRemoteAppWindowModel()
+    var window = RDPRemoteAppWindow(id: 6)
+    window.showState = .normal
+    window.title = "App"
+    // SW_SHOWNORMAL, and an edge there is not.
+    let body = Data([0x01]) + unicodeString("App") + Data([0x04])
+    #expect(try model.apply(windowOrder(6, flags: 0x1000_0015, body)) == [.windowCreated(window)])
 }
 
 @Test func deletedWindowOrderMatchesTheSpecCapture() throws {

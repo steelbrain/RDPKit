@@ -110,12 +110,12 @@ extension RDPRemoteAppWindow {
             extendedStyle = try cursor.readLittleEndianUInt32()
         }
         if fields.contains(.show) {
+            // Any other of Win32's ShowWindow values shows the window: none is worth losing it.
             showState = switch try cursor.readUInt8() {
             case 0x00: .hidden
             case 0x02: .minimized
             case 0x03: .maximized
-            case 0x05: .normal
-            default: throw RDPDecodeError.invalidDrawingOrder
+            default: .normal
             }
         }
         if fields.contains(.title) {
@@ -189,24 +189,27 @@ extension RDPRemoteAppWindow {
             isAppBar = try cursor.readUInt8() != 0
         }
         if fields.contains(.appBarEdge) {
-            guard let edge = try Edge(rawValue: cursor.readUInt8()) else {
-                throw RDPDecodeError.invalidDrawingOrder
-            }
-            appBarEdge = edge
+            appBarEdge = try Edge(rawValue: cursor.readUInt8())
         }
     }
 }
 
 extension ByteCursor {
-    /// UNICODE_STRING ([MS-RDPERP] 2.2.1.2.1). No string of the windowing orders is longer than
-    /// a window title's 520 bytes; a title can come with its terminator.
+    /// UNICODE_STRING ([MS-RDPERP] 2.2.1.2.1). A window title is at most 520 bytes, but xrdp sends
+    /// one of any length (rail_win_get_text in chansrv/rail.c): it is cut there, between
+    /// characters. It can come with its terminator.
     mutating func readRemoteAppString() throws -> String {
+        let maximumByteCount = 520
         let byteCount = try Int(readLittleEndianUInt16())
-        guard byteCount <= 520 else {
-            throw RDPDecodeError.invalidDrawingOrder
+        var text = try ByteCursor(readData(count: byteCount).prefix(maximumByteCount))
+        var codeUnits: [UInt16] = []
+        while text.remaining >= 2 {
+            try codeUnits.append(text.readLittleEndianUInt16())
         }
-        let string = try String(utf16LittleEndian: readData(count: byteCount))
-        return String(string.prefix { $0 != "\0" })
+        if byteCount > maximumByteCount, let last = codeUnits.last, UTF16.isLeadSurrogate(last) {
+            codeUnits.removeLast()
+        }
+        return String(decoding: codeUnits.prefix { $0 != 0 }, as: UTF16.self)
     }
 
     fileprivate mutating func readRemoteAppPoint() throws -> RDPRemoteAppPoint {
