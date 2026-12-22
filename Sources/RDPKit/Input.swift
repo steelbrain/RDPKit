@@ -659,7 +659,12 @@ struct RDPInputQueue {
     /// Keeps the releases among `events`, which the deactivated session cannot send.
     mutating func noteDropped(_ events: [RDPSlowPathInputEvent]) {
         droppedReleases = Self.releases(in: droppedReleases + events, of: held.union(inherited))
-        // A key pressed again here is this session's, not for a late release through an earlier one.
+        noteLostPresses(in: events)
+    }
+
+    /// What `events`, which the deactivated session cannot send, press again is this session's from
+    /// then on, not for a late release through an earlier one.
+    mutating func noteLostPresses(in events: [RDPSlowPathInputEvent]) {
         for case let (input, true)? in events.map(\.press) where inherited.contains(input) {
             inherited.remove(input)
             held.insert(input)
@@ -835,6 +840,7 @@ public final class RDPInputSession: Sendable {
         guard channel.isActive, !deactivation.isCutOff else {
             let dropped = queue.value.takeWaiting()
             if let successor = queue.value.successor {
+                queue.value.noteLostPresses(in: dropped)
                 successor.sendReleases(droppedIn: dropped)
             } else {
                 queue.value.noteDropped(dropped)

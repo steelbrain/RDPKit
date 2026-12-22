@@ -396,18 +396,20 @@ func inputSessionPassesOnNoReleaseOfWhatWaitsInTheNextOne(
 }
 
 /// A key pressed again in the next session stays down also when that press is lost, as the server
-/// deactivated that session too: a release through the first one is of the earlier press.
-@Test(arguments: fastAndSlowPath)
-func inputSessionPassesOnNoReleaseOfWhatTheNextOnePressedInVain(serverInputFlags: UInt16) throws {
+/// deactivated that session too: a release through the first one is of the earlier press. Whether
+/// a third session has replaced the second by then makes no difference.
+@Test(arguments: fastAndSlowPath, [true, false])
+func inputSessionPassesOnNoReleaseOfWhatTheNextOnePressedInVain(serverInputFlags: UInt16, isReplacedFirst: Bool) throws {
     let input = try SentInput(serverInputFlags: serverInputFlags)
     input.session.send(down(leftControl))
     #expect(try input.wrote([[down(leftControl)]]))
     let second = input.session(replacing: input.session)
     second.deactivate()
+    let early = isReplacedFirst ? input.session(replacing: second) : nil
     second.send(down(leftControl))
     input.session.send(up(leftControl))
 
-    let third = input.session(replacing: second)
+    let third = early ?? input.session(replacing: second)
     #expect(try input.wrote([]))
     third.send(up(leftControl))
     #expect(try input.wrote([[up(leftControl)]]))
