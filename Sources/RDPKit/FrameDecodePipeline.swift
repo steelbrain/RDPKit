@@ -143,6 +143,9 @@ final class RDPDecodedVideoSurfaceCompositor {
     /// brought only a part of the video, or video of another stream.
     private var surfacesApartFromVideo = Set<UInt16>()
     private var videoSources: [UInt16: VideoSource] = [:]
+    /// Surfaces that got alpha and no colours to show with it yet, as when their video waits
+    /// for a keyframe.
+    private var surfacesWithoutColor = Set<UInt16>()
     /// Cache entries and ClearCodec glyphs the session's surface copies stored here.
     private var storedBlocks: [RDPGraphicsSurfaceCopy.Location: Surface] = [:]
     private var graphicsOutput: GraphicsOutput?
@@ -218,6 +221,7 @@ final class RDPDecodedVideoSurfaceCompositor {
         }
 
         noteVideoSource(of: frame, surfaceRect: surfaceRect)
+        surfacesWithoutColor.remove(frame.surfaceID)
         let canPresentDirectly = !isUnmapped && canPresentDirectly(frame, surfaceRect: surfaceRect)
         recordAVC444ChromaUpdate(frame)
         if canPresentDirectly,
@@ -312,7 +316,7 @@ final class RDPDecodedVideoSurfaceCompositor {
         }
         // With no blocks, the surface only moved to or off a window, and shows again if it holds
         // anything.
-        if surfaceCopy.blocks.isEmpty, case let .surface(surfaceID) = surfaceCopy.destination, !holdsSurface(surfaceID) {
+        if surfaceCopy.blocks.isEmpty, case let .surface(surfaceID) = surfaceCopy.destination, !holdsColor(surfaceID) {
             return nil
         }
         // Every block copies the source as it was before the copy.
@@ -327,6 +331,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             storedBlocks[surfaceCopy.destination] = blocks.last?.pixels
             return nil
         }
+        surfacesWithoutColor.remove(surfaceID)
         return try presentation(of: frame, changing: surfaceID, in: blocks.map(\.destination)) { surface in
             for (pixels, destination) in blocks {
                 copy(
@@ -347,12 +352,14 @@ final class RDPDecodedVideoSurfaceCompositor {
 
     private func setAlpha(_ frame: RDPGraphicsFrameSnapshot) throws -> RDPDecodedFramePresentation? {
         // A window's surface keeps alpha that comes before its colour, but does not show yet.
-        let holdsColor = holdsSurface(frame.surfaceID)
-        guard let alpha = bitmapSurface(from: frame), holdsColor || frame.windowMapping != nil else {
+        guard let alpha = bitmapSurface(from: frame), holdsSurface(frame.surfaceID) || frame.windowMapping != nil else {
             return nil
         }
+        if !holdsSurface(frame.surfaceID) {
+            surfacesWithoutColor.insert(frame.surfaceID)
+        }
         let rect = frame.destinationRect
-        let presentation = try presentation(of: frame, changing: frame.surfaceID, in: frame.regionRects) { surface in
+        return try presentation(of: frame, changing: frame.surfaceID, in: frame.regionRects) { surface in
             let bytesPerRow = surface.bytesPerRow
             let surfaceWidth = surface.width
             let surfaceHeight = surface.height
@@ -374,11 +381,11 @@ final class RDPDecodedVideoSurfaceCompositor {
                 }
             }
         }
-        return holdsColor ? presentation : nil
     }
 
     /// Changes the surface's pixels in `regions`, in surface coordinates, and keeps the
-    /// pixels this compositor holds everywhere else; presents the surface when it is mapped.
+    /// pixels this compositor holds everywhere else; presents the surface when it is mapped and
+    /// has colours.
     private func presentation(
         of frame: RDPGraphicsFrameSnapshot,
         changing surfaceID: UInt16,
@@ -395,6 +402,9 @@ final class RDPDecodedVideoSurfaceCompositor {
         change(&surface)
         surfaces[surfaceID] = surface
         surfacesApartFromVideo.insert(surfaceID)
+        guard !surfacesWithoutColor.contains(surfaceID) else {
+            return nil
+        }
         if let mapping = frame.windowMapping {
             return try windowPresentation(from: frame, mapping: mapping, surface: surface, regionRects: regions)
         }
@@ -422,6 +432,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             directSurfaces[surfaceID] = nil
             chromaEnhancedAVC444Surfaces.remove(surfaceID)
             surfacesApartFromVideo.remove(surfaceID)
+            surfacesWithoutColor.remove(surfaceID)
             videoSources[surfaceID] = nil
             for (id, source) in videoSources where source.stagingSurfaceID == surfaceID {
                 videoSources[id]?.isDeleted = true
@@ -434,6 +445,10 @@ final class RDPDecodedVideoSurfaceCompositor {
 
     private func holdsSurface(_ surfaceID: UInt16) -> Bool {
         surfaces[surfaceID] != nil || directSurfaces[surfaceID] != nil
+    }
+
+    private func holdsColor(_ surfaceID: UInt16) -> Bool {
+        holdsSurface(surfaceID) && !surfacesWithoutColor.contains(surfaceID)
     }
 
     private func heldSurfaceSize(_ surfaceID: UInt16) -> (width: Int, height: Int) {
@@ -472,7 +487,7 @@ final class RDPDecodedVideoSurfaceCompositor {
                     in: RDPFrameRect(left: 0, top: 0, right: UInt16(converted.width), bottom: UInt16(converted.height)),
                     to: &pixels
                 )
-            } else if let surface = surfaces[surfaceID] {
+            } else if let surface = surfaces[surfaceID], holdsColor(surfaceID) {
                 copyBlock(of: surface, in: rect, to: &pixels)
             } else {
                 return nil
@@ -552,14 +567,15 @@ final class RDPDecodedVideoSurfaceCompositor {
     }
 
     /// Copies `bitmap`'s pixels inside `regionRects` (output coordinates) into the surface and
-    /// keeps its decoded video everywhere else. A surface with no pixels yet takes the bitmap.
+    /// keeps its decoded video everywhere else. A surface with no colours yet takes the bitmap.
     private func merge(
         _ bitmap: Surface,
         regionRects: [RDPFrameRect],
         surfaceRect: RDPFrameRect,
         into surfaceID: UInt16
     ) -> Surface {
-        guard surfaces[surfaceID] != nil else {
+        guard holdsColor(surfaceID) else {
+            surfacesWithoutColor.remove(surfaceID)
             surfaces[surfaceID] = bitmap
             return bitmap
         }

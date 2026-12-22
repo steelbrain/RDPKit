@@ -513,6 +513,32 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
     #expect(session.pictures.last?.pixels.allSatisfy { abs(Int($0[0]) - 20) <= 4 } == true)
 }
 
+/// Alpha alone shows nothing, however often it comes and the window is mapped: it appears with
+/// its video.
+@Test func aWindowWithAlphaButNoColourDoesNotShow() throws {
+    let units = try greys(20, 120, 130)
+    let values = (0 ..< 64 * 64).map { UInt8(truncatingIfNeeded: $0) }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToWindow(surface: 1, window: 5, width: 64, height: 64),
+            video(1, units[1]),
+            alpha(1, width: 64, height: 64, values),
+        ],
+        [video(1, units[2]), alpha(1, width: 64, height: 1, Array(repeating: 9, count: 64))],
+        [mapToWindow(surface: 1, window: 5, width: 60, height: 60)],
+        [mapToWindow(surface: 1, window: 5, width: 64, height: 64)],
+        [video(1, units[0])],
+    ])
+
+    #expect(session.failures.count == 2)
+    #expect(session.pictures.map(\.frame.frameID) == [5])
+    let picture = try #require(session.pictures.last)
+    #expect(picture.pixels.map { $0[3] } == Array(repeating: 9, count: 64) + values.dropFirst(64))
+    #expect(picture.isGrey(20, 0, 0) && picture.isGrey(20, 63, 63))
+}
+
 /// Pixels keep their alpha, or are opaque without, when they are copied to a window, from a
 /// surface or the cache, whether the session or only the decoder has them.
 @Test func copiesBringTheirAlphaToAWindow() throws {
