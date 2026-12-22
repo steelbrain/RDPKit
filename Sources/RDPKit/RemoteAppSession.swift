@@ -129,6 +129,10 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// puts the window elsewhere says where with its next order; Weston keeps the size as it was.
     /// Move no menu or other popup: the version of Weston in WSL crashes on it.
     ///
+    /// What the server said before it got the move can still come after it, and puts the window
+    /// back in the events. A server that confirms the move puts that right. After one that does
+    /// not, such as xrdp, move the window again when an update has it back where it was.
+    ///
     /// `isSnapped` says this device's window arrangement put it there, for servers that arrange
     /// their windows in the same way; any other just moves it.
     @discardableResult
@@ -143,17 +147,24 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         let top = Int64(origin.y) - Int64(margins.top)
         let right = Int64(origin.x) + Int64(size.width) + Int64(margins.right)
         let bottom = Int64(origin.y) + Int64(size.height) + Int64(margins.bottom)
-        let isSent = send(RDPRemoteAppClientPDU.windowMove(
+        let pdu = RDPRemoteAppClientPDU.windowMove(
             isSnapped && flags.contains(.snapArrange)
                 ? RDPRemoteAppOrderType.snapArrange
                 : RDPRemoteAppOrderType.windowMove,
             windowID: window.id,
             edges: [left, top, right, bottom].map { Int16(clamping: $0) }
-        ))
-        if isSent {
-            lock.withLock {
-                pendingMoves.append(RDPRemoteAppWindowMove(windowID: window.id, origin: origin, size: size))
+        )
+        // Under one lock: the window model gets the moves of several threads in the order they were
+        // sent, and each before the server's answer to it, as the session thread takes the pending
+        // ones ahead of every order.
+        let isSent = lock.withLock {
+            guard send(pdu) else {
+                return false
             }
+            pendingMoves.append(RDPRemoteAppWindowMove(windowID: window.id, origin: origin, size: size))
+            return true
+        }
+        if isSent {
             pendingMoveHandler()
         }
         return isSent

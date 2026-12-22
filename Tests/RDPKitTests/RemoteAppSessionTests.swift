@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOEmbedded
+import NIOPosix
 @testable import RDPKit
 import Testing
 
@@ -494,6 +495,56 @@ private func earlyLaunchHarness() throws -> RemoteAppHarness {
     refused.origin = .init(x: 0, y: 0)
     window.origin = .init(x: 0, y: 25)
     #expect(harness.takeEvents() == [.windowUpdated(refused), .windowUpdated(window)])
+}
+
+/// The window model takes the moves over in the order they went out in. Sent and noted one after
+/// the other, some were out of place.
+@Test func movesFromManyThreadsKeepTheOrderTheyWereSentIn() throws {
+    final class Sink: ChannelOutboundHandler, @unchecked Sendable {
+        typealias OutboundIn = ByteBuffer
+        let leftEdges = Locked<[Int16]>([])
+
+        func write(context _: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+            let packet = Data(unwrapOutboundIn(data).readableBytesView)
+            leftEdges.withLock { $0.append(Int16(bitPattern: packet.littleEndianUInt16(at: packet.count - 8))) }
+            promise?.succeed()
+        }
+    }
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    defer { try? group.syncShutdownGracefully() }
+    let server = try ServerBootstrap(group: group).bind(host: "127.0.0.1", port: 0).wait()
+    let sink = Sink()
+    let channel = try ClientBootstrap(group: group)
+        .channelInitializer { $0.pipeline.addHandler(sink) }
+        .connect(to: #require(server.localAddress))
+        .wait()
+    let session = RDPRemoteAppSession(
+        flags: [],
+        serverSupportsCloaking: false,
+        userChannelID: 1007,
+        staticChannelID: railChannelID,
+        channel: channel,
+        chunkSize: RDPStaticVirtualChannelChunkSize(),
+        connectionContext: RDPConnectionContext(redirectionDepth: 0, credentialsVerifiedBeforeActivation: true),
+        pendingMoveHandler: {}
+    )
+    let window = RDPRemoteAppWindow(id: 1)
+    let threads = DispatchGroup()
+    for thread in 0 ..< 8 {
+        threads.enter()
+        Thread.detachNewThread {
+            for index in 0 ..< 4_000 {
+                session.moveWindow(window, to: .init(x: Int32(thread * 4_000 + index), y: 0), size: .init(width: 1, height: 1))
+            }
+            threads.leave()
+        }
+    }
+    threads.wait()
+    try channel.eventLoop.submit {}.wait()
+    #expect(session.takePendingMoves().map { Int16($0.origin.x) } == sink.leftEdges.value)
+    #expect(sink.leftEdges.value.count == 32_000)
+    try channel.close().wait()
+    try server.close().wait()
 }
 
 // MARK: The handshake's deadline
