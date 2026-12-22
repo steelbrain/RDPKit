@@ -1217,15 +1217,16 @@ enum KRdpCapture {
         return graphicsMessage(commandID: RDPGFXCommandID.endFrame, payload: body)
     }
 
-    /// A WireToSurface1 AVC420 update for the capture's surface 1 ([MS-RDPEGFX] 2.2.2.1, 2.2.4.4).
-    static func avc420Update() -> Data {
+    /// A WireToSurface1 AVC420 update, by default for the capture's surface 1 ([MS-RDPEGFX]
+    /// 2.2.2.1, 2.2.4.4).
+    static func avc420Update(surfaceID: UInt16 = 1) -> Data {
         var stream = Data()
         stream.appendLittleEndianUInt32(1)
         stream.append(contentsOf: [0, 0, 0, 0, 16, 0, 16, 0])
         stream.append(contentsOf: [22, 100])
         stream.append(contentsOf: [0x00, 0x00, 0x00, 0x01, 0x65, 0x88])
         var body = Data()
-        body.appendLittleEndianUInt16(1)
+        body.appendLittleEndianUInt16(surfaceID)
         body.appendLittleEndianUInt16(RDPGFXCodecID.avc420)
         body.appendUInt8(0x20)
         body.append(contentsOf: [0, 0, 0, 0, 16, 0, 16, 0])

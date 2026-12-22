@@ -32,7 +32,8 @@ extension RDPClientConnection {
     /// Video the frame handler did not show waits for a keyframe, which Windows 11 and
     /// gnome-remote-desktop send only for a layout sent again: the session asks for one when
     /// it is due, or once Display Control is handed out.
-    func videoFrameWasNotPresented() {
+    func videoFrameWasNotPresented(surfaceID: UInt16) {
+        surfacesAwaitingKeyframe.insert(surfaceID)
         guard configuration.recoversVideoWithLayoutResend,
               keyframeRequests.shouldRequest(at: Date())
         else {
@@ -42,7 +43,13 @@ extension RDPClientConnection {
         sendHeldKeyframeRequest()
     }
 
-    func videoFrameWasPresented() {
+    /// Each surface has a video stream of its own, so one that shows answers the requests only
+    /// when no other still waits.
+    func videoFrameWasPresented(surfaceID: UInt16) {
+        surfacesAwaitingKeyframe.remove(surfaceID)
+        guard surfacesAwaitingKeyframe.isEmpty else {
+            return
+        }
         keyframeRequests.recordDecodedVideo()
         isKeyframeRequestHeld = false
     }

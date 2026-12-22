@@ -489,6 +489,59 @@ func keyframeRecoverySendsNothingOnceVideoIsShownOrWhenOff(recovers: Bool) throw
     #expect(run.report.rdpKeyframeRequestCount == nil)
 }
 
+/// Each surface, such as a monitor's, has a video stream of its own: one that shows leaves the
+/// request held for another's in place, until that one shows or is deleted.
+@Test(arguments: [false, true])
+func videoOfOneSurfaceAnswersNoRequestForAnother(firstIsDeleted: Bool) throws {
+    let displayControl = try displayControlPackets()
+    let firstFrame = try KRdpCapture.events()[39...].map { try #require($0.bytes) }
+    let layoutData = try krdpKeyframeRequestLayout()
+    func message(_ commandID: UInt16, _ words: [UInt16], _ bytes: [UInt8] = []) -> Data {
+        var payload = Data()
+        words.forEach { payload.appendLittleEndianUInt16($0) }
+        payload.append(contentsOf: bytes)
+        return graphicsMessage(commandID: commandID, payload: payload)
+    }
+    // Surface 1 is the capture's, whose video does not show.
+    let secondSurface = message(RDPGFXCommandID.createSurface, [2, 64, 64], [RDPGFXPixelFormat.xrgb8888])
+        + message(RDPGFXCommandID.mapSurfaceToOutput, [2, 0, 0, 0, 0, 0])
+    let deletion = firstIsDeleted ? message(RDPGFXCommandID.deleteSurface, [1]) : Data()
+    let secondVideo = KRdpCapture.graphicsPacket(
+        KRdpCapture.startFrame(id: 900) + deletion + secondSurface + KRdpCapture.avc420Update(surfaceID: 2)
+            + KRdpCapture.endFrame(id: 900)
+    )
+    let shown = Locked([UInt16]())
+    let run = try KRdpCapture.run(
+        prefix: 39,
+        appending: firstFrame + [secondVideo, displayControl.channel, displayControl.caps],
+        frameCaptureLimit: nil,
+        onEnd: { channel in
+            guard firstIsDeleted else {
+                return
+            }
+            // Time for a request, which would go out as Display Control is handed out.
+            channel.eventLoop.scheduleTask(in: .milliseconds(500)) {
+                KRdpCapture.endConnection(channel, .close)
+            }
+        },
+        onTrailingClientPacket: { channel, packet in
+            if packet.range(of: layoutData) != nil {
+                KRdpCapture.endConnection(channel, .close)
+            }
+        },
+        onGraphicsFrame: { frame in
+            guard frame.surfaceID == 2 else {
+                throw RDPGraphicsFrameNotPresented(reason: "awaiting a keyframe")
+            }
+            shown.withLock { $0.append(frame.surfaceID) }
+        }
+    )
+
+    #expect(shown.value == [2])
+    #expect(run.report.rdpKeyframeRequestCount == (firstIsDeleted ? nil : 1))
+    #expect(run.clientPackets.contains { $0.range(of: layoutData) != nil } == !firstIsDeleted)
+}
+
 /// The Display Control session carries the context of its connection: here one a redirection
 /// led to, over TLS, so the server checked no credential.
 @Test func displayControlSessionCarriesTheContextOfItsConnection() throws {
