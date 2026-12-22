@@ -1,0 +1,195 @@
+import Foundation
+import NIOCore
+import NIOPosix
+@preconcurrency import NIOSSL
+import NIOWebSocket
+@testable import RDPKit
+import Testing
+
+/// A fast-path pointer update that hides the pointer, a message on its own.
+private let message = Data([0x00, 0x05, 0x05, 0x00, 0x00])
+
+/// A connection past its TLS handshake, whose client event loop a test can hold while the
+/// server acts, so that everything the server did is there when the client's next work runs.
+private struct EstablishedConnection {
+    let client: RDPClientConnection
+    let transport: RDPTransport
+    let server: Channel
+    private let serverGroup: MultiThreadedEventLoopGroup
+
+    init(route: TransportRoute, callbacks: RDPSessionCallbacks = RDPSessionCallbacks()) throws {
+        // Not the client's event loop, which the test holds.
+        serverGroup = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        (client, server) = try route.negotiate(callbacks: callbacks, serverGroup: serverGroup)
+        transport = try #require(client.transport)
+        _ = try transport.startTLS(serverHostname: nil)
+    }
+
+    func shutDown() {
+        client.transport?.close()
+        serverGroup.shutdownGracefully { _ in }
+    }
+
+    /// Holds the client's event loop while `serverActs` runs on the server's, then runs
+    /// `clientActs` on the client's before it looks at the socket again.
+    func whileClientWaits(
+        serverActs: @escaping @Sendable (Channel) throws -> Void,
+        clientActs: @escaping @Sendable (Channel) -> Void = { _ in }
+    ) throws {
+        let isHolding = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let channel = transport.channel
+        channel.eventLoop.execute {
+            isHolding.signal()
+            release.wait()
+            clientActs(channel)
+        }
+        isHolding.wait()
+        defer { release.signal() }
+        let server = server
+        try server.eventLoop.submit { try serverActs(server) }.wait()
+        // What the server sent has crossed the loopback interface.
+        usleep(50_000)
+    }
+
+    /// What ends the connection, after any messages before it.
+    func end() -> (messageCount: Int, error: Error?) {
+        var count = 0
+        while true {
+            do {
+                _ = try transport.receive(timeout: .seconds(10))
+                count += 1
+            } catch {
+                return (count, error)
+            }
+        }
+    }
+}
+
+/// Closes the server's socket at once, below its TLS and WebSocket handlers, with a FIN or a reset.
+private func closeSocket(_ channel: Channel, resetting: Bool) {
+    KRdpCapture.endConnection(channel, resetting ? .reset : .close)
+}
+
+/// Sends the close_notify of the server's own TLS, which is inside the gateway's over a WebSocket.
+private func endServerTLS(_ channel: Channel) throws {
+    // Closing from the handler after it reaches that TLS handler first.
+    try channel.pipeline.syncOperations.context(handlerType: TLSSelectingHandler.self).close(promise: nil)
+}
+
+private func send(_ channel: Channel) {
+    channel.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+}
+
+private func isClose(_ error: Error?) -> Bool {
+    error.map(isConnectionClose) ?? false
+}
+
+/// A dropped connection is reported lost, not closed by the server, whether the event loop reads
+/// the socket error or a write finds the connection gone first: SwiftNIO then closes the channel
+/// without passing an error on.
+@Test(arguments: TransportRoute.allCases, [true, false])
+func aDroppedConnectionIsReportedLost(route: TransportRoute, isFoundByAWrite: Bool) throws {
+    let connection = try EstablishedConnection(route: route)
+    defer { connection.shutDown() }
+    try connection.whileClientWaits { closeSocket($0, resetting: true) } clientActs: { channel in
+        if isFoundByAWrite {
+            send(channel)
+        }
+    }
+
+    #expect(connection.end().error is IOError)
+}
+
+/// How a connection ends that began to with a close_notify: the server's, then nothing more than
+/// what the names say, or only the gateway's.
+enum ConnectionClosing: CaseIterable, Sendable {
+    case fin
+    case reset
+    case closeFrame
+    case closeFrameAndTLS
+    case closeFrameAndFIN
+    case tlsAndFIN
+    case tlsAndReset
+    case onlyGatewayTLSAndFIN
+    case onlyGatewayTLSAndReset
+
+    var needsGateway: Bool {
+        self != .fin && self != .reset
+    }
+
+    fileprivate func close(_ server: Channel) throws {
+        if self != .onlyGatewayTLSAndFIN, self != .onlyGatewayTLSAndReset {
+            try endServerTLS(server)
+        }
+        if needsGateway {
+            let tunnel = try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self)
+            if [.closeFrame, .closeFrameAndTLS, .closeFrameAndFIN].contains(self) {
+                let normalClosure = ByteBuffer(integer: UInt16(1000))
+                tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .connectionClose, data: normalClosure)), promise: nil)
+            }
+            if self != .closeFrame, self != .closeFrameAndFIN {
+                tunnel.close(promise: nil)
+            }
+        }
+        switch self {
+        case .closeFrame, .closeFrameAndTLS:
+            break
+        case .fin, .closeFrameAndFIN, .tlsAndFIN, .onlyGatewayTLSAndFIN:
+            closeSocket(server, resetting: false)
+        case .reset, .tlsAndReset, .onlyGatewayTLSAndReset:
+            closeSocket(server, resetting: true)
+        }
+    }
+}
+
+/// A server or a gateway that ends its TLS with a close_notify closed the session, whatever
+/// becomes of the connection after it: closed or reset at once, which a write can find first.
+@Test(arguments: TransportRoute.allCases.flatMap { route in
+    ConnectionClosing.allCases.filter { route == .webSocket || !$0.needsGateway }.map { (route, $0) }
+}, [true, false])
+func aCloseNotifyIsTheServersClose(over: (route: TransportRoute, closing: ConnectionClosing), clientSends: Bool) throws {
+    let connection = try EstablishedConnection(route: over.route)
+    defer { connection.shutDown() }
+    try connection.whileClientWaits { server in
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        try over.closing.close(server)
+    } clientActs: { channel in
+        if clientSends {
+            send(channel)
+        }
+    }
+
+    let end = connection.end()
+    #expect(end.messageCount == 1)
+    #expect(isClose(end.error), "\(String(describing: end.error))")
+}
+
+/// Gives what the client sent in a round of reads the time to be answered before the next round.
+private final class AnswerAwaiter: ChannelInboundHandler {
+    typealias InboundIn = NIOAny
+
+    func channelReadComplete(context: ChannelHandlerContext) {
+        context.fireChannelReadComplete()
+        usleep(50_000)
+    }
+}
+
+/// A gateway may close its socket right after the server's close_notify, with no close frame and
+/// no close_notify of its own. The client's answers then have the connection reset, which the
+/// next read meets.
+@Test func aResetForTheAnswerToACloseNotifyIsPartOfTheClose() throws {
+    let connection = try EstablishedConnection(route: .webSocket)
+    defer { connection.shutDown() }
+    let channel = connection.transport.channel
+    try channel.eventLoop.submit {
+        try channel.pipeline.syncOperations.addHandler(AnswerAwaiter(), position: .first)
+    }.wait()
+    try connection.whileClientWaits { server in
+        try endServerTLS(server)
+        closeSocket(server, resetting: false)
+    }
+
+    let error = connection.end().error
+    #expect(isClose(error), "\(String(describing: error))")
+}

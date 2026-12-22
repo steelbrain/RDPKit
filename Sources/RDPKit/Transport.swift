@@ -170,6 +170,9 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// The socket error that failed a write. SwiftNIO then closes the channel and tells the
     /// handlers only that it is inactive, as when the server closes it.
     private var writeFailure: IOError?
+    private var isTLSEstablished = false
+    /// Whether the server ended TLS with a close_notify, its own or its gateway's.
+    private var isTLSClosedByServer = false
     private var readPending = false
     /// Whether `wake` came while nothing waited, so the next wait ends at once.
     private var isWoken = false
@@ -292,21 +295,45 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if let tlsEvent = event as? TLSUserEvent, case .handshakeCompleted = tlsEvent {
+        switch event as? TLSUserEvent {
+        case .handshakeCompleted:
+            isTLSEstablished = true
             handshake?.succeed(())
             handshake = nil
+        case .shutdownCompleted:
+            isTLSClosedByServer = true
+        case nil:
+            break
         }
         context.fireUserInboundEventTriggered(event)
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        fail(RDPTransportError.closed)
+        // NIOSSL reports an error first when TLS ends without a close_notify. It answers one
+        // before it says that TLS is shut down, and an answer that finds the socket broken makes
+        // the channel inactive at once.
+        if isTLSEstablished {
+            isTLSClosedByServer = true
+        }
+        fail(connectionEnd(RDPTransportError.closed))
         context.fireChannelInactive()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        fail(error)
+        fail(connectionEnd(error))
         context.close(promise: nil)
+    }
+
+    /// How the connection ended, given the error the pipeline reports for it. Once the server
+    /// closed it, what follows, such as a reset for data it no longer reads, is part of that
+    /// close.
+    private func connectionEnd(_ error: Error) -> Error {
+        if isTLSClosedByServer {
+            return RDPTransportError.closed
+        }
+        // A write fails with a socket error only on a connection that is gone; one the server
+        // closed fails it with a ChannelError.
+        return isConnectionClose(error) ? writeFailure ?? error : error
     }
 
     private func parseReceivedMessages() {
@@ -384,9 +411,6 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         guard failure == nil else {
             return
         }
-        // A write fails with a socket error only on a connection that is gone; one the server
-        // closed fails it with a ChannelError.
-        let error = isConnectionClose(error) ? writeFailure ?? error : error
         failure = error
         received = nil
         waiter?.fail(error)

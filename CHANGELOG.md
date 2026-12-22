@@ -50,6 +50,11 @@
   (`RDPConnectionFailure.connectionLost`). When the send met the broken
   socket before the event loop had read its error, a live session ended as if
   the server had closed it: with success, so an app would not reconnect.
+- A server that ends a live session with a TLS close_notify ended it normally,
+  whatever becomes of the connection next. When the server or its WebSocket
+  gateway closed the socket at once, the connection was reset for what RDPKit
+  still sent, such as its own answer to the close_notify, and the session
+  could end as a lost connection.
 
 ### Additions
 
