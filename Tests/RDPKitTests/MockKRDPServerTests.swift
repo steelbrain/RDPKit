@@ -3260,7 +3260,7 @@ struct MockKRDPServerTests {
         #expect(run.report.rdpRemoteAppServerBuild == 20_348)
         #expect(run.report.rdpRemoteAppLaunchResults == [result])
         #expect(run.report.warnings.isEmpty)
-        #expect(run.report.mcsStaticChannels?.map(\.name) == ["drdynvc", "rail"])
+        #expect(run.report.mcsStaticChannels?.map(\.name) == ["drdynvc", "rdpsnd", "rail"])
         #expect(run.report.rdpConfirmActiveCapabilitySets?.suffix(2).map(\.type) == [0x17, 0x18])
         let clientInfo = try #require(run.transcript.clientInfo)
         #expect(clientInfo.littleEndianUInt32(at: 8) & 0x0200_8000 == 0x0200_8000)
@@ -3327,6 +3327,56 @@ struct MockKRDPServerTests {
         #expect(run.report.rdpRemoteAppLaunchResults?.map(\.code) == [.hookNotLoaded, .notInAllowlist])
     }
 
+    /// A live RemoteApp session waits for its server in silence, for longer than for the desktop.
+    @Test func remoteAppStartsWithALateHandshake() throws {
+        let run = try runMock(.init(remoteApp: .init(start: .after(1.5))), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.timeoutSeconds = 1
+            $0.remoteAppStartSeconds = 10
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: runLimited)
+        #expect(run.report.failure == nil)
+        #expect(run.transcript.remoteAppLaunchCount == 1)
+    }
+
+    /// With a picture shown, the wait ends only once the user has logged on.
+    @Test(arguments: [false, true]) func remoteAppThatNeverStartsEndsTheRun(showsLogonScreen: Bool) throws {
+        let behavior = MockRemoteAppBehavior(
+            start: .never,
+            showsPictureFirst: showsLogonScreen,
+            logonDelay: showsLogonScreen ? 1.3 : nil
+        )
+        let start = ContinuousClock.now
+        let run = try runMock(.init(remoteApp: behavior), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.timeoutSeconds = 1
+            $0.remoteAppStartSeconds = 1
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: runLimited)
+        #expect(run.report.failure == .timedOut)
+        #expect(run.report.error == "server did not start RemoteApp: no handshake on the rail channel within 1 seconds")
+        #expect(run.transcript.remoteAppPDUs.isEmpty)
+        #expect(ContinuousClock.now - start > .seconds(showsLogonScreen ? 2 : 1))
+    }
+
+    @Test(arguments: [true, false]) func remoteAppOnXrdpIsLaunchedOnceItsSessionRuns(speaksOnClipboard: Bool) throws {
+        let behavior = MockRemoteAppBehavior(
+            start: .onceLaunched(speaksOnClipboard: speaksOnClipboard),
+            showsPictureFirst: true
+        )
+        let run = try runMock(.init(remoteApp: behavior), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.clipboardEnabled = speaksOnClipboard
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: runLimited)
+        #expect(run.report.failure == nil)
+        #expect(run.report.rdpRemoteAppServerBuild == 1)
+        #expect(run.transcript.remoteAppPDUs.map { $0.littleEndianUInt16(at: 0) }
+            == [0x01, 0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03])
+        // xrdp sends sound to whoever takes its formats, though the client asked for none.
+        #expect(run.report.rdpAudioMessages?.isEmpty == true)
+    }
+
     @Test func serverWithoutRemoteAppIsRefusedBeforeTheConfirmActive() throws {
         let run = try runMock(.init(remoteApp: .init(isOffered: false)), {
             $0.remoteApp = RDPRemoteApp(program: "||Notepad")
@@ -3347,7 +3397,7 @@ struct MockKRDPServerTests {
         })
         #expect(run.connectionCount == 2)
         #expect(run.report.failure == nil)
-        #expect(run.transcript.remoteAppPDUs.filter { $0.littleEndianUInt16(at: 0) == 0x01 }.count == 2)
+        #expect(run.transcript.remoteAppLaunchCount == 2)
         let windowEvents = events.value.compactMap { event in
             switch event {
             case .windowCreated: "created"
@@ -3431,6 +3481,23 @@ private func runMock(
     let report = client(configuration)
     server.waitForClientsToClose()
     return MockRun(report: report, transcript: server.transcript.value, connectionCount: server.connectionCount)
+}
+
+/// A run that is cancelled when it has not ended after 15 seconds, for behavior that would keep it
+/// going when broken.
+private func runLimited(_ configuration: RDPConnectionConfiguration) -> RDPConnectionReport {
+    let cancellation = RDPConnectionCancellation()
+    Thread.detachNewThread {
+        Thread.sleep(forTimeInterval: 15)
+        cancellation.cancel()
+    }
+    return RDPSessionClient().run(configuration: configuration, cancellation: cancellation)
+}
+
+private extension MockKRDPServerTranscript {
+    var remoteAppLaunchCount: Int {
+        remoteAppPDUs.count { $0.littleEndianUInt16(at: 0) == RDPRemoteAppOrderType.execute }
+    }
 }
 
 /// What the client's callbacks delivered.

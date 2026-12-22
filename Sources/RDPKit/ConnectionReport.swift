@@ -589,8 +589,8 @@ public enum RDPConnectionFailure: Encodable, Equatable, Sendable {
     /// ``RDPConnectionConfiguration/remoteApp`` is set, but the server does not offer RemoteApp
     /// ([MS-RDPERP] 3.2.5.1.5). It may still offer a desktop.
     case remoteAppNotSupported
-    /// The server could not start ``RDPConnectionConfiguration/remoteApp``, and the session had no
-    /// other window: `result` says why, such as a program its administrator has not published.
+    /// The server could not start ``RDPConnectionConfiguration/remoteApp``, and the session had
+    /// nothing else to show: `result` says why, such as a program its administrator has not published.
     case remoteAppLaunch(result: RDPRemoteAppLaunchResult)
 }
 

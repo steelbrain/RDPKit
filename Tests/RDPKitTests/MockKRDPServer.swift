@@ -125,7 +125,7 @@ final class MockKRDPServer: LoopbackTestServer {
         /// Whether the server sends bytes that are no TLS record before that close, which the
         /// client's TLS takes for an error: a connection lost rather than closed.
         var credSSPCloseSendsNonTLSBytes = false
-        /// Runs RemoteApps, with no graphics.
+        /// Runs RemoteApps, without RDPGFX.
         var remoteApp: MockRemoteAppBehavior?
         /// Answers the client's Disconnect Provider Ultimatum with one of its own, as xrdp 0.10.1 does.
         var answersDisconnectUltimatum = false
@@ -369,13 +369,32 @@ enum MockKRDPRedirectionBehavior {
 /// closes again, and the session ends with the user logged off; or, with
 /// `redirectFirstConnection`, the window is open when the server redirects the client.
 struct MockRemoteAppBehavior {
+    enum Start: Equatable {
+        /// With a handshake these seconds after the connection is finalized.
+        case after(TimeInterval)
+        case never
+        /// As xrdp 0.10.1 does: its session starts half a second after the connection is
+        /// finalized and then speaks on its clipboard or else its sound channel. It drops
+        /// launches before that, and answers the first after it with its handshake alone.
+        case onceLaunched(speaksOnClipboard: Bool)
+    }
+
     /// Whether the Demand Active has the Remote Programs and Window List capability sets.
     var isOffered = true
+    var start = Start.after(0)
+    /// Whether the server shows a picture, 4 pixels wide, as soon as the connection is finalized.
+    var showsPictureFirst = false
+    /// The seconds after that until it tells of the user's logon.
+    var logonDelay: TimeInterval?
+    /// Whether a program opens a window, and paints it 8 pixels wide.
+    var opensWindow = true
     /// The ExecResult of each launch in turn, the last one for those after it. Another desktop
     /// comes up after RAIL_EXEC_E_HOOK_NOT_LOADED.
     var launchCodes: [UInt16] = [0]
     /// Whether the window stays open, and the session with it.
     var staysOpen = false
+    /// Whether the server closes the connection without a word right after `start`.
+    var closesOnceStarted = false
 }
 
 /// The one-time credentials and GUID of each `redirectLikeGnomeHandover` hand-over,
@@ -922,6 +941,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     private var credSSPServer: MockCredSSPServer?
     private var credSSPMessageCount = 0
     private var remoteAppLaunchCount = 0
+    private var didStartRemoteAppSession = false
 
     init(
         options: MockKRDPServer.Options,
@@ -1213,7 +1233,13 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     }
 
     private var demandActive: Data {
-        MockKRDPFixtures.demandActive(offersRemoteApp: options.remoteApp?.isOffered == true)
+        guard let remoteApp = options.remoteApp, remoteApp.isOffered else {
+            return MockKRDPFixtures.demandActive()
+        }
+        if case .onceLaunched = remoteApp.start {
+            return MockKRDPFixtures.demandActive(remoteAppSupportLevel: 0x03)
+        }
+        return MockKRDPFixtures.demandActive(remoteAppSupportLevel: 0xFF)
     }
 
     /// The certificate this connection serves.
@@ -1482,6 +1508,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     private var clipboardEnabled: Bool {
         options.clipboardFiles.isEmpty == false || options.remoteClipboardText != nil || options.remoteClipboardHTML != nil
             || options.emptyRemoteClipboard || options.bitmapRemoteClipboard
+            || options.remoteApp?.start == .onceLaunched(speaksOnClipboard: true)
     }
 
     /// A reconnect after a `redirectLikeGnomeHandover` redirection.
@@ -1571,20 +1598,69 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
         guard staticPDU.payload.littleEndianUInt16(at: 0) == RDPRemoteAppOrderType.execute else {
             return
         }
+        if case .onceLaunched = remoteApp.start {
+            guard didStartRemoteAppSession else {
+                return
+            }
+            write(MockKRDPFixtures.xrdpRemoteAppHandshake(), context: context)
+            openRemoteAppWindow(remoteApp, context: context)
+            return
+        }
         let code = remoteApp.launchCodes[min(remoteAppLaunchCount, remoteApp.launchCodes.count - 1)]
         remoteAppLaunchCount += 1
         write(MockKRDPFixtures.remoteAppLaunchResult(answering: staticPDU.payload, code: code), context: context)
         if code == 1 {
             write(MockKRDPFixtures.fastPathOrders([MockKRDPFixtures.desktopOrder(0x02)]), context: context)
         }
-        guard code == 0 else {
+        guard code == 0, remoteApp.opensWindow else {
             return
         }
+        openRemoteAppWindow(remoteApp, context: context)
+    }
+
+    private func startRemoteApp(_ remoteApp: MockRemoteAppBehavior, context: ChannelHandlerContext) {
+        if remoteApp.showsPictureFirst {
+            write(MockKRDPFixtures.fastPathBitmap(width: 4), context: context)
+        }
+        if let logonDelay = remoteApp.logonDelay {
+            writeLater(MockKRDPFixtures.saveSessionInfo(), after: logonDelay, context: context)
+        }
+        switch remoteApp.start {
+        case .after(0):
+            write(MockKRDPFixtures.remoteAppHandshake(), context: context)
+        case let .after(delay):
+            writeLater(MockKRDPFixtures.remoteAppHandshake(), after: delay, context: context)
+        case .never:
+            break
+        case let .onceLaunched(speaksOnClipboard):
+            let bound = NIOLoopBound(context, eventLoop: context.eventLoop)
+            context.eventLoop.scheduleTask(in: .milliseconds(500)) {
+                self.didStartRemoteAppSession = true
+                self.write(
+                    speaksOnClipboard ? MockKRDPFixtures.clipboardMonitorReady() : MockKRDPFixtures.staticAudioFormats(),
+                    context: bound.value
+                )
+            }
+        }
+        if remoteApp.closesOnceStarted {
+            context.close(promise: nil)
+        }
+    }
+
+    private func writeLater(_ packet: Data, after delay: TimeInterval, context: ChannelHandlerContext) {
+        let bound = NIOLoopBound(context, eventLoop: context.eventLoop)
+        context.eventLoop.scheduleTask(in: .milliseconds(Int64(delay * 1_000))) {
+            self.write(packet, context: bound.value)
+        }
+    }
+
+    private func openRemoteAppWindow(_ remoteApp: MockRemoteAppBehavior, context: ChannelHandlerContext) {
         write(MockKRDPFixtures.fastPathOrders([
             MockKRDPFixtures.desktopOrder(0x0A),
             MockKRDPFixtures.newWindowOrder(id: 0x0003_0024, title: "Untitled - Notepad"),
             MockKRDPFixtures.desktopOrder(0x04),
         ]), context: context)
+        write(MockKRDPFixtures.fastPathBitmap(width: 8), context: context)
         if options.redirectionBehavior == .redirectFirstConnection, connectionIndex == options.redirectedConnection {
             write(MockKRDPFixtures.serverRedirection(), context: context)
             return
@@ -1761,8 +1837,8 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     private func sendFinalizationResponses(context: ChannelHandlerContext) {
         write(MockKRDPFixtures.controlGranted(), context: context)
         write(MockKRDPFixtures.fontMap(), context: context)
-        if options.remoteApp != nil {
-            write(MockKRDPFixtures.remoteAppHandshake(), context: context)
+        if let remoteApp = options.remoteApp {
+            startRemoteApp(remoteApp, context: context)
             return
         }
         if clipboardEnabled {
@@ -1879,6 +1955,8 @@ private enum MockKRDPFixtures {
         }
         if audioEnabled {
             channelIDs.append(MockKRDPConstants.deviceRedirectionChannelID)
+        }
+        if audioEnabled || remoteAppEnabled {
             channelIDs.append(MockKRDPConstants.audioChannelID)
         }
         if remoteAppEnabled {
@@ -1935,6 +2013,8 @@ private enum MockKRDPFixtures {
         }
         if audioEnabled {
             channelIDs.append(MockKRDPConstants.deviceRedirectionChannelID)
+        }
+        if audioEnabled || remoteAppEnabled {
             channelIDs.append(MockKRDPConstants.audioChannelID)
         }
         if remoteAppEnabled {
@@ -2296,10 +2376,10 @@ private enum MockKRDPFixtures {
         }
     }
 
-    static func demandActive(offersRemoteApp: Bool = false) -> Data {
+    static func demandActive(remoteAppSupportLevel: UInt8? = nil) -> Data {
         let sourceDescriptor = Data("RDPKitMock".utf8)
         var capabilities = Data()
-        capabilities.appendLittleEndianUInt16(offersRemoteApp ? 5 : 3)
+        capabilities.appendLittleEndianUInt16(remoteAppSupportLevel == nil ? 3 : 5)
         capabilities.appendLittleEndianUInt16(0)
         capabilities.appendLittleEndianUInt16(0x0001)
         capabilities.appendLittleEndianUInt16(4)
@@ -2308,8 +2388,9 @@ private enum MockKRDPFixtures {
         capabilities.appendLittleEndianUInt16(0x001E)
         capabilities.appendLittleEndianUInt16(8)
         capabilities.appendLittleEndianUInt32(2)
-        if offersRemoteApp {
-            capabilities.append(Data([0x17, 0x00, 0x08, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x18, 0x00, 0x0B, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x0C, 0x00]))
+        if let remoteAppSupportLevel {
+            capabilities.append(Data([0x17, 0x00, 0x08, 0x00, remoteAppSupportLevel, 0x00, 0x00, 0x00]))
+            capabilities.append(Data([0x18, 0x00, 0x0B, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x0C, 0x00]))
         }
 
         var data = Data()
@@ -2344,6 +2425,32 @@ private enum MockKRDPFixtures {
             Data([0x13, 0x00, 0x0C, 0x00, 0x7C, 0x4F, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]),
             channelID: MockKRDPConstants.remoteAppChannelID
         )
+    }
+
+    /// xrdp 0.10.1's, whose orderLength leaves out the header.
+    static func xrdpRemoteAppHandshake() -> Data {
+        staticVirtualChannelPacket(
+            Data([0x05, 0x00, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00]),
+            channelID: MockKRDPConstants.remoteAppChannelID
+        )
+    }
+
+    /// The Server Audio Formats and Version PDU on the rdpsnd channel.
+    static func staticAudioFormats() -> Data {
+        staticVirtualChannelPacket(
+            RDPAudioFormatsPDU(flags: 0, version: 8, formats: [.pcmStereo48k16Bit]).encoded(),
+            channelID: MockKRDPConstants.audioChannelID
+        )
+    }
+
+    /// A fast-path Bitmap Update ([MS-RDPBCGR] 2.2.9.1.2.1.2) of one uncompressed 32 bpp row.
+    static func fastPathBitmap(width: UInt16) -> Data {
+        var data = Data()
+        for field in [0x0001, 1, 0, 0, width - 1, 0, width, 1, 32, 0, width * 4] {
+            data.appendLittleEndianUInt16(field)
+        }
+        data.append(Data(repeating: 0xFF, count: Int(width) * 4))
+        return fastPathPointerUpdate(updateCode: 0x1, data: data)
     }
 
     /// The Server Execute Result PDU for a Client Execute PDU, whose program it repeats.

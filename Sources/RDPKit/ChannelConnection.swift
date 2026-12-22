@@ -187,7 +187,9 @@ extension RDPClientConnection {
                     pendingEventHandler: transport.wake,
                     isCancelled: transport.pollCancellation
                 )
-            case RDPStaticVirtualChannel.rdpsnd.name:
+            // Joined by a RemoteApp session without audio too, for what it says of xrdp, which sends
+            // audio to a client that answers its formats, INFO_NOAUDIOPLAYBACK or not.
+            case RDPStaticVirtualChannel.rdpsnd.name where configuration.audioPlaybackEnabled || remoteApp == nil:
                 report.rdpAudioChannelID = channelID
                 audio = RDPAudioSession(userChannelID: userChannelID, staticChannelID: channelID, channel: channel)
             case RDPStaticVirtualChannel.rdpdr.name:

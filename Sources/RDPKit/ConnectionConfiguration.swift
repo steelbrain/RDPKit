@@ -170,15 +170,31 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// Nil, the default, asks for a desktop.
     ///
     /// The session ends with ``RDPConnectionFailure/remoteAppNotSupported`` on a server that runs
-    /// no RemoteApps, and with ``RDPConnectionFailure/remoteAppLaunch(result:)`` when the program
-    /// cannot start. The server has 30 seconds, or ``timeoutSeconds`` when that is longer, to
-    /// start its side once the session activates, and again once the user has logged on; without
-    /// Network Level Authentication, as long as it shows its logon screen. A live session then
-    /// waits for the program's windows for as long as they take. With ``autoReconnectCookie``
-    /// set, the program is launched only if the server has no window of it left.
+    /// no RemoteApps. The server has 30 seconds, or ``timeoutSeconds`` when that is longer, to
+    /// start its side once the session activates, and again once the user has logged on; in
+    /// between, with a picture shown, it has as long as the user takes at its logon screen or its
+    /// other dialogs. With ``autoReconnectCookie`` set, the program is launched only if the server
+    /// has no window of it left, and never on xrdp, which starts its side only for a launch.
+    ///
+    /// A program the server cannot start ends the session with
+    /// ``RDPConnectionFailure/remoteAppLaunch(result:)``, unless there is something else to see or
+    /// the app has launched another program. While the server is at its logon or secure desktop,
+    /// where it starts none, the launch waits; if it refuses one for another reason that can pass,
+    /// RDPKit tries again for the same 30 seconds.
+    ///
+    /// A live session then goes on until the server or the app ends it. Nothing tells that a
+    /// program has ended: the session stays open after its last window has closed. Watch
+    /// ``RDPRemoteAppEvent/windowDeleted(id:)`` and
+    /// ``RDPRemoteAppEvent/notificationIconDeleted(id:)``, and disconnect a while after the last
+    /// window to see and the last notification icon are gone. Weston answers every launch as a
+    /// success and xrdp answers none, so a program that did not start shows only in that no window
+    /// comes.
     public var remoteApp: RDPRemoteApp?
     /// What the app does itself with a RemoteApp session's windows; none by default.
     public var remoteAppFeatures: RDPRemoteAppFeatures = []
+    /// How long the server has to start its side: Microsoft's client-side handshake timer is 30
+    /// seconds ([MS-RDPERP] 3.1.2, note 28). Tests shorten it.
+    var remoteAppStartSeconds = 30
     public var redirectionRoutingToken: Data?
     public var redirectionSessionID: UInt32?
     public var redirectionPasswordCookie: Data?
@@ -431,6 +447,10 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
             // Windows 11 sends nothing on rdpdr unless rdpsnd is joined too (FreeRDP joins
             // a "fake" rdpsnd for drives). With audio off, INFO_NOAUDIOPLAYBACK keeps the
             // server from sending audio on it.
+            channels.append(.rdpsnd)
+        } else if remoteApp != nil {
+            // Beside the clipboard, which can be off here or on the server, one of the two channels
+            // that tell when xrdp can be sent a launch.
             channels.append(.rdpsnd)
         }
         if remoteApp != nil {

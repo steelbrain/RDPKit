@@ -41,9 +41,10 @@ struct RDPRemoteAppWindowModel {
     private var windowOrder: [UInt32] = []
     /// ActiveWindowId, which can name a window before its own order comes.
     private var activeWindowID: UInt32?
-    private var isDesktopMonitored: Bool?
+    /// Nil until the server says.
+    private(set) var isDesktopMonitored: Bool?
     private(set) var isSynchronizing = false
-    /// The server has sent all its windows at least once.
+    /// The server has sent all the windows of the desktop it is at.
     private(set) var hasSynchronized = false
     /// Why the last order's picture was left out, when the rest of the order counts.
     private(set) var pictureError: Error?
@@ -266,6 +267,7 @@ struct RDPRemoteAppWindowModel {
     ) throws -> [RDPRemoteAppEvent] {
         if fields.contains(.desktopNone) {
             isSynchronizing = false
+            hasSynchronized = false
             return removeAll() + monitoringChanged(to: false)
         }
         let newActiveWindowID = fields.contains(.desktopActiveWindow) ? try cursor.readLittleEndianUInt32() : nil
@@ -278,6 +280,7 @@ struct RDPRemoteAppWindowModel {
         var events: [RDPRemoteAppEvent] = []
         if fields.contains(.desktopSyncBegan) {
             isSynchronizing = true
+            hasSynchronized = false
             events += removeAll()
         }
         if fields.contains(.desktopHooked) || fields.contains(.desktopSyncBegan) {

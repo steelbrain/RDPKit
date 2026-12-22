@@ -58,6 +58,10 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     private var systemParameters: [(type: UInt32, pdu: Data)] = []
     /// Moves sent that the window model does not have yet.
     private var pendingMoves: [RDPRemoteAppWindowMove] = []
+    /// The programs the app launched that the server has not answered for, and whether it has
+    /// started one.
+    private var unansweredPrograms: [String] = []
+    private var hasStartedProgram = false
     /// Has the session thread take ``takePendingMoves()``.
     private let pendingMoveHandler: @Sendable () -> Void
 
@@ -89,9 +93,45 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
 
     /// Starts another program; ``RDPRemoteAppEvent/launchCompleted(_:)`` brings the server's
     /// answer. Throws when a string of `app` is too long to send or its program is empty.
+    ///
+    /// xrdp 0.10.1 answers no launch, and Weston says every program started: when no window comes
+    /// after a while, the program may not have.
     @discardableResult
     public func launch(_ app: RDPRemoteApp) throws -> Bool {
-        try send(RDPRemoteAppClientPDU.encoded(RDPRemoteAppOrderType.execute, app.encodedExecuteBody()))
+        let pdu = try RDPRemoteAppClientPDU.encoded(RDPRemoteAppOrderType.execute, app.encodedExecuteBody())
+        return lock.withLock {
+            guard send(pdu) else {
+                return false
+            }
+            unansweredPrograms.append(app.program)
+            return true
+        }
+    }
+
+    /// Starts ``RDPConnectionConfiguration/remoteApp``, which the connection keeps track of.
+    func launchConfigured(_ app: RDPRemoteApp) throws {
+        _ = try send(RDPRemoteAppClientPDU.encoded(RDPRemoteAppOrderType.execute, app.encodedExecuteBody()))
+    }
+
+    func noteLaunchResult(_ result: RDPRemoteAppLaunchResult) {
+        lock.withLock {
+            guard let index = unansweredPrograms.firstIndex(of: result.program) else {
+                return
+            }
+            unansweredPrograms.remove(at: index)
+            hasStartedProgram = hasStartedProgram || result.succeeded
+        }
+    }
+
+    enum OtherLaunches {
+        case none, pending, succeeded
+    }
+
+    /// What became of the programs the app launched itself.
+    var otherLaunches: OtherLaunches {
+        lock.withLock {
+            hasStartedProgram ? .succeeded : unansweredPrograms.isEmpty ? .none : .pending
+        }
     }
 
     /// Activates or deactivates a window after the user did, other than by a click in it, which

@@ -54,10 +54,11 @@ public typealias RDPDynamicChannelDataHandler = @Sendable (_ session: RDPDynamic
 public typealias RDPDynamicChannelCloseHandler = @Sendable (RDPDynamicChannelSession) -> Void
 /// Called once the server of a ``RDPConnectionConfiguration/remoteApp`` session is ready to run
 /// programs, just before that program is launched, so what the handler sends goes first: this
-/// device's work area above all (``RDPRemoteAppSystemParameter/workArea(_:)``). xrdp alone gets the
-/// launch first, as it is not ready before. The session lasts
-/// as long as its connection, deactivation-reactivations included; one a Server Redirection leads
-/// to brings another. Events for the windows of a session reconnected to can come before it.
+/// device's work area above all (``RDPRemoteAppSystemParameter/workArea(_:)``). Only a server that
+/// looks like xrdp gets the launch first, once its clipboard or sound starts, as xrdp is not ready
+/// before a launch. The session lasts as long as its connection, deactivation-reactivations
+/// included; one a Server Redirection leads to brings another. Events for the windows of a session
+/// reconnected to can come before it.
 public typealias RDPRemoteAppSessionHandler = @Sendable (RDPRemoteAppSession) -> Void
 /// Receives what happens to a RemoteApp session's windows, notification icons and launches, in
 /// the order the server sends it.

@@ -53,8 +53,8 @@ extension RDPClientConnection {
             return
         }
 
-        if [RDPStaticVirtualChannel.cliprdr, .rdpsnd, .rdpdr].contains(where: { $0.name == name }) {
-            noteServerSessionRuns()
+        if name == RDPStaticVirtualChannel.cliprdr.name || name == RDPStaticVirtualChannel.rdpsnd.name {
+            try noteServerSessionRuns()
         }
         switch name {
         case RDPStaticVirtualChannel.drdynvc.name:

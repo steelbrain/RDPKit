@@ -14,6 +14,13 @@ struct RDPRemoteAppCapabilities: Equatable, Sendable {
     static let windowCloaking: UInt32 = 0x0000_0040
     static let handshakeEx: UInt32 = 0x0000_0080
 
+    /// What xrdp offers, whatever its version (libxrdp/xrdp_caps.c).
+    static let xrdp = RDPRemoteAppCapabilities(
+        supportLevel: 0x0000_0003,
+        windowSupportLevel: 2,
+        iconCacheSize: RDPRemoteAppIconCacheSize(caches: 3, entries: 12)
+    )
+
     /// What the client confirms to a server offering these, or nil when that server does not
     /// run RemoteApps ([MS-RDPERP] 3.2.5.1.4, 3.2.5.1.5).
     var clientAnswer: RDPRemoteAppCapabilities? {
@@ -40,16 +47,17 @@ struct RDPRemoteAppConnectionState {
     /// How far the launch of the configuration's program is.
     enum Launch {
         case waitsForHandshake
-        /// The server may still run the program of the session reconnected to.
-        case waitsForSynchronization
-        /// The server could not launch on the desktop it is at; the next one it watches may do.
-        case waitsForDesktop
+        /// To be sent once the server can start programs and, on a session joined, shows none.
+        case due
         case sent
+        /// Refused for good, while the session may still turn out to have something to show.
         case failed(RDPRemoteAppLaunchResult)
         case done
     }
 
     let app: RDPRemoteApp
+    /// Whether the session is one reconnected to automatically, which has the program already.
+    let joinsSession: Bool
     /// The rail channel, once joined.
     var channelID: UInt16?
     /// The server's sets, from its latest Demand Active.
@@ -58,37 +66,31 @@ struct RDPRemoteAppConnectionState {
     /// The session `onRemoteAppReady` got, from the server's handshake on.
     var session: RDPRemoteAppSession?
     var launch = Launch.waitsForHandshake
-    /// When to stop waiting for the server's handshake or, on a reconnect or after a failed
-    /// launch, for its windows.
+    /// When to stop waiting for the server's handshake or, after it, for what ``launch`` waits for.
     var deadline: NIODeadline?
-    /// When to launch without the handshake; nil when that is not to be, or no more.
-    var earlyLaunchTime: NIODeadline?
-    var hasLaunchedEarly = false
-    /// Whether the server's session has sent something, on another channel than rail.
-    var serverSessionRuns = false
+    /// Whether xrdp's session has sent something: the user has logged on.
+    var xrdpSessionRuns = false
+    /// Whether the server has had a window or notification icon to see in this connection.
+    var hasShownSomething = false
+    /// When the server first refused the launch for the desktop it was at, on this desktop.
+    var refusalStart: NIODeadline?
 
-    var nextDeadline: NIODeadline? {
-        [deadline, earlyLaunchTime].compactMap(\.self).min()
-    }
-
-    init(app: RDPRemoteApp) {
+    init?(configuration: RDPConnectionConfiguration) {
+        guard let app = configuration.remoteApp else {
+            return nil
+        }
         self.app = app
+        joinsSession = configuration.autoReconnectCookie != nil
     }
 }
 
 /// RemoteApp sessions ([MS-RDPERP]): the rail static virtual channel and the windowing orders.
 /// What the server gets wrong there is recorded as a warning and costs that PDU or order alone.
 extension RDPClientConnection {
-    /// Client-side handshake timer: Microsoft's is 30 seconds ([MS-RDPERP] 3.1.2, note 28).
-    static let remoteAppHandshakeTimeoutSeconds = 30
-    /// How long the client waits for a handshake before the first early launch, and before each
-    /// after it. xrdp's session mostly speaks before the first.
-    static let remoteAppEarlyLaunchSeconds: Int64 = 5
-    static let remoteAppNextEarlyLaunchSeconds: Int64 = 10
-    /// How long the handshake that answers an early launch may take.
-    static let remoteAppEarlyLaunchAnswerSeconds: Int64 = 3
-    /// buildNumber of xrdp's handshake, whatever its version (rail_send_init in chansrv/rail.c).
-    private static let xrdpBuild: UInt32 = 1
+    /// How long the client gives a server that refused a launch for the desktop it is at, or that
+    /// has sent all its windows without one to see. Weston in WSL ends its synchronization before it
+    /// sends the windows of a session joined, which follow at once (observed live).
+    static let remoteAppSettlingSeconds: Int64 = 2
 
     /// What the Confirm Active says of RemoteApp: nothing without
     /// ``RDPConnectionConfiguration/remoteApp``. A client that wants RemoteApp must drop the
@@ -114,76 +116,69 @@ extension RDPClientConnection {
         guard let remoteApp, remoteApp.session == nil else {
             return
         }
-        self.remoteApp?.deadline = .now() + .seconds(Int64(remoteAppHandshakeSeconds))
-        let supportLevel = remoteApp.serverCapabilities?.supportLevel ?? 0
-        if supportLevel & RDPRemoteAppCapabilities.handshakeEx == 0 {
-            self.remoteApp?.earlyLaunchTime = .now() + .seconds(Self.remoteAppEarlyLaunchSeconds)
-        }
+        self.remoteApp?.deadline = .now() + .seconds(Int64(remoteAppStartSeconds))
     }
 
-    /// Launches before the server's handshake, which [MS-RDPERP] 3.1.5.1 has come first. xrdp
-    /// 0.10.1 sends it only in answer to a launch (rail_process_exec in chansrv/rail.c): a client
-    /// that waits gets a desktop, and no RemoteApp PDU at all.
+    /// The server's clipboard or sound spoke. In xrdp that is its session (chansrv), which serves
+    /// rail too: the user has logged on, and a launch gets there.
     ///
-    /// xrdp drops what comes before its session runs, such as while the user signs in
-    /// (xrdp_mm_process_channel_data in xrdp/xrdp_mm.c), so without ``noteServerSessionRuns()``
-    /// this goes on until the handshake comes. Windows before 8 and Server 2012 looks the same
-    /// until then, but must ignore these launches ([MS-RDPERP] 3.1.5.2).
-    private func launchRemoteAppEarly() throws {
-        guard let remoteApp, remoteApp.session == nil,
-              let session = makeRemoteAppSession(flags: [])
-        else {
+    /// xrdp 0.10.1 sends its handshake only in answer to a launch (rail_process_exec in
+    /// chansrv/rail.c), though [MS-RDPERP] 3.1.5.1 has it come first: a client that waits gets a
+    /// desktop, and no RemoteApp PDU at all. What comes before its session runs, such as while the
+    /// user signs in, it drops (xrdp_mm_process_channel_data in xrdp/xrdp_mm.c). So the program is
+    /// launched here, once, whichever server this turns out to be: one that queued a launch until
+    /// its handshake would run a second one too.
+    ///
+    /// Not the drives: Windows sends their Server Announce Request before the user logs on.
+    func noteServerSessionRuns() throws {
+        guard let remoteApp, remoteApp.session == nil, !remoteApp.xrdpSessionRuns, mayBeXrdp else {
             return
         }
-        self.remoteApp?.hasLaunchedEarly = true
-        self.remoteApp?.earlyLaunchTime = remoteApp.serverSessionRuns
-            ? nil
-            : .now() + .seconds(Self.remoteAppNextEarlyLaunchSeconds)
-        try session.launch(remoteApp.app)
-    }
-
-    /// The server's clipboard, sound or drives spoke. In xrdp the process that serves them serves
-    /// rail too (chansrv), so an early launch gets there from now on: one more is enough.
-    ///
-    /// One already sent may have got there as well. Its handshake is then right behind, but can
-    /// take a while: 2 seconds from 0.10.1 as it sent its first picture (observed live).
-    func noteServerSessionRuns() {
-        guard let remoteApp, remoteApp.earlyLaunchTime != nil, !remoteApp.serverSessionRuns else {
+        self.remoteApp?.xrdpSessionRuns = true
+        awaitRemoteAppHandshake()
+        guard !remoteApp.joinsSession, let session = makeRemoteAppSession(flags: []) else {
             return
         }
-        self.remoteApp?.serverSessionRuns = true
-        self.remoteApp?.earlyLaunchTime = remoteApp.hasLaunchedEarly
-            ? .now() + .seconds(Self.remoteAppEarlyLaunchAnswerSeconds)
-            : .now()
+        self.remoteApp?.launch = .sent
+        try session.launchConfigured(remoteApp.app)
     }
 
-    private var remoteAppHandshakeSeconds: Int {
-        max(Self.remoteAppHandshakeTimeoutSeconds, configuration.timeoutSeconds)
+    /// Whether the server offers just what xrdp does, runs without Network Level Authentication and
+    /// has told of no logon, which xrdp 0.10.1 never does. Windows 7 and Windows Server 2008 R2 can
+    /// offer the same ([MS-RDPERP] notes 1 and 2), but a Windows server is to tell of the logon
+    /// ([MS-RDPBCGR] 2.2.10.1).
+    private var mayBeXrdp: Bool {
+        remoteApp?.serverCapabilities == .xrdp
+            && !selectedProtocols.verifiesCredentials
+            && report.rdpLogonNotification == nil
     }
 
-    /// ``RDPRemoteAppConnectionState/nextDeadline`` has passed.
+    /// How long the server has to start its side.
+    var remoteAppStartSeconds: Int {
+        max(configuration.remoteAppStartSeconds, configuration.timeoutSeconds)
+    }
+
+    /// ``RDPRemoteAppConnectionState/deadline`` has passed.
     func handleRemoteAppDeadline(now: NIODeadline = .now()) throws {
-        if let earlyLaunchTime = remoteApp?.earlyLaunchTime, earlyLaunchTime <= now {
-            try launchRemoteAppEarly()
-        }
-        guard let deadline = remoteApp?.deadline, deadline <= now else {
+        guard let remoteApp, let deadline = remoteApp.deadline, deadline <= now else {
             return
         }
-        remoteApp?.deadline = nil
-        guard remoteApp?.session == nil else {
-            try launchUnlessReconnected()
-            try endAfterFailedLaunch(whileSynchronizing: true)
+        self.remoteApp?.deadline = nil
+        guard remoteApp.session == nil else {
+            try launchIfDue(isWaitOver: true)
+            try endAfterFailedLaunch(isWaitOver: true)
             return
         }
-        // Without Network Level Authentication, the user may be signing in at the server's logon
-        // screen; the wait starts again when they have.
-        if !selectedProtocols.verifiesCredentials, hasPresentedFrame, report.rdpLogonNotification == nil {
+        // The user may be at the server's logon screen or, though Network Level Authentication has
+        // verified them, at another dialog of Winlogon's or in a slow first logon ([MS-RDPBCGR]
+        // 2.2.10.1.1.4.1.1). The wait starts again once they are logged on.
+        if hasPresentedFrame, report.rdpLogonNotification == nil, !remoteApp.xrdpSessionRuns {
             return
         }
         throw RDPConnectionError(
             .timedOut,
             description: "server did not start RemoteApp: no handshake on the rail channel within "
-                + "\(remoteAppHandshakeSeconds) seconds"
+                + "\(remoteAppStartSeconds) seconds"
         )
     }
 
@@ -256,11 +251,10 @@ extension RDPClientConnection {
         guard let remoteApp, let session = remoteApp.session ?? makeRemoteAppSession(flags: flags) else {
             return
         }
-        let isReconnect = configuration.autoReconnectCookie != nil
         _ = session.send(RDPRemoteAppClientPDU.handshake(buildNumber: MCSConnectInitialConfiguration.clientBuild))
         _ = session.send(RDPRemoteAppClientPDU.clientStatus(
             features: configuration.remoteAppFeatures,
-            isAutoReconnecting: isReconnect
+            isAutoReconnecting: configuration.autoReconnectCookie != nil
         ))
         guard remoteApp.session == nil else {
             session.resendSystemParameters()
@@ -278,27 +272,16 @@ extension RDPClientConnection {
         }
         self.remoteApp?.session = session
         self.remoteApp?.deadline = nil
-        self.remoteApp?.earlyLaunchTime = nil
         report.rdpRemoteAppServerBuild = buildNumber
         report.rdpRemoteAppEnhanced = session.isEnhanced
         // The app's own parameters, such as its work area, reach the server before the launch.
         callbacks.onRemoteAppReady?(session)
-        // The answer to an early launch, which is not to be done twice. From any other server the
-        // handshake is not an answer, and the launches before it did not count.
-        if remoteApp.hasLaunchedEarly, buildNumber == Self.xrdpBuild {
-            self.remoteApp?.launch = .sent
+        // Otherwise this answers the launch.
+        guard case .waitsForHandshake = remoteApp.launch else {
             return
         }
-        guard isReconnect else {
-            try launchConfiguredRemoteApp()
-            return
-        }
-        self.remoteApp?.launch = .waitsForSynchronization
-        if self.remoteApp?.model.hasSynchronized == true {
-            try launchUnlessReconnected()
-        } else {
-            self.remoteApp?.deadline = .now() + .seconds(Int64(configuration.timeoutSeconds))
-        }
+        self.remoteApp?.launch = .due
+        try launchIfDue()
     }
 
     /// Nil without the rail channel.
@@ -325,40 +308,53 @@ extension RDPClientConnection {
 
     // MARK: Launching
 
-    private func launchConfiguredRemoteApp() throws {
-        guard let remoteApp, let session = remoteApp.session else {
-            return
-        }
-        self.remoteApp?.launch = .sent
-        try session.launch(remoteApp.app)
-    }
-
-    /// Launches on a reconnected session only when the server, having sent all its windows, has
-    /// none: the program is no longer there, or the server gave the client a new session.
-    private func launchUnlessReconnected() throws {
-        guard let remoteApp, case .waitsForSynchronization = remoteApp.launch else {
+    /// Launches the program once that is due and the server can: at its logon or secure desktop it
+    /// has no windows and starts no program, and the order that says it is at another brings this
+    /// back. A session joined gets the time to show the windows it has first, and a server that has
+    /// just refused the launch the time to get ready.
+    private func launchIfDue(isWaitOver: Bool = false, wasRefused: Bool = false) throws {
+        guard let remoteApp, let session = remoteApp.session, case .due = remoteApp.launch else {
             return
         }
         self.remoteApp?.deadline = nil
-        if remoteApp.model.showsNothing {
-            try launchConfiguredRemoteApp()
-        } else {
+        let joinsSession = remoteApp.joinsSession
+        guard !joinsSession || !remoteApp.hasShownSomething else {
             self.remoteApp?.launch = .done
+            return
         }
+        guard remoteApp.model.isDesktopMonitored != false else {
+            return
+        }
+        if !isWaitOver, joinsSession || wasRefused {
+            let seconds = joinsSession && !remoteApp.model.hasSynchronized
+                ? Int64(configuration.timeoutSeconds)
+                : Self.remoteAppSettlingSeconds
+            self.remoteApp?.deadline = .now() + .seconds(seconds)
+            return
+        }
+        self.remoteApp?.launch = .sent
+        try session.launchConfigured(remoteApp.app)
     }
 
     private func handleLaunchResult(_ result: RDPRemoteAppLaunchResult) throws {
         report.rdpRemoteAppLaunchResults.appendCapped(result, limit: RDPRecordLimit.messages)
+        var isToBeRetried = false
         if let remoteApp, case .sent = remoteApp.launch, result.program == remoteApp.app.program {
-            self.remoteApp?.launch = if result.succeeded {
-                .done
-            } else if result.code.isTransient {
-                .waitsForDesktop
-            } else {
-                .failed(result)
-            }
+            let refusalStart = remoteApp.refusalStart ?? .now()
+            // The order that the server is at another desktop can come late, or never.
+            isToBeRetried = result.code.isTransient && (
+                remoteApp.model.isDesktopMonitored == false
+                    || .now() - refusalStart < .seconds(Int64(remoteAppStartSeconds))
+            )
+            self.remoteApp?.refusalStart = isToBeRetried ? refusalStart : nil
+            self.remoteApp?.launch = isToBeRetried ? .due : result.succeeded ? .done : .failed(result)
+        } else {
+            remoteApp?.session?.noteLaunchResult(result)
         }
         try deliverRemoteApp([.launchCompleted(result)])
+        if isToBeRetried {
+            try launchIfDue(wasRefused: true)
+        }
         try endAfterFailedLaunch()
         if case .failed = remoteApp?.launch {
             remoteApp?.deadline = .now() + .seconds(Int64(configuration.timeoutSeconds))
@@ -366,16 +362,23 @@ extension RDPClientConnection {
     }
 
     /// A session whose program could not start has nothing to show, unless it was there before
-    /// with other windows, which the server may still be sending. It need not say when it has:
-    /// Weston's ARC_COMPLETED stays in its buffer until a window opens.
-    private func endAfterFailedLaunch(whileSynchronizing: Bool = false) throws {
-        guard let remoteApp, case let .failed(result) = remoteApp.launch,
-              whileSynchronizing || !remoteApp.model.isSynchronizing
-        else {
+    /// with other windows, which the server may still be sending, or the app launched another
+    /// program. The server need not say when it has sent them: Weston's ARC_COMPLETED stays in its
+    /// buffer until a window opens.
+    private func endAfterFailedLaunch(isWaitOver: Bool = false) throws {
+        guard let remoteApp, case let .failed(result) = remoteApp.launch else {
             return
         }
-        self.remoteApp?.launch = .done
-        guard remoteApp.model.showsNothing else {
+        let otherLaunches = remoteApp.session?.otherLaunches
+        guard remoteApp.model.showsNothing, otherLaunches != .succeeded else {
+            self.remoteApp?.launch = .done
+            self.remoteApp?.deadline = nil
+            return
+        }
+        guard otherLaunches != .pending,
+              remoteApp.model.isDesktopMonitored != false,
+              isWaitOver || !remoteApp.model.isSynchronizing
+        else {
             return
         }
         throw RDPConnectionError(
@@ -423,24 +426,24 @@ extension RDPClientConnection {
     }
 
     private func deliverRemoteApp(_ events: [RDPRemoteAppEvent]?) throws {
+        if remoteApp?.model.showsNothing == false {
+            remoteApp?.hasShownSomething = true
+        }
         for event in events ?? [] {
             callbacks.onRemoteAppEvent?(event)
             switch event {
-            case .synchronizationCompleted:
-                try launchUnlessReconnected()
+            case .desktopMonitoringChanged:
+                remoteApp?.refusalStart = nil
+                try launchIfDue()
+                if case .failed = remoteApp?.launch {
+                    remoteApp?.deadline = .now() + .seconds(Int64(configuration.timeoutSeconds))
+                }
+            case .synchronizationBegan, .synchronizationCompleted:
+                try launchIfDue()
                 try endAfterFailedLaunch()
-                try launchOnMonitoredDesktop()
-            case .desktopMonitoringChanged(isMonitored: true):
-                try launchOnMonitoredDesktop()
             default:
                 break
             }
-        }
-    }
-
-    private func launchOnMonitoredDesktop() throws {
-        if case .waitsForDesktop = remoteApp?.launch {
-            try launchConfiguredRemoteApp()
         }
     }
 

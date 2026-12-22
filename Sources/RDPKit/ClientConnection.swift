@@ -143,7 +143,7 @@ final class RDPClientConnection {
             height: UInt32(configuration.desktopHeight)
         ))
         clientName = RDPConnectionConfiguration.validClientName(configuration.clientName)
-        remoteApp = configuration.remoteApp.map(RDPRemoteAppConnectionState.init(app:))
+        remoteApp = RDPRemoteAppConnectionState(configuration: configuration)
         let request = configuration.connectionRequest
         let user = configuration.clientInfoCredentials
         reportStorage = RDPConnectionReportStorage(RDPConnectionReport(

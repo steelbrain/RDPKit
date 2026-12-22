@@ -288,9 +288,12 @@ public struct RDPRemoteAppMoveSize: Equatable, Sendable {
 /// returns they are all gone, with no event for each. A Server Redirection within the call
 /// deletes them, and the connection it leads to starts with none.
 public enum RDPRemoteAppEvent: Equatable, Sendable {
-    /// The server's answer to a launch, ``RDPConnectionConfiguration/remoteApp``'s included. When
-    /// that one fails and there is no window, the session ends with
-    /// ``RDPConnectionFailure/remoteAppLaunch(result:)`` after this.
+    /// The server's answer to a launch, ``RDPConnectionConfiguration/remoteApp``'s included. After
+    /// a failure of that one, the session ends with
+    /// ``RDPConnectionFailure/remoteAppLaunch(result:)`` when there is no window or notification
+    /// icon to see and the app has launched no other program, here at the latest. RDPKit tries it
+    /// again itself after ``RDPRemoteAppLaunchCode/hookNotLoaded`` and
+    /// ``RDPRemoteAppLaunchCode/sessionLocked``.
     case launchCompleted(RDPRemoteAppLaunchResult)
     case windowCreated(RDPRemoteAppWindow)
     /// The window with everything it holds, whichever part changed.

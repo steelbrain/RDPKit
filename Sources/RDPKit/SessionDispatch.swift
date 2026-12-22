@@ -9,7 +9,7 @@ extension RDPClientConnection {
         guard let transport else {
             throw RDPConnectionError.receive("not connected")
         }
-        let remoteAppRemaining = remoteApp?.nextDeadline.map { $0 - .now() }
+        let remoteAppRemaining = remoteApp?.deadline.map { $0 - .now() }
         if let remoteAppRemaining, remoteAppRemaining <= .zero {
             try handleRemoteAppDeadline()
             return
