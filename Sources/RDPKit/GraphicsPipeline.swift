@@ -13,10 +13,9 @@ extension RDPClientConnection {
     /// The same for copies, which servers send one per rectangle, and for the access units a
     /// frame's staged video copies carry.
     static let maximumPendingGraphicsUpdateCount = 4_096
-    /// The bytes they may hold, in desktops of 32-bit pixels: an Alpha update over video
-    /// copies its whole rectangle, so a few bytes on the wire can hold a surface each. A
-    /// Demand Active can set a desktop of 1 GiB (`acceptsDesktopSize`), so they also hold no
-    /// more than all RDPGFX surfaces may.
+    /// The bytes they may hold, in desktops of 32-bit pixels: a copy can list 65,535 points and
+    /// holds six times their bytes on the wire. A Demand Active can set a desktop of 1 GiB
+    /// (`acceptsDesktopSize`), so they also hold no more than all RDPGFX surfaces may.
     static let maximumPendingGraphicsDesktopCount = 16
 
     func openGraphicsPipeline(channelID: UInt32) throws {

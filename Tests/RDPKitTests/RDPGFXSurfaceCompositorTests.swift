@@ -569,33 +569,34 @@ import Testing
 }
 
 /// Alpha over video, as Windows sends for RemoteApp windows: only the decoder has the
-/// colour of what video wrote last, so it takes the alpha there itself.
-@Test func compositorHandsAlphaOverVideoToTheDecoder() throws {
+/// colour of what video wrote last, so it takes the alpha there itself. The output has none.
+@Test(arguments: [false, true])
+func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
     let compositor = RDPGFXSurfaceCompositor(outputWidth: 4, outputHeight: 4)
     let clearCodec = RDPClearCodecDecoder()
     try compositor.process(try createSurfaceMessage(surfaceID: 0, width: 4, height: 4), clearCodec: clearCodec)
-    try compositor.process(try mapSurfaceToOutputMessage(surfaceID: 0, x: 0, y: 0), clearCodec: clearCodec)
+    try compositor.apply(inWindow ? mapToWindow(surface: 0, window: 5, width: 4, height: 4) : mapToOutput(0))
+    try compositor.apply(fill(0, [1, 2, 3, 0xFF], RDPGFXRect16(left: 0, top: 0, right: 4, bottom: 1)))
     var video = fullSurfaceVideo(surfaceID: 0, width: 4, height: 4)
     video.regionRects = [RDPFrameRect(left: 0, top: 1, right: 4, bottom: 4)]
     compositor.noteVideo(video)
 
-    let alpha = try #require(try compositor.process(
-        try wireToSurface1Message(
-            surfaceID: 0,
-            codecID: RDPGFXCodecID.alpha,
-            pixelFormat: RDPGFXPixelFormat.argb8888,
-            destinationRect: RDPGFXRect16(left: 0, top: 0, right: 4, bottom: 4),
-            bitmapData: alphaBitmapStream(compressed: 0, payload: Data(repeating: 0x40, count: 16))
-        ),
+    #expect(try compositor.process(
+        graphicsHeader(alpha(0, width: 4, height: 4, Array(repeating: 0x40, count: 16))),
         clearCodec: clearCodec
-    ))
+    ) == nil)
 
-    #expect(alpha.contentKind == .alpha)
-    #expect(alpha.destinationRect == RDPFrameRect(left: 0, top: 0, right: 4, bottom: 4))
-    #expect(alpha.regionRects == [RDPFrameRect(left: 0, top: 1, right: 4, bottom: 4)])
-    #expect(pixel(atX: 2, y: 3, data: try #require(alpha.decodedBitmapData), bytesPerRow: 16)[3] == 0x40)
+    let alphaFrames = compositor.takeAlphaFrames(frameID: 1)
+    #expect(alphaFrames.map(\.contentKind) == (inWindow ? [.alpha] : []))
+    #expect(alphaFrames.map(\.destinationRect) == (inWindow ? [RDPFrameRect(left: 0, top: 0, right: 4, bottom: 4)] : []))
+    #expect(alphaFrames.map(\.regionRects) == (inWindow ? [[RDPFrameRect(left: 0, top: 1, right: 4, bottom: 4)]] : []))
+    for frame in alphaFrames {
+        #expect(pixel(atX: 2, y: 3, data: try #require(frame.decodedBitmapData), bytesPerRow: 16)[3] == 0x40)
+    }
     // The row video never wrote is the session's, colour and alpha.
-    #expect(compositor.makeFrames(frameID: 1).map(\.regionRects) == [[RDPFrameRect(left: 0, top: 0, right: 4, bottom: 1)]])
+    let bitmap = try #require(compositor.makeFrame(frameID: 1))
+    #expect(bitmap.regionRects == [RDPFrameRect(left: 0, top: 0, right: 4, bottom: 1)])
+    #expect(pixel(atX: 2, y: 0, data: try #require(bitmap.decodedBitmapData), bytesPerRow: 16) == [1, 2, 3, 0x40])
 }
 
 @Test func compositorCollapsesHeldBackDirtyRectsIntoBoundingBox() throws {
@@ -1404,60 +1405,38 @@ import Testing
 
 @Test func compositorAppliesAlphaBitmapWithoutChangingColorChannels() throws {
     let compositor = RDPGFXSurfaceCompositor()
-    let clearCodec = RDPClearCodecDecoder()
-
-    try compositor.process(try createSurfaceMessage(surfaceID: 13, width: 3, height: 2), clearCodec: clearCodec)
-    try compositor.process(try mapSurfaceToOutputMessage(surfaceID: 13, x: 10, y: 20), clearCodec: clearCodec)
-    try compositor.process(
-        try wireToSurface1Message(
-            surfaceID: 13,
-            codecID: RDPGFXCodecID.uncompressed,
-            pixelFormat: RDPGFXPixelFormat.argb8888,
-            destinationRect: RDPGFXRect16(left: 0, top: 0, right: 3, bottom: 2),
-            bitmapData: Data(repeating: 0x44, count: 24)
-        ),
-        clearCodec: clearCodec
-    )
+    try compositor.apply(createSurface(13, width: 3, height: 2))
+    try compositor.apply(mapToWindow(surface: 13, window: 5, width: 3, height: 2))
+    try compositor.apply(uncompressed(13, width: 3, height: 2, Array(repeating: [0x44, 0x44, 0x44, 0x44], count: 6)))
+    // The first alpha makes the rest of the surface's count, opaque so far.
+    try compositor.apply(alpha(13, width: 1, height: 1, [0x80]))
+    #expect(compositor.takeAlphaFrames(frameID: 17).isEmpty)
     _ = compositor.makeFrame(frameID: 17)
 
-    try compositor.process(
-        try wireToSurface1Message(
-            surfaceID: 13,
-            codecID: RDPGFXCodecID.alpha,
-            pixelFormat: RDPGFXPixelFormat.argb8888,
-            destinationRect: RDPGFXRect16(left: 1, top: 0, right: 3, bottom: 1),
-            bitmapData: alphaBitmapStream(compressed: 0, payload: Data([0x11, 0x22]))
-        ),
-        clearCodec: clearCodec
-    )
+    try compositor.apply(alpha(13, width: 2, height: 1, x: 1, [0x11, 0x22]))
 
-    let frame = try #require(compositor.makeFrame(frameID: 18))
+    #expect(compositor.makeFrame(frameID: 18) == nil)
+    let frame = try #require(compositor.takeAlphaFrames(frameID: 18).first)
     let bitmapData = try #require(frame.decodedBitmapData)
-
-    #expect(frame.regionRects == [RDPFrameRect(left: 11, top: 20, right: 13, bottom: 21)])
-    #expect(pixel(atX: 0, y: 0, data: bitmapData, bytesPerRow: 12) == [0x44, 0x44, 0x44, 0xFF])
-    #expect(pixel(atX: 1, y: 0, data: bitmapData, bytesPerRow: 12) == [0x44, 0x44, 0x44, 0x11])
-    #expect(pixel(atX: 2, y: 0, data: bitmapData, bytesPerRow: 12) == [0x44, 0x44, 0x44, 0x22])
+    #expect(frame.regionRects == [RDPFrameRect(left: 1, top: 0, right: 3, bottom: 1)])
+    #expect((0 ..< 6).map { pixel(atX: $0 % 3, y: $0 / 3, data: bitmapData, bytesPerRow: 12) } == [
+        [0x44, 0x44, 0x44, 0x80], [0x44, 0x44, 0x44, 0x11], [0x44, 0x44, 0x44, 0x22],
+        [0x44, 0x44, 0x44, 0xFF], [0x44, 0x44, 0x44, 0xFF], [0x44, 0x44, 0x44, 0xFF],
+    ])
 }
 
 @Test func compositorAppliesCompressedAlphaBitmap() throws {
     let compositor = RDPGFXSurfaceCompositor()
-    let clearCodec = RDPClearCodecDecoder()
+    try compositor.apply(createSurface(14, width: 3, height: 1))
+    try compositor.apply(mapToWindow(surface: 14, window: 5, width: 3, height: 1))
+    try compositor.apply(wireToSurface(
+        14,
+        codec: RDPGFXCodecID.alpha,
+        rect: RDPGFXRect16(left: 0, top: 0, right: 3, bottom: 1),
+        alphaBitmapStream(compressed: 1, payload: Data([0x7F, 0x03]))
+    ))
 
-    try compositor.process(try createSurfaceMessage(surfaceID: 14, width: 3, height: 1), clearCodec: clearCodec)
-    try compositor.process(try mapSurfaceToOutputMessage(surfaceID: 14, x: 0, y: 0), clearCodec: clearCodec)
-    try compositor.process(
-        try wireToSurface1Message(
-            surfaceID: 14,
-            codecID: RDPGFXCodecID.alpha,
-            pixelFormat: RDPGFXPixelFormat.argb8888,
-            destinationRect: RDPGFXRect16(left: 0, top: 0, right: 3, bottom: 1),
-            bitmapData: alphaBitmapStream(compressed: 1, payload: Data([0x7F, 0x03]))
-        ),
-        clearCodec: clearCodec
-    )
-
-    let frame = try #require(compositor.makeFrame(frameID: 19))
+    let frame = try #require(compositor.takeAlphaFrames(frameID: 19).first)
     let bitmapData = try #require(frame.decodedBitmapData)
 
     #expect(pixel(atX: 0, y: 0, data: bitmapData, bytesPerRow: 12) == [0x00, 0x00, 0x00, 0x7F])
@@ -2388,10 +2367,14 @@ import Testing
     #expect(RDPPendingGraphicsUpdate.stagedVideoCopy(try RDPGFXSurfaceToSurfacePDU.parse(from: copy)).byteCount == 4_096 * 4)
 }
 
-/// A Demand Active can set a desktop of 16384x16384, 1 GiB, and 16 of those would let a frame
-/// hold 16 GiB of copies of 65,535 points each before its count bound: the copies it holds
-/// stop at the 1 GiB all RDPGFX surfaces may hold.
-@Test func pendingCopiesOnALargeDesktopStopAtTheSurfaceMemoryBound() throws {
+/// A copy holds six times its bytes on the wire, and up to 65,535 points, so a server that never
+/// ends its frame must not grow them without bound: they stop at 16 desktops. A Demand Active can
+/// set a desktop of 16384x16384, 1 GiB, so also at the 1 GiB all RDPGFX surfaces may hold.
+@Test(arguments: [
+    (UInt16(1_280), UInt16(720), 16 * 1_280 * 720 * 4, "16 desktops"),
+    (16_384, 16_384, RDPGFXSurfaceCompositor.maximumSurfaceByteCount, "1073741824 bytes"),
+])
+func pendingCopiesStopAtAMemoryBound(width: UInt16, height: UInt16, byteCount: Int, bound: String) throws {
     let compositor = RDPGFXSurfaceCompositor(outputWidth: 64, outputHeight: 32)
     let clearCodec = RDPClearCodecDecoder()
     try compositor.process(try createSurfaceMessage(surfaceID: 0, width: 64, height: 32), clearCodec: clearCodec)
@@ -2408,8 +2391,8 @@ import Testing
     ))
     let copy = RDPPendingGraphicsUpdate.frame(decoderCopy)
     let connection = RDPClientConnection(configuration: RDPConnectionConfiguration(host: "example.test"), callbacks: RDPSessionCallbacks())
-    #expect(RDPClientConnection.acceptsDesktopSize(width: 16_384, height: 16_384))
-    connection.resizeDesktop(width: 16_384, height: 16_384)
+    #expect(RDPClientConnection.acceptsDesktopSize(width: width, height: height))
+    connection.resizeDesktop(width: width, height: height)
 
     var heldCount = 0
     let error = #expect(throws: RDPConnectionError.self) {
@@ -2418,8 +2401,8 @@ import Testing
             heldCount += 1
         }
     }
-    #expect(error?.description == "server sent more than 1073741824 bytes of updates without ending the frame")
-    #expect(heldCount == RDPGFXSurfaceCompositor.maximumSurfaceByteCount / copy.byteCount)
+    #expect(error?.description == "server sent more than \(bound) of updates without ending the frame")
+    #expect(heldCount == byteCount / copy.byteCount)
 }
 
 /// A copy with a destination point outside the surface is rejected whole, so the copies to

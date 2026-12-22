@@ -230,7 +230,7 @@ import Testing
     #expect(presentation.frame.regionRects == [RDPFrameRect(left: 2, top: 1, right: 5, bottom: 3)])
     #expect(CVPixelBufferGetWidth(presentation.imageBuffer) == 6)
     #expect(CVPixelBufferGetHeight(presentation.imageBuffer) == 5)
-    #expect(try bgraPixel(atX: 1, y: 1, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0x00])
+    #expect(try bgraPixel(atX: 1, y: 1, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0xFF])
     #expect(try bgraPixel(atX: 2, y: 1, in: presentation.imageBuffer) == [0x33, 0x44, 0x55, 0xFF])
     #expect(try bgraPixel(atX: 4, y: 2, in: presentation.imageBuffer) == [0x33, 0x44, 0x55, 0xFF])
 }
@@ -255,7 +255,7 @@ import Testing
 
     #expect(presentation.frame.regionRects == regionRects)
     #expect(try bgraPixel(atX: 2, y: 0, in: presentation.imageBuffer) == [0x33, 0x44, 0x55, 0xFF])
-    #expect(try bgraPixel(atX: 4, y: 0, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0x00])
+    #expect(try bgraPixel(atX: 4, y: 0, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0xFF])
 }
 
 @Test func decodedVideoCompositorAppliesScaledOutputMapping() throws {
@@ -332,7 +332,7 @@ import Testing
     )
 
     #expect(try bgraPixel(atX: 1, y: 1, in: presentation.imageBuffer) == [0xA0, 0xB0, 0xC0, 0xFF])
-    #expect(try bgraPixel(atX: 0, y: 0, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0x00])
+    #expect(try bgraPixel(atX: 0, y: 0, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0xFF])
 }
 
 /// Windows mixed mode draws text with other codecs over a video surface; the text shows
@@ -431,8 +431,8 @@ import Testing
     #expect(try bgraPixel(atX: 11, y: 7, in: presentation.imageBuffer)[1] < 40)
     #expect(try bgraPixel(atX: 4, y: 8, in: presentation.imageBuffer)[1] > 215)
     #expect(try bgraPixel(atX: 11, y: 9, in: presentation.imageBuffer)[1] > 215)
-    #expect(try bgraPixel(atX: 3, y: 8, in: presentation.imageBuffer) == [0, 0, 0, 0])
-    #expect(try bgraPixel(atX: 4, y: 10, in: presentation.imageBuffer) == [0, 0, 0, 0])
+    #expect(try bgraPixel(atX: 3, y: 8, in: presentation.imageBuffer) == [0, 0, 0, 0xFF])
+    #expect(try bgraPixel(atX: 4, y: 10, in: presentation.imageBuffer) == [0, 0, 0, 0xFF])
 }
 
 /// On a surface mapped to scaled output, text drawn over video is merged into the unscaled
@@ -565,7 +565,7 @@ import Testing
 
     #expect(try bgraPixel(atX: 3, y: 25, in: presentation.imageBuffer)[1] < 40)
     #expect(try bgraPixel(atX: 3, y: 29, in: presentation.imageBuffer)[1] > 215)
-    #expect(try bgraPixel(atX: 3, y: 2, in: presentation.imageBuffer) == [0, 0, 0, 0])
+    #expect(try bgraPixel(atX: 3, y: 2, in: presentation.imageBuffer) == [0, 0, 0, 0xFF])
 }
 
 /// A ClearCodec glyph stored over decoded video keeps that video for where it is drawn.
@@ -600,13 +600,12 @@ import Testing
 @Test func decodedVideoCompositorSetsTheAlphaOfDecodedVideo() throws {
     let compositor = RDPDecodedVideoSurfaceCompositor()
     let outputRect = RDPFrameRect(left: 0, top: 0, right: 32, bottom: 32)
-    _ = try compositor.presented(
-        for: videoFrame(id: 1, graphicsOutputRect: outputRect, surfaceRect: outputRect, destinationRect: outputRect, regionRects: [outputRect]),
-        decodedImageBuffer: try yuvPixelBuffer(width: 32, height: 32, darkRows: 0 ..< 8)
-    )
+    var video = videoFrame(id: 1, graphicsOutputRect: outputRect, destinationRect: outputRect, regionRects: [outputRect])
+    video.windowMapping = RDPGraphicsWindowMapping(windowID: 5, width: 32, height: 32)
+    _ = try compositor.presented(for: video, decodedImageBuffer: try yuvPixelBuffer(width: 32, height: 32, darkRows: 0 ..< 8))
     var alpha = bitmapFrame(id: 2, width: 4, height: 4, pixel: [0, 0, 0, 0x40], graphicsOutputRect: outputRect)
     alpha.contentKind = .alpha
-    alpha.surfaceRect = outputRect
+    alpha.windowMapping = RDPGraphicsWindowMapping(windowID: 5, width: 32, height: 32, hasAlpha: true)
     alpha.regionRects = [RDPFrameRect(left: 0, top: 0, right: 2, bottom: 2)]
 
     let presentation = try #require(try compositor.presentation(applying: alpha))
@@ -698,7 +697,7 @@ import Testing
         decodedImageBuffer: try bgraPixelBuffer(width: 4, height: 4, pixel: [0xA0, 0xB0, 0xC0, 0xFF])
     )
 
-    #expect(try bgraPixel(atX: 0, y: 0, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0x00])
+    #expect(try bgraPixel(atX: 0, y: 0, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0xFF])
     #expect(try bgraPixel(atX: 3, y: 3, in: presentation.imageBuffer) == [0xA0, 0xB0, 0xC0, 0xFF])
 }
 
@@ -722,7 +721,7 @@ import Testing
     #expect(CVPixelBufferGetWidth(leftPresentation.imageBuffer) == 4)
     #expect(CVPixelBufferGetHeight(leftPresentation.imageBuffer) == 2)
     #expect(try bgraPixel(atX: 0, y: 0, in: leftPresentation.imageBuffer) == [0x10, 0x20, 0x30, 0xFF])
-    #expect(try bgraPixel(atX: 2, y: 0, in: leftPresentation.imageBuffer) == [0x00, 0x00, 0x00, 0x00])
+    #expect(try bgraPixel(atX: 2, y: 0, in: leftPresentation.imageBuffer) == [0x00, 0x00, 0x00, 0xFF])
 
     let rightPresentation = try compositor.presented(
         for: bitmapFrame(
@@ -770,7 +769,7 @@ import Testing
 
     #expect(CVPixelBufferGetWidth(presentation.imageBuffer) == 2)
     #expect(try bgraPixel(atX: 0, y: 1, in: presentation.imageBuffer) == [0xA0, 0xB0, 0xC0, 0xFF])
-    #expect(try bgraPixel(atX: 1, y: 1, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0x00])
+    #expect(try bgraPixel(atX: 1, y: 1, in: presentation.imageBuffer) == [0x00, 0x00, 0x00, 0xFF])
 }
 
 @Test func latestFrameDecodeQueueReportsSuccessfulSynchronousProcessing() throws {

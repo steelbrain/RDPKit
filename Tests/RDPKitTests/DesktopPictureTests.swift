@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 @testable import RDPKit
 import Testing
@@ -106,6 +107,44 @@ func aPartOfStagedVideoShowsOnlyWhereItIsCopied(inWindow: Bool, changed: RDPGFXR
             #expect(picture.pixel(x + column, row) == red)
         }
     }
+}
+
+/// The desktop shows no alpha, whatever the server writes to it.
+@Test(arguments: ["alpha", "fill", "copy", "video"])
+func theDesktopsPictureIsOpaque(source: String) throws {
+    let alphaUpdate = alpha(1, width: 2, height: 1, [0, 0x40])
+    let drawing: [Data] = switch source {
+    case "alpha": [fill(1, red), alphaUpdate]
+    case "fill": [fill(1, [0, 0, 0xFF, 0x40])]
+    case "copy": [
+            createSurface(2, width: 64, height: 64),
+            fill(2, red),
+            alpha(2, width: 64, height: 1, Array(repeating: 0x40, count: 64)),
+            copySurface(2, to: 1, .square64, at: [(0, 0)]),
+        ]
+    default: [video(1, try greys(100)[0]), alphaUpdate, fill(1, red, RDPGFXRect16(left: 0, top: 0, right: 1, bottom: 1))]
+    }
+    let session = try show([
+        [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), mapToOutput(1)] + drawing,
+    ])
+
+    let desktop = try #require(session.pictures.last)
+    #expect(desktop.pixel(0, 0) == red)
+    #expect(desktop.pixels.allSatisfy { $0[3] == 0xFF })
+    // A frame's own image shows its bitmap the same.
+    let image = try RDPVideoToolboxFrameDecoder().decode(try #require(session.snapshots.last))
+    var pixel: [UInt8] = [0, 0, 0, 0]
+    let context = try #require(CGContext(
+        data: &pixel,
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bytesPerRow: 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    ))
+    context.draw(image, in: CGRect(x: 0, y: 1 - image.height, width: image.width, height: image.height))
+    #expect(pixel[3] == 0xFF)
 }
 
 /// Each copy the decoder makes onto a scaled output composes the whole target, so a frame's

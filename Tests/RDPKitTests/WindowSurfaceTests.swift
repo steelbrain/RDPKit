@@ -416,27 +416,29 @@ func aWindowsPictureHasTheAlphaOfTheAlphaCodec(alphaFirst: Bool) throws {
     }
 }
 
-/// A window that turns opaque in the output, or see-through again in a window, is redrawn so.
-@Test func aSurfacesAlphaStartsAfreshOutsideTheOutput() throws {
+/// The output shows no alpha, but a surface keeps what the server writes to it there
+/// ([MS-RDPEGFX] 3.3.5.1), whose window shows it again.
+@Test func aSurfaceKeepsItsAlphaWhileInTheOutput() throws {
     let session = try show([
         [
-            resetGraphics(width: 2, height: 1),
-            createSurface(1, width: 2, height: 1),
-            uncompressed(1, width: 2, height: 1, [red, green]),
-            alpha(1, width: 2, height: 1, [0x10, 0x20]),
-            mapToWindow(surface: 1, window: 5, width: 2, height: 1),
+            resetGraphics(width: 3, height: 1),
+            createSurface(1, width: 3, height: 1),
+            uncompressed(1, width: 3, height: 1, [red, green, blue]),
+            alpha(1, width: 3, height: 1, [0x10, 0x20, 0x30]),
+            mapToWindow(surface: 1, window: 5, width: 3, height: 1),
         ],
         [mapToOutput(1)],
-        [mapToWindow(surface: 1, window: 5, width: 2, height: 1)],
-        [alpha(1, width: 1, height: 1, [0x30])],
+        [alpha(1, width: 1, height: 1, x: 1, [0x40]), uncompressed(1, width: 1, height: 1, x: 2, [white])],
+        [mapToWindow(surface: 1, window: 5, width: 3, height: 1)],
     ])
 
-    #expect(session.pictures.map(\.pixels).first == [[0, 0, 0xFF, 0x10], [0, 0xFF, 0, 0x20]])
-    #expect(session.pictures.map(\.frame.windowMapping?.windowID).contains(nil))
-    let last = session.pictures.suffix(2)
-    #expect(last.first?.pixels == [red, green])
-    #expect(last.first?.frame.windowMapping?.hasAlpha == false)
-    #expect(last.last?.pixels == [[0, 0, 0xFF, 0x30], green])
+    #expect(session.pictures.map(\.pixels) == [
+        [[0, 0, 0xFF, 0x10], [0, 0xFF, 0, 0x20], [0xFF, 0, 0, 0x30]],
+        [red, green, blue],
+        [red, green, white],
+        [[0, 0, 0xFF, 0x10], [0, 0xFF, 0, 0x40], [0xFF, 0xFF, 0xFF, 0x30]],
+    ])
+    #expect(session.pictures.map { $0.frame.windowMapping?.hasAlpha } == [true, nil, nil, true])
 }
 
 // MARK: Video
@@ -574,8 +576,8 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
     #expect(session.pictures.last?.pixels.allSatisfy { abs(Int($0[0]) - 20) <= 4 } == true)
 }
 
-/// Alpha alone shows nothing, however often it comes and the window is mapped: it appears with
-/// its video.
+/// Alpha alone shows nothing, however often it comes and wherever the surface is mapped: the
+/// window appears with its video.
 @Test func aWindowWithAlphaButNoColourDoesNotShow() throws {
     let units = try greys(20, 120, 130)
     let values = (0 ..< 64 * 64).map { UInt8(truncatingIfNeeded: $0) }
@@ -589,12 +591,13 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
         ],
         [video(1, units[2]), alpha(1, width: 64, height: 1, Array(repeating: 9, count: 64))],
         [mapToWindow(surface: 1, window: 5, width: 60, height: 60)],
+        [mapToOutput(1)],
         [mapToWindow(surface: 1, window: 5, width: 64, height: 64)],
         [video(1, units[0])],
     ])
 
     #expect(session.failures.count == 2)
-    #expect(session.pictures.map(\.frame.frameID) == [5])
+    #expect(session.pictures.map(\.frame.frameID) == [6])
     let picture = try #require(session.pictures.last)
     #expect(picture.pixels.map { $0[3] } == Array(repeating: 9, count: 64) + values.dropFirst(64))
     #expect(picture.isGrey(20, 0, 0) && picture.isGrey(20, 63, 63))

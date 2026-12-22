@@ -41,7 +41,17 @@ public final class RDPVideoToolboxFrameDecoder {
     /// Decodes `frame` into the picture it shows: the top-left `width` x `height` of the
     /// coded picture, which can be larger. See ``decodeDetailed(_:)`` for the snapshots it takes.
     public func decode(_ frame: RDPGraphicsFrameSnapshot) throws -> CGImage {
-        let ciImage = CIImage(cvImageBuffer: try decodeDetailed(frame).imageBuffer)
+        var imageBuffer = try decodeDetailed(frame).imageBuffer
+        if frame.contentKind == .bitmap, frame.windowMapping?.hasAlpha != true {
+            imageBuffer = try rdpMakeBGRAPixelBuffer(
+                width: Int(frame.width),
+                height: Int(frame.height),
+                copying: frame.decodedBitmapData,
+                bytesPerRow: frame.decodedBitmapBytesPerRow ?? 0,
+                alpha: .opaque
+            )
+        }
+        let ciImage = CIImage(cvImageBuffer: imageBuffer)
         let extent = ciImage.extent
         // A window's bitmap is its whole surface, of which the window can show less.
         let mapping = frame.contentKind == .bitmap ? frame.windowMapping : nil
@@ -253,13 +263,14 @@ func rdpMakeBGRAPixelBuffer(
         guard let sourceBase = sourceBuffer.baseAddress else {
             return
         }
-        for row in 0 ..< height {
-            alpha.copyRow(
-                to: destination.advanced(by: row * destinationBytesPerRow),
-                from: sourceBase.advanced(by: row * bytesPerRow),
-                pixelCount: width
-            )
-        }
+        alpha.copy(
+            from: sourceBase,
+            bytesPerRow: bytesPerRow,
+            to: destination,
+            bytesPerRow: destinationBytesPerRow,
+            width: width,
+            height: height
+        )
     }
     return pixelBuffer
 }

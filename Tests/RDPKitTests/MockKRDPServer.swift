@@ -224,7 +224,6 @@ enum MockKRDPGraphicsBehavior: Equatable {
     case copyDecodedVideoThroughSurfacesAndCache
     case copyVideoThroughHiddenSurface
     case deleteSurfacesAfterCopyingOutOfThem
-    case sendAlphaOverVideo
     case sendHiddenSurfaceVideoBeforeAKeyframe
     case copyOutOfHiddenSurfaceAfterVideoBeforeAKeyframe
     case mapSurfaceAfterDeletingAnotherInTheFrame
@@ -3044,8 +3043,6 @@ private enum MockKRDPFixtures {
             [graphicsDynamicPacket(segmentedGraphicsData(hiddenSurfaceVideoFrameMessages()))]
         case .deleteSurfacesAfterCopyingOutOfThem:
             [graphicsDynamicPacket(segmentedGraphicsData(deletedSourceFrameMessages()))]
-        case .sendAlphaOverVideo:
-            [graphicsDynamicPacket(segmentedGraphicsData(alphaOverVideoFrameMessages()))]
         case .sendHiddenSurfaceVideoBeforeAKeyframe:
             [graphicsDynamicPacket(segmentedGraphicsData(hiddenSurfaceVideoBeforeAKeyframeMessages()))]
         case .copyOutOfHiddenSurfaceAfterVideoBeforeAKeyframe:
@@ -3335,23 +3332,6 @@ private enum MockKRDPFixtures {
         messages += surfaceToSurfaceMessage(sourceSurfaceID: 2, destinationSurfaceID: 1, sourceRect: fullSurface)
         messages += deleteSurfaceMessage(surfaceID: 2)
         messages += mapSurfaceToOutputMessage(surfaceID: 3, x: 0, y: 0)
-        messages += endFrameMessage(frameID: 1)
-        return messages
-    }
-
-    /// Video, then its alpha, as Windows sends for RemoteApp windows.
-    static func alphaOverVideoFrameMessages() -> Data {
-        // One run-length segment of 0x80 for every pixel (MS-RDPEGFX 2.2.4.3.1).
-        var alpha = Data()
-        alpha.appendLittleEndianUInt16(0x414C)
-        alpha.appendLittleEndianUInt16(1)
-        alpha.append(contentsOf: [0x80, 0xFF])
-        alpha.appendLittleEndianUInt16(MockKRDPConstants.width * MockKRDPConstants.height)
-        var messages = createSurfaceMessage(surfaceID: 1)
-        messages += mapSurfaceToOutputMessage(surfaceID: 1, x: 0, y: 0)
-        messages += startFrameMessage(frameID: 1)
-        messages += wireToSurfaceMessage(surfaceID: 1)
-        messages += wireToSurfaceMessage(surfaceID: 1, codecID: RDPGFXCodecID.alpha, bitmapData: alpha)
         messages += endFrameMessage(frameID: 1)
         return messages
     }

@@ -2444,21 +2444,6 @@ struct MockKRDPServerTests {
         #expect(pixel(atX: 40, y: 20, data: try #require(bitmap.decodedBitmapData), bytesPerRow: 64 * 4) == [0x01, 0x02, 0x03, 0xFF])
     }
 
-    /// Alpha over video goes to the decoder, which has the video's colour, instead of
-    /// painting the session's never decoded pixels.
-    @Test func clientHandsAlphaOverVideoToTheDecoder() throws {
-        let observed = Locked(Observed())
-        let report = try runMock(.init(graphicsBehavior: .sendAlphaOverVideo), client: {
-            RDPSessionClient().run(configuration: $0, onGraphicsFrame: { frame in
-                observed.withLock { $0.frames.append(frame) }
-            })
-        }).report
-
-        #expect(report.status == "success")
-        #expect(observed.value.frames.map(\.contentKind) == [.video, .alpha])
-        #expect(observed.value.frames.map(\.frameID) == [1, 1])
-    }
-
     // MARK: Live sessions
 
     /// An empty frame is acknowledged but delivers no image; with no frame to

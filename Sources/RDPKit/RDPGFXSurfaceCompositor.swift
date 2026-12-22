@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 final class RDPGFXSurfaceCompositor {
@@ -39,7 +40,7 @@ final class RDPGFXSurfaceCompositor {
         /// alpha codec, fills and copies wrote, and is exact even where only the decoder holds
         /// the colour; before that its bytes mean nothing and the surface is opaque.
         private(set) var hasAlpha = false
-        /// Areas of a surface with alpha whose alpha the decoder may lack.
+        /// Areas of a window's surface with alpha whose alpha the decoder may lack.
         private(set) var staleAlphaRects: [RDPGFXRect16] = []
         /// Areas the decoder lacks: their pixels are changed here and not yet in a snapshot.
         var dirtyRects: [RDPGFXRect16] = []
@@ -101,11 +102,11 @@ final class RDPGFXSurfaceCompositor {
         }
 
         /// Whether what the server writes to the alpha channel counts: on a surface with valid
-        /// alpha ([MS-RDPEGFX] 2.2.1.4) that is not in the output, which shows no alpha. A
-        /// window's surface can get its pixels before it is mapped, as the RemoteApp server of
-        /// microsoft/weston-mirror (WSLg) sends them.
+        /// alpha ([MS-RDPEGFX] 2.2.1.4), wherever it is mapped (3.3.5.1). The output shows none,
+        /// but a window can show the surface later: the RemoteApp server of
+        /// microsoft/weston-mirror (WSLg) sends the pixels before the mapping.
         var takesAlpha: Bool {
-            pixelFormat == RDPGFXPixelFormat.argb8888 && outputMapping == nil
+            pixelFormat == RDPGFXPixelFormat.argb8888
         }
 
         /// Makes the alpha channel count, opaque so far, ahead of the first write that is not.
@@ -113,41 +114,44 @@ final class RDPGFXSurfaceCompositor {
             guard !hasAlpha else {
                 return
             }
-            makeOpaque()
-            hasAlpha = true
-            staleAlphaRects = [wholeRect]
-        }
-
-        /// Makes the surface opaque again, as one in the output is.
-        mutating func stopAlpha() {
-            guard hasAlpha else {
-                return
-            }
-            makeOpaque()
-            hasAlpha = false
-            staleAlphaRects = isOnDecoder ? [wholeRect] : []
-        }
-
-        private mutating func makeOpaque() {
+            let bytesPerRow = bytesPerRow
             data.withUnsafeMutableBytes { buffer in
-                for offset in stride(from: 3, to: buffer.count, by: 4) {
-                    buffer[offset] = 0xFF
+                guard let pixels = buffer.baseAddress else {
+                    return
                 }
+                RDPPixelCopyAlpha.opaque.copy(
+                    from: pixels,
+                    bytesPerRow: bytesPerRow,
+                    to: pixels,
+                    bytesPerRow: bytesPerRow,
+                    width: width,
+                    height: height
+                )
             }
+            hasAlpha = true
+            markAlphaStale(wholeRect)
         }
 
         mutating func markAlphaStale(_ rect: RDPGFXRect16) {
-            guard hasAlpha, let rect = clipped(rect) else {
+            guard hasAlpha, windowMapping != nil, let rect = clipped(rect) else {
                 return
             }
             staleAlphaRects = (staleAlphaRects.subtracting(rect) + [rect]).collapsed(beyond: Self.maximumDirtyRectCount)
         }
 
-        /// Takes the surface off its window. The decoder no longer keeps its alpha when it
-        /// draws video there.
+        /// Shows the surface in a window. The decoder keeps the alpha of no other surface.
+        mutating func map(to mapping: RDPGraphicsWindowMapping) {
+            let wasInWindow = windowMapping != nil
+            outputMapping = nil
+            windowMapping = mapping
+            if !wasInWindow {
+                markAlphaStale(wholeRect)
+            }
+        }
+
         mutating func unmapWindow() {
             windowMapping = nil
-            markAlphaStale(wholeRect)
+            staleAlphaRects = []
         }
 
         /// Returns and forgets the areas whose alpha the decoder needs beside the dirty ones,
@@ -442,8 +446,7 @@ final class RDPGFXSurfaceCompositor {
     }
 
     /// Applies one RDPGFX PDU. Returns the update the decoder must make itself when the PDU
-    /// copies pixels only the decoder holds, or sets their alpha; its frame ID is the caller's to
-    /// set.
+    /// copies pixels only the decoder holds; its frame ID is the caller's to set.
     @discardableResult
     func process(_ message: RDPGFXHeader, clearCodec: RDPClearCodecDecoder) throws -> RDPGraphicsFrameSnapshot? {
         switch message.commandID {
@@ -501,12 +504,7 @@ final class RDPGFXSurfaceCompositor {
             surfaces.values[index].decoderHasVideoStream = true
         }
         for region in frame.videoSurfaceRegions {
-            let rect = RDPGFXRect16(left: region.left, top: region.top, right: region.right, bottom: region.bottom)
-            surfaces.values[index].markWrittenByVideo(rect)
-            // The decoder keeps the alpha under video only for a window.
-            if surfaces.values[index].windowMapping == nil {
-                surfaces.values[index].markAlphaStale(rect)
-            }
+            surfaces.values[index].markWrittenByVideo(RDPGFXRect16(region))
         }
     }
 
@@ -529,16 +527,13 @@ final class RDPGFXSurfaceCompositor {
         return frames
     }
 
-    /// The alpha the decoder lacks of the surfaces that show, outside what `makeFrames` hands
+    /// The alpha the decoder lacks of the windows' surfaces, outside what `makeFrames` hands
     /// it next: for pixels only the decoder has the colour of, or whose alpha alone changed.
-    /// The caller maps them. A surface that shows nowhere keeps its list, as a copy out of it
-    /// makes the alpha stale wherever it goes.
+    /// The caller maps them.
     func takeAlphaFrames(frameID: UInt32?) -> [RDPGraphicsFrameSnapshot] {
         surfaces.keys.sorted().compactMap { surfaceID in
             guard let index = surfaces.index(forKey: surfaceID),
-                  !surfaces.values[index].staleAlphaRects.isEmpty,
-                  surfaces.values[index].isOnDecoder,
-                  surfaces.values[index].windowMapping != nil || surfaces.values[index].outputMapping != nil
+                  !surfaces.values[index].staleAlphaRects.isEmpty
             else {
                 return nil
             }
@@ -808,8 +803,7 @@ final class RDPGFXSurfaceCompositor {
             if surface.isOnDecoder {
                 redrawnSurfaceIDs.insert(surfaceID)
             }
-            surface.windowMapping = nil
-            surface.stopAlpha()
+            surface.unmapWindow()
             surface.outputMapping = mapping
             surface.isOnDecoder = true
         }
@@ -863,8 +857,7 @@ final class RDPGFXSurfaceCompositor {
             if surface.isOnDecoder {
                 redrawnSurfaceIDs.insert(pdu.surfaceID)
             }
-            surface.outputMapping = nil
-            surface.windowMapping = mapping
+            surface.map(to: mapping)
             surface.isOnDecoder = true
         }
     }
@@ -912,39 +905,17 @@ final class RDPGFXSurfaceCompositor {
                 .map { decoderCopyFrame($0, codecName: RDPGFXCodecID.name(for: pdu.codecID)) }
         case RDPGFXCodecID.alpha:
             let alphaStream = try RDPGFXAlphaBitmapStream.parse(from: pdu.bitmapData, pixelCount: width * height)
-            return try modifySurface(pdu.surfaceID) { surface in
-                if surface.takesAlpha {
-                    // Opaque alpha for an opaque surface changes nothing: WSLg sends it with
-                    // every update of a window.
-                    guard surface.hasAlpha || !alphaStream.isOpaque else {
-                        return nil
-                    }
-                    surface.startAlpha()
-                    try surface.setAlpha(alphaStream.alphaValues, x: x, y: y, width: width, height: height)
-                    surface.markAlphaStale(rect)
-                    return nil
+            try modifySurface(pdu.surfaceID) { surface in
+                // Opaque alpha for an opaque surface changes nothing: WSLg sends it with every
+                // update of a window.
+                guard surface.takesAlpha, surface.hasAlpha || !alphaStream.isOpaque else {
+                    return
                 }
+                surface.startAlpha()
                 try surface.setAlpha(alphaStream.alphaValues, x: x, y: y, width: width, height: height)
-                // Only the decoder has the colour of pixels video wrote last; it takes their alpha.
-                let decoded = surface.decodedRects.clipped(to: rect)
-                [rect].subtracting(decoded).forEach { surface.markDirty($0) }
-                guard surface.isOnDecoder, !decoded.isEmpty else {
-                    return nil
-                }
-                return RDPGraphicsFrameSnapshot(
-                    frameID: nil,
-                    surfaceID: pdu.surfaceID,
-                    codecID: pdu.codecID,
-                    codecName: RDPGFXCodecID.name(for: pdu.codecID),
-                    pixelFormat: surface.pixelFormat,
-                    destinationRect: RDPFrameRect(rect),
-                    regionRects: decoded.map(RDPFrameRect.init),
-                    encodedVideoData: Data(),
-                    contentKind: .alpha,
-                    decodedBitmapData: try surface.pixels(in: rect),
-                    decodedBitmapBytesPerRow: width * 4
-                )
+                surface.markAlphaStale(rect)
             }
+            return nil
         case RDPGFXCodecID.cavideo:
             try writeRemoteFXTiles(pdu)
             return nil
@@ -1438,19 +1409,47 @@ enum RDPPixelCopyAlpha {
     /// The destination becomes opaque.
     case opaque
 
-    func copyRow(to destination: UnsafeMutableRawPointer, from source: UnsafeRawPointer, pixelCount: Int) {
-        guard self != .copied else {
-            memcpy(destination, source, pixelCount * 4)
+    /// Copies a `width` x `height` block, both inside their buffers. vImage takes about as long as
+    /// `memcpy` to set the alpha of a desktop, a loop here nine times as long.
+    func copy(
+        from source: UnsafeRawPointer,
+        bytesPerRow sourceBytesPerRow: Int,
+        to destination: UnsafeMutableRawPointer,
+        bytesPerRow destinationBytesPerRow: Int,
+        width: Int,
+        height: Int
+    ) {
+        guard width > 0, height > 0 else {
             return
         }
-        // Alpha is the last byte, so the high one of a little-endian pixel.
-        let keptMask: UInt32 = self == .kept ? 0xFF00_0000 : 0
-        let setMask: UInt32 = self == .kept ? 0 : 0xFF00_0000
-        for offset in stride(from: 0, to: pixelCount * 4, by: 4) {
-            let color = source.loadUnaligned(fromByteOffset: offset, as: UInt32.self) & 0x00FF_FFFF
-            let alpha = destination.loadUnaligned(fromByteOffset: offset, as: UInt32.self) & keptMask | setMask
-            destination.storeBytes(of: color | alpha, toByteOffset: offset, as: UInt32.self)
+        guard self != .copied else {
+            for row in 0 ..< height {
+                memcpy(destination + row * destinationBytesPerRow, source + row * sourceBytesPerRow, width * 4)
+            }
+            return
         }
+        var sourceBuffer = vImage_Buffer(
+            data: UnsafeMutableRawPointer(mutating: source),
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: sourceBytesPerRow
+        )
+        var destinationBuffer = vImage_Buffer(
+            data: destination,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: destinationBytesPerRow
+        )
+        // The mask names the first channel in its highest bit of four; alpha is the last.
+        let flags = vImage_Flags(kvImageDoNotTile)
+        let error = if self == .opaque {
+            vImageOverwriteChannelsWithScalar_ARGB8888(0xFF, &sourceBuffer, &destinationBuffer, 0b0001, flags)
+        } else {
+            withUnsafePointer(to: destinationBuffer) {
+                vImageSelectChannels_ARGB8888(&sourceBuffer, $0, &destinationBuffer, 0b1110, flags)
+            }
+        }
+        assert(error == kvImageNoError)
     }
 }
 
@@ -1475,13 +1474,14 @@ private func copyPixels(
             else {
                 return
             }
-            for row in 0 ..< height {
-                alpha.copyRow(
-                    to: destinationBase + (destinationY + row) * destinationBytesPerRow + destinationX * 4,
-                    from: sourceBase + (sourceY + row) * sourceBytesPerRow + sourceX * 4,
-                    pixelCount: width
-                )
-            }
+            alpha.copy(
+                from: sourceBase + sourceY * sourceBytesPerRow + sourceX * 4,
+                bytesPerRow: sourceBytesPerRow,
+                to: destinationBase + destinationY * destinationBytesPerRow + destinationX * 4,
+                bytesPerRow: destinationBytesPerRow,
+                width: width,
+                height: height
+            )
         }
     }
 }

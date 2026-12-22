@@ -333,6 +333,8 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     public var auxiliaryRegionRects: [RDPFrameRect]
     public var avc444SubframeLayout: RDPAVC444SubframeLayout?
     public var contentKind: RDPGraphicsFrameContentKind
+    /// BGRA pixels. Their alpha means something only for a ``windowMapping`` that has alpha, and
+    /// for ``RDPGraphicsFrameContentKind/alpha``: the output is opaque.
     public var decodedBitmapData: Data?
     public var decodedBitmapBytesPerRow: Int?
     /// Surfaces the server deleted ([MS-RDPEGFX] 2.2.2.10) since the previous

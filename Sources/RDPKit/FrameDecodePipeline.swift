@@ -1070,12 +1070,14 @@ final class RDPDecodedVideoSurfaceCompositor {
         return Surface(width: width, height: height, bytesPerRow: bytesPerRow, data: data)
     }
 
+    /// The desktop has no alpha, whatever its surfaces hold in theirs.
     private func makePixelBuffer(surface: Surface) throws -> CVPixelBuffer {
         try rdpMakeBGRAPixelBuffer(
             width: surface.width,
             height: surface.height,
             copying: surface.data,
             bytesPerRow: surface.bytesPerRow,
+            alpha: .opaque,
             pool: pixelBufferPool
         )
     }
@@ -1377,13 +1379,14 @@ private func copy(
             else {
                 return
             }
-            for row in 0 ..< height {
-                let sourceRow = sourceBase.advanced(by: (sourceY + row) * sourceBytesPerRow + sourceX * 4)
-                let destinationRow = destinationBase.advanced(
-                    by: (destinationY + row) * destinationBytesPerRow + destinationX * 4
-                )
-                alpha.copyRow(to: destinationRow, from: sourceRow, pixelCount: width)
-            }
+            alpha.copy(
+                from: sourceBase + sourceY * sourceBytesPerRow + sourceX * 4,
+                bytesPerRow: sourceBytesPerRow,
+                to: destinationBase + destinationY * destinationBytesPerRow + destinationX * 4,
+                bytesPerRow: destinationBytesPerRow,
+                width: width,
+                height: height
+            )
         }
     }
 }
