@@ -131,6 +131,164 @@ import Testing
     _ = try channel.finish()
 }
 
+// MARK: - The pause after Alt
+
+private let leftAlt = RDPKeyboardScancode(code: 0x38)
+private let rightAlt = RDPKeyboardScancode(code: 0x38, isExtended: true)
+private let f4 = RDPKeyboardScancode(code: 0x3E)
+
+private func down(_ scancode: RDPKeyboardScancode) -> RDPSlowPathInputEvent {
+    .keyboard(scancode: scancode, isReleased: false)
+}
+
+private func up(_ scancode: RDPKeyboardScancode) -> RDPSlowPathInputEvent {
+    .keyboard(scancode: scancode, isReleased: true)
+}
+
+/// An input session on an embedded channel, and what it wrote as the events of each PDU.
+private struct SentInput {
+    let channel = EmbeddedChannel()
+    let session: RDPInputSession
+    let serverInputFlags: UInt16
+
+    /// `serverInputFlags` takes fast-path input with 0x0020 and only slow-path without it.
+    init(serverInputFlags: UInt16) throws {
+        try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 3389)).wait()
+        self.serverInputFlags = serverInputFlags
+        session = RDPInputSession(
+            shareID: 1,
+            userChannelID: 1001,
+            ioChannelID: 1003,
+            channel: channel,
+            serverInputFlags: serverInputFlags
+        )
+    }
+
+    /// Whether exactly these PDUs, one for each element, were written since the last call, once
+    /// `milliseconds` more have passed.
+    func wrote(_ pdus: [[RDPSlowPathInputEvent]], after milliseconds: Int64 = 0) throws -> Bool {
+        channel.embeddedEventLoop.advanceTime(by: .milliseconds(milliseconds))
+        var written: [Data] = []
+        while let buffer = try channel.readOutbound(as: ByteBuffer.self) {
+            written.append(Data(buffer.readableBytesView))
+        }
+        return try written == pdus.map { events in
+            serverInputFlags & 0x0020 != 0
+                ? try #require(RDPFastPathInputPDU(events: events).encoded())
+                : RDPClientInputPDU(shareID: 1, events: events).encodedTPKT(userChannelID: 1001, ioChannelID: 1003)
+        }
+    }
+}
+
+private let fastAndSlowPath: [UInt16] = [0x0031, 0x0011]
+
+/// An `mstsc` full screen in the session loses an Alt that comes together with the next key, so
+/// whatever follows a newly pressed Alt in the same call goes 50 ms later, in its own PDU.
+@Test(arguments: fastAndSlowPath, [leftAlt, rightAlt])
+func inputSessionPausesAfterANewlyPressedAlt(serverInputFlags: UInt16, alt: RDPKeyboardScancode) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+
+    input.session.send([.pointerMove(x: 3, y: 4), down(alt), down(f4), up(f4), up(alt)])
+
+    #expect(try input.wrote([[.pointerMove(x: 3, y: 4), down(alt)]]))
+    #expect(try input.wrote([], after: 49))
+    #expect(try input.wrote([[down(f4), up(f4), up(alt)]], after: 1))
+    // The pause is over, and Alt is up again: nothing waits.
+    input.session.send(down(f4))
+    #expect(try input.wrote([[down(f4)]]))
+}
+
+/// The pause runs from when Alt went out: keys sent meanwhile wait for what is left of it, in the
+/// order and PDUs they were sent in, and one sent later does not wait.
+@Test(arguments: fastAndSlowPath)
+func inputSessionQueuesLaterSendsBehindThePauseAfterAlt(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+
+    input.session.send(down(leftAlt))
+    #expect(try input.wrote([[down(leftAlt)]]))
+    #expect(try input.wrote([], after: 30))
+    input.session.send(down(f4))
+    input.session.send([up(f4), .pointerMove(x: 3, y: 4)])
+    #expect(try input.wrote([], after: 19))
+    #expect(try input.wrote([[down(f4)], [up(f4), .pointerMove(x: 3, y: 4)]], after: 1))
+
+    input.session.send(up(leftAlt))
+    input.session.send(down(leftAlt))
+    #expect(try input.wrote([[up(leftAlt)], [down(leftAlt)]]))
+    #expect(try input.wrote([], after: 50))
+    input.session.send([down(f4), up(f4)])
+    #expect(try input.wrote([[down(f4), up(f4)]]))
+}
+
+/// Only an Alt that was up pauses: not one held, repeated or released, and no other modifier.
+@Test(arguments: fastAndSlowPath)
+func inputSessionSendsAtOnceWithoutANewlyPressedAlt(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    let otherModifiers = [
+        RDPKeyboardScancode(code: 0x1D), RDPKeyboardScancode(code: 0x2A), RDPKeyboardScancode(code: 0x5B, isExtended: true),
+    ]
+    let chord = otherModifiers.map(down) + [down(f4), up(f4)] + otherModifiers.map(up) + [
+        .unicode(codeUnit: 0x40, isReleased: false), .unicode(codeUnit: 0x40, isReleased: true),
+    ]
+    input.session.send(chord)
+    #expect(try input.wrote([chord]))
+
+    input.session.send(down(leftAlt))
+    #expect(try input.wrote([[down(leftAlt)]], after: 50))
+    let withAltHeld = [
+        down(leftAlt), .keyboard(scancode: leftAlt, isReleased: false, wasDown: true), down(f4), up(f4), up(leftAlt), down(f4),
+    ]
+    input.session.send(withAltHeld)
+    #expect(try input.wrote([withAltHeld]))
+}
+
+/// A Synchronize sets the server's keys up ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5), so an Alt pressed
+/// again after it is a new press; each of two Alts pressed together gets its own pause.
+@Test(arguments: fastAndSlowPath)
+func inputSessionPausesAfterAnAltPressedAgainOrWithAnother(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    input.session.send(down(leftAlt))
+    #expect(try input.wrote([[down(leftAlt)]], after: 50))
+
+    input.session.send([.synchronize(toggleFlags: .numLock), down(leftAlt), down(rightAlt), down(f4)])
+
+    #expect(try input.wrote([[.synchronize(toggleFlags: .numLock), down(leftAlt)]]))
+    #expect(try input.wrote([[down(rightAlt)]], after: 50))
+    #expect(try input.wrote([], after: 49))
+    #expect(try input.wrote([[down(f4)]], after: 1))
+}
+
+/// Input still waiting behind an Alt when the server deactivates the session is dropped
+/// ([MS-RDPBCGR] 3.2.5.5.1), as is input waiting when the connection closes.
+@Test(arguments: fastAndSlowPath)
+func inputSessionDropsInputWaitingBehindAltOnceDeactivatedOrClosed(serverInputFlags: UInt16) throws {
+    let deactivated = try SentInput(serverInputFlags: serverInputFlags)
+    deactivated.session.send([down(leftAlt), down(f4)])
+    #expect(try deactivated.wrote([[down(leftAlt)]]))
+    deactivated.session.deactivate()
+    #expect(try deactivated.wrote([], after: 100))
+
+    let closed = try SentInput(serverInputFlags: serverInputFlags)
+    closed.session.send([down(leftAlt), down(f4)])
+    #expect(try closed.wrote([[down(leftAlt)]]))
+    closed.channel.close(promise: nil)
+    #expect(try closed.wrote([], after: 100))
+}
+
+/// A client that disconnects during the pause still sends what it had sent before, without it.
+@Test(arguments: fastAndSlowPath)
+func inputSessionSendsInputWaitingBehindAltBeforeDisconnecting(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    input.session.send([down(leftAlt), down(f4), up(f4), up(leftAlt)])
+    input.session.send([down(rightAlt), up(rightAlt)])
+    #expect(try input.wrote([[down(leftAlt)]]))
+
+    input.session.sendWaitingEventsBeforeDisconnect()
+
+    #expect(try input.wrote([[down(f4), up(f4), up(leftAlt)], [down(rightAlt)], [up(rightAlt)]]))
+    #expect(try input.wrote([], after: 100))
+}
+
 @Test func inputPDUChunksOversizedEventBatches() {
     let maximumEventsPerPDU = RDPClientInputPDU.maximumEventsPerPDU
     let events = Array(

@@ -19,6 +19,16 @@
   who is not an administrator with "The requested session access is denied",
   as Azure Virtual Desktop's do. Only a non-zero ID is marked, as FreeRDP
   does. Thanks to @mcuelenaere for the fix (#15).
+- `RDPInputSession.send` sends what follows a newly pressed left or right Alt
+  at least 50 ms after it, in the order it was sent. The keyboard hook of a
+  Microsoft `mstsc` running full screen inside the session loses an Alt that
+  arrives in the same instant as the next key: AltGr+Q typed "q" there and
+  Alt+F4 did nothing, until a client paused like this. In
+  `RDPRemoteInputView` it applies to a key, click or scroll with right
+  Option, which goes to the server only then. Input sent later than that, or
+  without a new Alt press, does not wait, and disconnecting sends what still
+  waits first. Thanks to @BrooklynBanana for reporting it and finding the fix
+  (#21).
 
 ### Additions
 

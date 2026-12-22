@@ -508,6 +508,74 @@ final class RDPKeyboardIndicatorRecord: @unchecked Sendable {
     }
 }
 
+/// Keeps whatever follows a newly pressed Alt key at least `pause` behind it.
+///
+/// Microsoft's `mstsc`, full screen inside the session, takes the keyboard with a low-level hook
+/// that loses an Alt arriving in the same instant as the next key: AltGr-Q typed "q" in the
+/// session it showed and Alt-F4 did nothing there, while the outer session, a windowed `mstsc`
+/// and one with `keyboardhook:i:0` got both. A 50 ms pause after Alt fixed it in the field
+/// (issue #21), where Ctrl came through without one. The smallest pause that works is not known,
+/// nor whether the hook loses the Windows key too, which gets no pause.
+struct RDPAltPressPacing {
+    static let pause = TimeAmount.milliseconds(50)
+
+    /// The Alt keys down on the server.
+    private var pressedAltKeys: Set<RDPKeyboardScancode> = []
+    /// What was sent and has not gone out, one element per `send`, except that a `send` with a
+    /// newly pressed Alt is split after it.
+    private var waiting = CircularBuffer<[RDPSlowPathInputEvent]>()
+    /// Whether an Alt went out less than `pause` ago.
+    private(set) var isPausing = false
+
+    mutating func append(_ events: [RDPSlowPathInputEvent]) {
+        waiting.append(events)
+    }
+
+    /// The next events to go out, nil during a pause or when none wait. Events that end in a
+    /// newly pressed Alt start a pause, which `endPause` ends.
+    mutating func next() -> [RDPSlowPathInputEvent]? {
+        guard !isPausing, let events = waiting.popFirst() else {
+            return nil
+        }
+        for (index, event) in events.enumerated() where pressesAlt(event) {
+            isPausing = true
+            if index + 1 < events.count {
+                waiting.prepend(Array(events[(index + 1)...]))
+            }
+            return Array(events[...index])
+        }
+        return events
+    }
+
+    mutating func endPause() {
+        isPausing = false
+    }
+
+    mutating func removeAll() {
+        waiting.removeAll()
+    }
+
+    /// Notes what `event` does to the Alt keys, and returns whether it presses one that was up.
+    private mutating func pressesAlt(_ event: RDPSlowPathInputEvent) -> Bool {
+        switch event {
+        case .synchronize:
+            // It sets every key up ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5).
+            pressedAltKeys.removeAll()
+            return false
+        case let .scancode(code, flags) where code == 0x38:
+            let key = RDPKeyboardScancode(code: code, isExtended: flags & 0x0100 != 0)
+            guard flags & 0x8000 == 0 else {
+                pressedAltKeys.remove(key)
+                return false
+            }
+            let wasUp = pressedAltKeys.insert(key).inserted
+            return wasUp && flags & 0x4000 == 0
+        default:
+            return false
+        }
+    }
+}
+
 public final class RDPInputSession: Sendable {
     public let shareID: UInt32
     /// The connection this session belongs to.
@@ -517,6 +585,7 @@ public final class RDPInputSession: Sendable {
     private let channel: Channel
     private let serverInputFlags: UInt16
     private let deactivation = RDPSendCutoff()
+    private let altPressPacing: NIOLoopBoundBox<RDPAltPressPacing>
     private let keyboardIndicators: RDPKeyboardIndicatorRecord
 
     init(
@@ -534,6 +603,7 @@ public final class RDPInputSession: Sendable {
         self.ioChannelID = ioChannelID
         self.channel = channel
         self.serverInputFlags = serverInputFlags ?? 0
+        altPressPacing = NIOLoopBoundBox.makeBoxSendingValue(RDPAltPressPacing(), eventLoop: channel.eventLoop)
         self.keyboardIndicators = keyboardIndicators
     }
 
@@ -561,22 +631,22 @@ public final class RDPInputSession: Sendable {
     /// Drops events the server's Input Capability Set does not allow and uses fast-path input when advertised
     /// (MS-RDPBCGR 2.2.7.1.6, INPUT_FLAG_FASTPATH_INPUT/INPUT_FLAG_FASTPATH_INPUT2). Sends nothing once the
     /// server has deactivated the session.
+    ///
+    /// Events go out in the order they were sent, at once, except after a newly pressed left or right
+    /// Alt: what follows it, in the same call or a later one, goes 50 ms after it, since an `mstsc`
+    /// running full screen in the session loses an Alt that comes together with the next key. A key
+    /// sent later than that does not wait.
     public func send(_ events: [RDPSlowPathInputEvent]) {
         guard !deactivation.isCutOff else {
             return
         }
         let supportedEvents = Self.supportedEvents(events.flatMap(\.wheelEventsSplit), serverInputFlags: serverInputFlags)
-        let fastPathFlags = RDPInputCapabilityFlags.fastPathInput | RDPInputCapabilityFlags.fastPathInput2
-        guard serverInputFlags & fastPathFlags != 0 else {
-            sendSlowPath(supportedEvents)
+        guard !supportedEvents.isEmpty else {
             return
         }
-        for eventChunk in supportedEvents.chunked(maximumCount: RDPFastPathInputPDU.maximumEventsPerPDU) {
-            if let packet = RDPFastPathInputPDU(events: eventChunk).encoded() {
-                sendPacket(packet)
-            } else {
-                sendSlowPath(eventChunk)
-            }
+        channel.eventLoop.execute {
+            self.altPressPacing.value.append(supportedEvents)
+            self.sendWaitingEvents()
         }
     }
 
@@ -586,12 +656,64 @@ public final class RDPInputSession: Sendable {
         deactivation.cut()
     }
 
+    /// Sends the events still waiting behind an Alt without their pause, on the event loop: the
+    /// client is disconnecting, and what it sent before that still reaches the server.
+    func sendWaitingEventsBeforeDisconnect() {
+        altPressPacing.value.endPause()
+        sendWaitingEvents(pausing: false)
+    }
+
+    /// Checks the cutoff again on the event loop: a send that passed it as Deactivate All
+    /// arrived, or one waiting behind an Alt, would otherwise go out after the reactivation's
+    /// Confirm Active, which the session's thread queues on the same loop once the cutoff is set.
+    private func sendWaitingEvents(pausing: Bool = true) {
+        guard channel.isActive, !deactivation.isCutOff else {
+            altPressPacing.value.removeAll()
+            return
+        }
+        while let events = altPressPacing.value.next() {
+            sendNow(events)
+            guard altPressPacing.value.isPausing else {
+                continue
+            }
+            if pausing {
+                channel.eventLoop.scheduleTask(in: RDPAltPressPacing.pause) {
+                    self.altPressPacing.value.endPause()
+                    self.sendWaitingEvents()
+                }
+            } else {
+                altPressPacing.value.endPause()
+            }
+        }
+    }
+
+    private func sendNow(_ events: [RDPSlowPathInputEvent]) {
+        let fastPathFlags = RDPInputCapabilityFlags.fastPathInput | RDPInputCapabilityFlags.fastPathInput2
+        guard serverInputFlags & fastPathFlags != 0 else {
+            sendSlowPath(events)
+            return
+        }
+        for eventChunk in events.chunked(maximumCount: RDPFastPathInputPDU.maximumEventsPerPDU) {
+            if let packet = RDPFastPathInputPDU(events: eventChunk).encoded() {
+                sendPacket(packet)
+            } else {
+                sendSlowPath(eventChunk)
+            }
+        }
+    }
+
     private func sendSlowPath(_ events: [RDPSlowPathInputEvent]) {
         for eventChunk in events.chunked(maximumCount: RDPClientInputPDU.maximumEventsPerPDU) {
             let packet = RDPClientInputPDU(shareID: shareID, events: eventChunk)
                 .encodedTPKT(userChannelID: userChannelID, ioChannelID: ioChannelID)
             sendPacket(packet)
         }
+    }
+
+    private func sendPacket(_ packet: Data) {
+        var buffer = channel.allocator.buffer(capacity: packet.count)
+        buffer.writeBytes(packet)
+        channel.writeAndFlush(buffer, promise: nil)
     }
 
     static func supportedEvents(
@@ -609,20 +731,6 @@ public final class RDPInputSession: Sendable {
             default:
                 true
             }
-        }
-    }
-
-    /// Checks the cutoff again on the event loop: a send that passed it as Deactivate All
-    /// arrived would otherwise go out after the reactivation's Confirm Active, which the
-    /// session's thread queues on the same loop once the cutoff is set.
-    private func sendPacket(_ packet: Data) {
-        channel.eventLoop.execute {
-            guard self.channel.isActive, !self.deactivation.isCutOff else {
-                return
-            }
-            var buffer = self.channel.allocator.buffer(capacity: packet.count)
-            buffer.writeBytes(packet)
-            self.channel.writeAndFlush(buffer, promise: nil)
         }
     }
 }

@@ -1459,6 +1459,34 @@ struct MockKRDPServerTests {
         #expect(run.transcript.inputEvents == [.pointerMove(x: 2, y: 2), .pointerMove(x: 2, y: 2)])
     }
 
+    /// Input sent before the client ends its session reaches the server before the Disconnect
+    /// Provider Ultimatum, also what waits in the 50 ms pause after Alt, so no key stays down.
+    @Test func cancellingSendsInputStillWaitingBehindAlt() throws {
+        let alt = RDPKeyboardScancode(code: 0x38)
+        let f4 = RDPKeyboardScancode(code: 0x3E)
+        let chord: [RDPSlowPathInputEvent] = [
+            .keyboard(scancode: alt, isReleased: false),
+            .keyboard(scancode: f4, isReleased: false),
+            .keyboard(scancode: f4, isReleased: true),
+            .keyboard(scancode: alt, isReleased: true),
+        ]
+        let cancellation = RDPConnectionCancellation()
+        let run = try runMock(client: {
+            RDPSessionClient().run(
+                configuration: $0,
+                onInputReady: { session in
+                    session.send(chord)
+                    cancellation.cancel()
+                },
+                cancellation: cancellation
+            )
+        })
+
+        #expect(run.report.failure == .cancelled)
+        #expect(run.transcript.inputEvents == chord)
+        #expect(run.transcript.disconnectUltimatumReasons == [3])
+    }
+
     // MARK: Session end before graphics
 
     /// A Deactivate All that no Demand Active follows; the client gives up at

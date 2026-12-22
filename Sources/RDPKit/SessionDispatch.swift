@@ -451,19 +451,20 @@ extension RDPClientConnection {
     private func finishActivation(_ share: RDPActiveShare) {
         stage = .graphics
         startPhase(awaitingFrame: true)
-        guard let channel = transport?.channel else {
+        guard let transport else {
             return
         }
         let session = RDPInputSession(
             shareID: share.shareID,
             userChannelID: userChannelID,
             ioChannelID: ioChannelID,
-            channel: channel,
+            channel: transport.channel,
             serverInputFlags: share.serverInputFlags,
             connectionContext: connectionContext,
             keyboardIndicators: keyboardIndicators
         )
         inputSession = session
+        transport.noteInputSession(session)
         callbacks.onInputReady?(session)
     }
 

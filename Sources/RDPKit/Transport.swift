@@ -380,6 +380,14 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     }
 }
 
+/// What a connection still sends when this side ends the session.
+struct RDPDisconnectDuties {
+    /// True from joining the MCS domain until `disconnect` sends the ultimatum.
+    var owesUltimatum = false
+    /// The latest input session, whose events may still wait behind an Alt.
+    var inputSession: RDPInputSession?
+}
+
 /// A TCP connection to the server, owned by the connection thread. Reads are
 /// delivered by `RDPTransportReader` on the event loop; this side blocks on them.
 final class RDPTransport {
@@ -390,8 +398,7 @@ final class RDPTransport {
     private let reader: NIOLoopBound<RDPTransportReader>
     private let callbacks: RDPSessionCallbacks
     private let cancellationRegistration: RDPConnectionCancellationRegistration?
-    /// True from joining the MCS domain until `disconnect` sends the ultimatum.
-    private let owesDisconnectUltimatum: NIOLoopBoundBox<Bool>
+    private let disconnectDuties: NIOLoopBoundBox<RDPDisconnectDuties>
 
     init(
         channel: Channel,
@@ -403,10 +410,10 @@ final class RDPTransport {
         self.reader = reader
         self.timeoutSeconds = timeoutSeconds
         self.callbacks = callbacks
-        let owesDisconnectUltimatum = NIOLoopBoundBox.makeBoxSendingValue(false, eventLoop: channel.eventLoop)
-        self.owesDisconnectUltimatum = owesDisconnectUltimatum
+        let disconnectDuties = NIOLoopBoundBox.makeBoxSendingValue(RDPDisconnectDuties(), eventLoop: channel.eventLoop)
+        self.disconnectDuties = disconnectDuties
         cancellationRegistration = callbacks.cancellation?.register {
-            Self.disconnect(channel, owesDisconnectUltimatum: owesDisconnectUltimatum)
+            Self.disconnect(channel, duties: disconnectDuties)
         }
     }
 
@@ -706,23 +713,34 @@ final class RDPTransport {
 
     /// From now on `disconnect` sends the Disconnect Provider Ultimatum.
     func noteJoinedDomain() {
-        let owesDisconnectUltimatum = owesDisconnectUltimatum
+        let disconnectDuties = disconnectDuties
         channel.eventLoop.execute {
-            owesDisconnectUltimatum.value = true
+            disconnectDuties.value.owesUltimatum = true
         }
     }
 
-    /// Ends the session from this side: once the MCS domain is joined, the
-    /// Disconnect Provider Ultimatum with rn-user-requested goes out before
-    /// the connection closes ([MS-RDPBCGR] 1.3.1.4.1, 3.1.5.1.1).
-    func disconnect() {
-        Self.disconnect(channel, owesDisconnectUltimatum: owesDisconnectUltimatum)
+    /// From now on `disconnect` sends what still waits in `session`.
+    func noteInputSession(_ session: RDPInputSession) {
+        let disconnectDuties = disconnectDuties
+        channel.eventLoop.execute {
+            disconnectDuties.value.inputSession = session
+        }
     }
 
-    private static func disconnect(_ channel: Channel, owesDisconnectUltimatum: NIOLoopBoundBox<Bool>) {
+    /// Ends the session from this side: input still waiting behind an Alt and,
+    /// once the MCS domain is joined, the Disconnect Provider Ultimatum with
+    /// rn-user-requested go out before the connection closes
+    /// ([MS-RDPBCGR] 1.3.1.4.1, 3.1.5.1.1).
+    func disconnect() {
+        Self.disconnect(channel, duties: disconnectDuties)
+    }
+
+    private static func disconnect(_ channel: Channel, duties: NIOLoopBoundBox<RDPDisconnectDuties>) {
         channel.eventLoop.execute {
-            if owesDisconnectUltimatum.value {
-                owesDisconnectUltimatum.value = false
+            duties.value.inputSession?.sendWaitingEventsBeforeDisconnect()
+            duties.value.inputSession = nil
+            if duties.value.owesUltimatum {
+                duties.value.owesUltimatum = false
                 let packet = MCSDisconnectProviderUltimatumPDU.userRequested.encodedTPKT()
                 channel.writeAndFlush(channel.allocator.buffer(bytes: packet), promise: nil)
             }
@@ -830,14 +848,14 @@ final class RDPTransport {
     /// connection fails the writes still pending, and the session loop's next receive throws.
     var pollCancellation: @Sendable () -> Bool {
         let channel = channel
-        let owesDisconnectUltimatum = owesDisconnectUltimatum
+        let disconnectDuties = disconnectDuties
         let cancellation = callbacks.cancellation
         let shouldCancel = callbacks.shouldCancel
         return {
             guard cancellation?.isCancelled == true || shouldCancel?() == true else {
                 return false
             }
-            Self.disconnect(channel, owesDisconnectUltimatum: owesDisconnectUltimatum)
+            Self.disconnect(channel, duties: disconnectDuties)
             return true
         }
     }
