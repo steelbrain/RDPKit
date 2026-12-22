@@ -93,6 +93,24 @@ struct RDPWindowingOrderFields: OptionSet {
     static let desktopActiveWindow = RDPWindowingOrderFields(rawValue: 0x0000_0020)
 }
 
+/// Where the server last said a window is, from which its visible region counts: the client's own
+/// moves change ``RDPRemoteAppWindow/origin`` alone.
+struct RDPRemoteAppServerPlacement: Equatable, Sendable {
+    /// WindowOffsetX and WindowOffsetY.
+    var origin = RDPRemoteAppPoint(x: 0, y: 0)
+    /// VisibleOffsetX and VisibleOffsetY, where the server's visibility rectangles count from. Only
+    /// Windows Vista, 7, Server 2008 and Server 2008 R2 ([MS-RDPERP] notes 6 and 7) and Weston let
+    /// it differ from ``origin``.
+    var visibleOffset = RDPRemoteAppPoint(x: 0, y: 0)
+    /// How far the region kept is from the rectangles as they came.
+    var regionShift = RDPRemoteAppPoint(x: 0, y: 0)
+
+    /// Where the visible offset is, counted from the window's corner.
+    var visibleShift: RDPRemoteAppPoint {
+        RDPRemoteAppPoint(x: visibleOffset.x &- origin.x, y: visibleOffset.y &- origin.y)
+    }
+}
+
 extension RDPRemoteAppWindow {
     /// What Weston calls the desktop, as the owner of windows without one and as the active window
     /// when none is (RDP_RAIL_DESKTOP_WINDOW_ID in rdprail.c).
@@ -100,7 +118,11 @@ extension RDPRemoteAppWindow {
 
     /// Takes over the fields a New or Existing Window order has ([MS-RDPERP] 2.2.1.3.1.2.1), in
     /// the order they are sent.
-    mutating func merge(_ fields: RDPWindowingOrderFields, from cursor: inout ByteCursor) throws {
+    mutating func merge(
+        _ fields: RDPWindowingOrderFields,
+        placement: inout RDPRemoteAppServerPlacement,
+        from cursor: inout ByteCursor
+    ) throws {
         if fields.contains(.owner) {
             let owner = try cursor.readLittleEndianUInt32()
             ownerID = owner == 0 || owner == Self.westonDesktopID ? nil : owner
@@ -142,7 +164,9 @@ extension RDPRemoteAppWindow {
             rootParentID = try cursor.readLittleEndianUInt32()
         }
         if fields.contains(.windowOffset) {
-            origin = try cursor.readRemoteAppPoint()
+            let serverOrigin = try cursor.readRemoteAppPoint()
+            placement.origin = serverOrigin
+            origin = serverOrigin
         }
         if fields.contains(.clientDelta) {
             clientAreaDelta = try cursor.readRemoteAppPoint()
@@ -155,16 +179,21 @@ extension RDPRemoteAppWindow {
             _ = try cursor.readRemoteAppRects()
         }
         if fields.contains(.visibleOffset) {
-            visibleOffset = try cursor.readRemoteAppPoint()
+            placement.visibleOffset = try cursor.readRemoteAppPoint()
         }
         if fields.contains(.visibility) {
-            // [MS-RDPERP] 2.2.1.3.1.2.1 calls these window coordinates, but FreeRDP's X11 client
-            // counts them from the visible offset. That holds for xrdp 0.10.1, which sends
+            visibleRegion = try cursor.readRemoteAppRects()
+            placement.regionShift = RDPRemoteAppPoint(x: 0, y: 0)
+        }
+        if fields.contains(.visibleOffset) || fields.contains(.visibility) {
+            // [MS-RDPERP] 2.2.1.3.1.2.1 calls the rectangles window coordinates, but FreeRDP's X11
+            // client counts them from the visible offset. That holds for xrdp 0.10.1, which sends
             // 0,0,480,320 with the window's own offset, and for Weston (rdprail.c), which sends
-            // desktop coordinates with a visible offset of 0,0.
-            let x = visibleOffset.x &- origin.x
-            let y = visibleOffset.y &- origin.y
-            visibleRegion = try cursor.readRemoteAppRects().map { rect in
+            // desktop coordinates with a visible offset of 0,0. Either can come without the other.
+            let shift = placement.visibleShift
+            let x = shift.x &- placement.regionShift.x
+            let y = shift.y &- placement.regionShift.y
+            visibleRegion = visibleRegion.map { rect in
                 RDPRemoteAppRect(
                     left: rect.left &+ x,
                     top: rect.top &+ y,
@@ -172,6 +201,7 @@ extension RDPRemoteAppWindow {
                     bottom: rect.bottom &+ y
                 )
             }
+            placement.regionShift = shift
         }
         if fields.contains(.overlayDescription) {
             overlayDescription = try cursor.readRemoteAppString()
@@ -195,6 +225,9 @@ extension RDPRemoteAppWindow {
         }
     }
 }
+
+/// How many rectangles the client keeps of a window's visible region.
+private let maximumRegionRectCount = 256
 
 extension ByteCursor {
     /// UNICODE_STRING ([MS-RDPERP] 2.2.1.2.1). A window title is at most 520 bytes, but xrdp sends
@@ -229,12 +262,15 @@ extension ByteCursor {
     /// [MS-RDPERP] 2.2.1.2.2 has unsigned edges, but Weston's wrap for a window that sticks out of
     /// the desktop: `0b 00 f9 ff 37 02 9a 01` for one at 11,-7. No desktop reaches 32,768 pixels,
     /// so every edge reads as signed.
+    ///
+    /// Up to 8,190 fit in an order. Past ``maximumRegionRectCount``, which bounds what a server can
+    /// make the client keep, the rectangle around them all takes their place.
     fileprivate mutating func readRemoteAppRects() throws -> [RDPRemoteAppRect] {
         let count = try Int(readLittleEndianUInt16())
         guard count * 8 <= remaining else {
             throw RDPDecodeError.truncated(needed: count * 8, remaining: remaining)
         }
-        return try (0 ..< count).map { _ in
+        let rects = try (0 ..< count).map { _ in
             try RDPRemoteAppRect(
                 left: readRemoteAppEdge(),
                 top: readRemoteAppEdge(),
@@ -242,6 +278,17 @@ extension ByteCursor {
                 bottom: readRemoteAppEdge()
             )
         }
+        guard count > maximumRegionRectCount else {
+            return rects
+        }
+        return [rects.dropFirst().reduce(rects[0]) { bounds, rect in
+            RDPRemoteAppRect(
+                left: min(bounds.left, rect.left),
+                top: min(bounds.top, rect.top),
+                right: max(bounds.right, rect.right),
+                bottom: max(bounds.bottom, rect.bottom)
+            )
+        }]
     }
 
     private mutating func readRemoteAppEdge() throws -> Int32 {

@@ -20,6 +20,11 @@ enum RDPRemoteAppWindowModelError: Error, CustomStringConvertible {
 /// The windows and notification icons the server's windowing orders describe so far
 /// ([MS-RDPERP] 3.2.5.1.6-3.2.5.1.8). An order that throws leaves them as they were.
 struct RDPRemoteAppWindowModel {
+    struct Entry {
+        var window: RDPRemoteAppWindow
+        var placement = RDPRemoteAppServerPlacement()
+    }
+
     /// Bounds what a server can make the client keep.
     static let maximumWindowCount = 1_024
     static let maximumNotificationIconCount = 1_024
@@ -29,7 +34,7 @@ struct RDPRemoteAppWindowModel {
     /// The marker window of Z-order sync ([MS-RDPERP] 3.3.1.3). It is no window to show, though
     /// Windows Server 2016 and later send it as one (note 35).
     private var markerWindowID: UInt32?
-    private(set) var windows: [UInt32: RDPRemoteAppWindow] = [:]
+    private(set) var entries: [UInt32: Entry] = [:]
     private var notificationIcons: [RDPRemoteAppNotificationIcon.ID: RDPRemoteAppNotificationIcon] = [:]
     private var iconCache: [RDPRemoteAppIconCacheKey: RDPRemoteAppIcon] = [:]
     /// The server's windows from front to back, the marker window included.
@@ -42,16 +47,20 @@ struct RDPRemoteAppWindowModel {
     /// Whether there is nothing of the server's to see: no window but hidden ones, and no
     /// notification icon.
     var showsNothing: Bool {
-        notificationIcons.isEmpty && windows.values.allSatisfy { $0.showState == .hidden }
+        notificationIcons.isEmpty && entries.values.allSatisfy { $0.window.showState == .hidden }
+    }
+
+    func window(_ id: UInt32) -> RDPRemoteAppWindow? {
+        entries[id]?.window
     }
 
     /// Forgets every window and icon, with an event for each.
     mutating func removeAll() -> [RDPRemoteAppEvent] {
-        let events: [RDPRemoteAppEvent] = windows.keys.sorted().map { .windowDeleted(id: $0) }
+        let events: [RDPRemoteAppEvent] = entries.keys.sorted().map { .windowDeleted(id: $0) }
             + notificationIcons.keys
             .sorted { ($0.windowID, $0.iconID) < ($1.windowID, $1.iconID) }
             .map { .notificationIconDeleted(id: $0) }
-        windows = [:]
+        entries = [:]
         notificationIcons = [:]
         windowOrder = []
         return events
@@ -86,15 +95,15 @@ struct RDPRemoteAppWindowModel {
         guard id != markerWindowID else {
             return []
         }
-        let known = windows[id]
+        let known = entries[id]
         if fields.contains(.deleted) {
-            windows[id] = nil
+            entries[id] = nil
             return known == nil ? [] : [.windowDeleted(id: id)]
         }
         if fields.contains(.icon) || fields.contains(.cachedIcon) {
             // Read for unknown windows too, for the cache.
             let icon = try readIcon(fields, from: &cursor)
-            return updateWindow(id) { window in
+            return updateWindow(id) { window, _ in
                 if fields.contains(.overlayIcon) {
                     window.overlayIcon = icon
                 } else if fields.contains(.bigIcon) {
@@ -105,13 +114,13 @@ struct RDPRemoteAppWindowModel {
             }
         }
         guard fields.contains(.new) else {
-            return try updateWindow(id) { try $0.merge(fields, from: &cursor) }
+            return try updateWindow(id) { try $0.merge(fields, placement: &$1, from: &cursor) }
         }
-        guard known != nil || windows.count < Self.maximumWindowCount else {
+        guard known != nil || entries.count < Self.maximumWindowCount else {
             throw RDPRemoteAppWindowModelError.tooManyWindows
         }
         var window = RDPRemoteAppWindow(id: id)
-        if let known {
+        if let known = known?.window {
             // xrdp sends its windows as new again when the client sends its work area
             // (rail_restore_windows in chansrv/rail.c): the order starts the window over, but for
             // what comes in other orders and PDUs.
@@ -124,21 +133,22 @@ struct RDPRemoteAppWindowModel {
             window.processID = known.processID
             window.processImageName = known.processImageName
         }
-        try window.merge(fields, from: &cursor)
-        windows[id] = window
-        return [known == nil ? .windowCreated(window) : .windowUpdated(window)]
+        var entry = Entry(window: window)
+        try entry.window.merge(fields, placement: &entry.placement, from: &cursor)
+        entries[id] = entry
+        return [known == nil ? .windowCreated(entry.window) : .windowUpdated(entry.window)]
     }
 
     private mutating func updateWindow(
         _ id: UInt32,
-        _ change: (inout RDPRemoteAppWindow) throws -> Void
+        _ change: (inout RDPRemoteAppWindow, inout RDPRemoteAppServerPlacement) throws -> Void
     ) rethrows -> [RDPRemoteAppEvent] {
-        guard var window = windows[id] else {
+        guard var entry = entries[id] else {
             return []
         }
-        try change(&window)
-        windows[id] = window
-        return [.windowUpdated(window)]
+        try change(&entry.window, &entry.placement)
+        entries[id] = entry
+        return [.windowUpdated(entry.window)]
     }
 
     /// 2.2.1.3.2.2. The capture of a deleted icon in 4.1.1.4 has other fields' flags set too, with
@@ -302,10 +312,10 @@ struct RDPRemoteAppWindowModel {
     /// never says so (rail_process_window_move in chansrv/rail.c), and until another server does,
     /// an order about something else would put the window back.
     mutating func moveWindow(_ move: RDPRemoteAppWindowMove) -> [RDPRemoteAppEvent] {
-        guard let window = windows[move.windowID], window.origin != move.origin || window.size != move.size else {
+        guard let window = window(move.windowID), window.origin != move.origin || window.size != move.size else {
             return []
         }
-        return updateWindow(move.windowID) { window in
+        return updateWindow(move.windowID) { window, placement in
             window.origin = move.origin
             if window.size != move.size {
                 window.size = move.size
@@ -315,6 +325,7 @@ struct RDPRemoteAppWindowModel {
                     right: Int32(clamping: move.size.width),
                     bottom: Int32(clamping: move.size.height)
                 )]
+                placement.regionShift = placement.visibleShift
             }
         }
     }
@@ -323,15 +334,15 @@ struct RDPRemoteAppWindowModel {
 
     mutating func setMarkerWindow(_ id: UInt32) -> [RDPRemoteAppEvent] {
         markerWindowID = id
-        return windows.removeValue(forKey: id) == nil ? [] : [.windowDeleted(id: id)]
+        return entries.removeValue(forKey: id) == nil ? [] : [.windowDeleted(id: id)]
     }
 
     mutating func setSizeLimits(_ limits: RDPRemoteAppWindow.SizeLimits, ofWindow id: UInt32) -> [RDPRemoteAppEvent] {
-        updateWindow(id) { $0.sizeLimits = limits }
+        updateWindow(id) { window, _ in window.sizeLimits = limits }
     }
 
     mutating func setCloaked(_ isCloaked: Bool, window id: UInt32) -> [RDPRemoteAppEvent] {
-        updateWindow(id) { $0.isCloaked = isCloaked }
+        updateWindow(id) { window, _ in window.isCloaked = isCloaked }
     }
 
     mutating func setApplication(
@@ -340,7 +351,7 @@ struct RDPRemoteAppWindowModel {
         processImageName: String?,
         ofWindow id: UInt32
     ) -> [RDPRemoteAppEvent] {
-        updateWindow(id) { window in
+        updateWindow(id) { window, _ in
             window.applicationID = applicationID
             window.processID = processID ?? window.processID
             window.processImageName = processImageName ?? window.processImageName

@@ -116,11 +116,9 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     ///
     /// Servers count it from places of their own, which RDPKit evens out: xrdp from the window's
     /// corner, Weston from the desktop's.
+    ///
+    /// Of more than 256 rectangles, the one around them all takes their place.
     public var visibleRegion: [RDPRemoteAppRect] = []
-    /// VisibleOffsetX and VisibleOffsetY: where the server's visibility rectangles count from.
-    /// Only Windows Vista, 7, Server 2008 and Server 2008 R2 ([MS-RDPERP] notes 6 and 7) and
-    /// Weston let it differ from ``origin``.
-    var visibleOffset = RDPRemoteAppPoint(x: 0, y: 0)
     /// The top-left corner of the window's client area on the desktop.
     public var clientAreaOrigin = RDPRemoteAppPoint(x: 0, y: 0)
     /// Windows never sends it ([MS-RDPERP] note 3).

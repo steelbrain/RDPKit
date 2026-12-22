@@ -222,7 +222,7 @@ extension RDPClientConnection {
             try deliverRemoteApp([.displayRequiredChanged(isRequired)])
         case let .moveSize(isStart, moveSize):
             // Without the window there is nothing to move ([MS-RDPERP] 3.2.5.2.7.2, 3.2.5.2.7.4).
-            guard remoteApp?.model.windows[moveSize.windowID] != nil else {
+            guard remoteApp?.model.window(moveSize.windowID) != nil else {
                 return
             }
             try deliverRemoteApp([isStart ? .moveSizeBegan(moveSize) : .moveSizeEnded(moveSize)])

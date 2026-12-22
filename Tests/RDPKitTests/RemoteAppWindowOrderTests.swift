@@ -92,6 +92,12 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     return window.id
 }
 
+extension RDPRemoteAppWindowModel {
+    var windows: [UInt32: RDPRemoteAppWindow] {
+        entries.mapValues(\.window)
+    }
+}
+
 // MARK: Windows
 
 @Test func newWindowOrderMatchesTheSpecCapture() throws {
@@ -108,7 +114,6 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     window.origin = RDPRemoteAppPoint(x: 141, y: 154)
     window.clientAreaDelta = RDPRemoteAppPoint(x: 142, y: 154)
     window.size = RDPRemoteAppSize(width: 1_510, height: 834)
-    window.visibleOffset = RDPRemoteAppPoint(x: 141, y: 154)
     window.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: 1_510, bottom: 834)]
     #expect(events == [.windowCreated(window)])
     #expect(window.ownerID == nil)
@@ -155,7 +160,6 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     window.origin = RDPRemoteAppPoint(x: -10, y: 11)
     window.clientAreaDelta = RDPRemoteAppPoint(x: 12, y: 13)
     window.size = RDPRemoteAppSize(width: 140, height: 150)
-    window.visibleOffset = RDPRemoteAppPoint(x: 16, y: 17)
     // 26,6 from the window's corner, where the visible offset is.
     window.visibleRegion = [RDPRemoteAppRect(left: 27, top: 8, right: 29, bottom: 10)]
     window.overlayDescription = "Badge"
@@ -620,7 +624,68 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     #expect(try model.apply(windowOrder(1, flags: 0x1000_1A00, body)).count == 1)
 }
 
+/// The visible offset and the rectangles that count from it can come one without the other.
+@Test func visibleOffsetAloneMovesTheRegion() throws {
+    var model = RDPRemoteAppWindowModel()
+    // At 100,100, with 10,10,50,60 of its visible offset 100,100 to see.
+    let body = uint32(100, 100, 100, 100) + hexData("01 00 0a 00 0a 00 32 00 3c 00")
+    _ = try model.apply(windowOrder(1, flags: 0x1000_1A00, body))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 10, top: 10, right: 50, bottom: 60)])
+    _ = try model.apply(windowOrder(1, flags: 0x1000, uint32(105, 90)))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 15, top: 0, right: 55, bottom: 50)])
+    // The window and its visible offset move together.
+    _ = try model.apply(windowOrder(1, flags: 0x1800, uint32(205, 190, 210, 180)))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 15, top: 0, right: 55, bottom: 50)])
+    // The offset sent last is what new rectangles count from.
+    _ = try model.apply(windowOrder(1, flags: 0x0200, hexData("01 00 0a 00 0a 00 32 00 3c 00")))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 15, top: 0, right: 55, bottom: 50)])
+}
+
+@Test func visibleRegionOfManyRectanglesIsTheOneAroundThem() throws {
+    var model = RDPRemoteAppWindowModel()
+    func region(_ count: Int) -> Data {
+        var data = Data()
+        data.appendLittleEndianUInt16(UInt16(count))
+        for index in 0 ..< count {
+            for edge in [index % 100, index, index % 100 + 1, index + 1] {
+                data.appendLittleEndianUInt16(UInt16(edge))
+            }
+        }
+        return data
+    }
+    _ = try model.apply(windowOrder(1, flags: 0x1000_0200, region(256)))
+    #expect(model.windows[1]?.visibleRegion.count == 256)
+    // As many as an order holds, and the fields after them.
+    _ = try model.apply(windowOrder(1, flags: 0x0008_0200, region(8_188) + [1]))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 0, top: 0, right: 100, bottom: 8_188)])
+    #expect(model.windows[1]?.enforcesServerOrder == true)
+}
+
 // MARK: Moves of the client's own
+
+/// The server counts its rectangles from where it last said the window is, not from where the
+/// client's own move put it.
+@Test func visibleRegionAfterAnOwnMoveCountsFromTheServersPlace() throws {
+    var model = RDPRemoteAppWindowModel()
+    let region = hexData("01 00 00 00 00 00 c8 00 c8 00")
+    let whole = [RDPRemoteAppRect(left: 0, top: 0, right: 200, bottom: 200)]
+    _ = try model.apply(windowOrder(1, flags: 0x1000_1E00, uint32(100, 100, 200, 200, 100, 100) + region))
+    #expect(model.windows[1]?.visibleRegion == whole)
+    let size = RDPRemoteAppSize(width: 200, height: 200)
+    _ = model.moveWindow(.init(windowID: 1, origin: .init(x: 150, y: 100), size: size))
+    _ = try model.apply(windowOrder(1, flags: 0x0200, region))
+    #expect(model.windows[1]?.visibleRegion == whole)
+    #expect(model.windows[1]?.origin == RDPRemoteAppPoint(x: 150, y: 100))
+
+    // At a size of the client's own it shows whole, wherever its visible offset was before.
+    _ = try model.apply(windowOrder(1, flags: 0x1800, uint32(100, 100, 110, 100)))
+    _ = try model.apply(windowOrder(1, flags: 0x0800, uint32(130, 100)))
+    _ = model.moveWindow(.init(windowID: 1, origin: .init(x: 150, y: 100), size: .init(width: 300, height: 200)))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 0, top: 0, right: 300, bottom: 200)])
+    // There the server's two places are 20 apart, as they were before.
+    _ = try model.apply(windowOrder(1, flags: 0x1800, uint32(150, 100, 130, 100)))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 0, top: 0, right: 300, bottom: 200)])
+}
 
 @Test func ownMoveIsTheWindowsPlaceUntilTheServerSaysOtherwise() throws {
     var model = RDPRemoteAppWindowModel()
