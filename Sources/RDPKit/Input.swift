@@ -579,12 +579,14 @@ extension RDPSlowPathInputEvent {
 struct RDPInputQueue {
     /// How long whatever follows a newly pressed Alt key stays behind it.
     ///
-    /// Microsoft's `mstsc`, full screen inside the session, takes the keyboard with a low-level hook
-    /// that loses an Alt arriving in the same instant as the next key: AltGr-Q typed "q" in the
-    /// session it showed and Alt-F4 did nothing there, while the outer session, a windowed `mstsc`
-    /// and one with `keyboardhook:i:0` got both. A 50 ms pause after Alt fixed it in the field
-    /// (issue #21), where Ctrl came through without one. The smallest pause that works is not known,
-    /// nor whether the hook loses the Windows key too, which gets no pause.
+    /// Microsoft's `mstsc`, full screen inside the session, sends its server an Alt up of its own when
+    /// the next key reaches it before it is done with the Alt: AltGr-Q typed "q" in the session it
+    /// showed (issue #21), while the outer session, a windowed `mstsc` and one with `keyboardhook:i:0`
+    /// got both. On Windows Server 2025 (26100.1) 7 of 60 such chords kept their Alt without a pause,
+    /// and 97 of 100 with this one. The other 3 were chords the network delivered in one piece, and no
+    /// longer pause rules that out: RDP does not tell a client when input was taken. Pressing Alt
+    /// twice, a pointer move or another key in between, and holding Alt longer did not do instead of a
+    /// pause. The Windows key, Ctrl, Shift and Unicode input came through without one, 20 of 20 each.
     static let pauseAfterAlt = TimeAmount.milliseconds(50)
 
     /// What was sent and has not gone out, one element per `send`, except that a `send` with a
@@ -781,7 +783,7 @@ public final class RDPInputSession: Sendable {
     /// Events go out in the order they were sent, at once but for those behind a newly pressed left or
     /// right Alt: whatever follows it, in the same call or a later one, goes at least 50 ms after it,
     /// since an `mstsc` running full screen in the session loses an Alt that comes together with the
-    /// next key. Each new Alt press so costs up to 50 ms, and Alt chords sent faster than that queue up
+    /// next key. The network can still deliver both together. Each new Alt press so costs up to 50 ms, and Alt chords sent faster than that queue up
     /// and delay everything sent after them, pointer moves too: with one every 30 ms, input falls 20 ms
     /// further behind with each.
     public func send(_ events: [RDPSlowPathInputEvent]) {

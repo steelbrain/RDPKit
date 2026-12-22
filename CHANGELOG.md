@@ -23,7 +23,9 @@
   at least 50 ms after it, in the order it was sent. The keyboard hook of a
   Microsoft `mstsc` running full screen inside the session loses an Alt that
   arrives in the same instant as the next key: AltGr+Q typed "q" there and
-  Alt+F4 did nothing, until a client paused like this. In
+  Alt+F4 did nothing. On Windows Server 2025, 7 of 60 such chords kept their
+  Alt before, and 97 of 100 with the pause; the network delivered the other 3
+  in one piece, which no client can rule out. In
   `RDPRemoteInputView`, right Option goes to a server with Unicode input only
   with the key, click or scroll that uses it, which then waits the 50 ms;
   left Option, and right Option to a server without Unicode input, go at
