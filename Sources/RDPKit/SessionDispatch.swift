@@ -9,7 +9,7 @@ extension RDPClientConnection {
         guard let transport else {
             throw RDPConnectionError.receive("not connected")
         }
-        let remoteAppRemaining = remoteApp?.deadline.map { $0 - .now() }
+        let remoteAppRemaining = remoteApp?.nextDeadline.map { $0 - .now() }
         if let remoteAppRemaining, remoteAppRemaining <= .zero {
             try handleRemoteAppDeadline()
             return
@@ -39,11 +39,13 @@ extension RDPClientConnection {
             try handleConnectionEnd(error)
             return
         }
-        // An empty message is the transport's wake: another thread queued a clipboard or device
-        // redirection event, which goes out here, on the session's thread like every other.
+        // An empty message is the transport's wake: another thread queued a clipboard, device
+        // redirection or RemoteApp event, which goes out here, on the session's thread like every
+        // other.
         guard !message.isEmpty else {
             deliverPendingClipboardEvent()
             deliverPendingDeviceRedirectionEvents()
+            try deliverPendingRemoteAppMoves()
             return
         }
         if report.rdpClientInfoResponseHex == nil {

@@ -23,8 +23,25 @@ public struct RDPRemoteAppSize: Equatable, Hashable, Sendable {
     }
 }
 
+/// A part of a RemoteApp window, in the server's desktop pixels. The right and bottom edges lie
+/// just outside it.
+public struct RDPRemoteAppRect: Equatable, Hashable, Sendable {
+    public var left: Int32
+    public var top: Int32
+    public var right: Int32
+    public var bottom: Int32
+
+    public init(left: Int32, top: Int32, right: Int32, bottom: Int32) {
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+    }
+}
+
 /// One of a RemoteApp session's windows, as the server's window orders so far leave it
-/// ([MS-RDPERP] 2.2.1.3.1). What the server has not sent yet is at the value below, or nil.
+/// ([MS-RDPERP] 2.2.1.3.1), and ``RDPRemoteAppSession/moveWindow(_:to:size:isSnapped:)``. What the
+/// server has not sent yet is at the value below, or nil.
 public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     public enum ShowState: Equatable, Sendable {
         case hidden
@@ -93,15 +110,17 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     public var origin = RDPRemoteAppPoint(x: 0, y: 0)
     public var size = RDPRemoteAppSize(width: 0, height: 0)
     public var resizeMargins = ResizeMargins()
-    /// The window's shape, in pixels from ``origin``.
-    public var shape: [RDPFrameRect] = []
-    /// The top-left corner of the part of the window that shows. Only Windows Vista, 7, Server
-    /// 2008 and Server 2008 R2 let it differ from ``origin`` ([MS-RDPERP] notes 6 and 7).
-    public var visibleOrigin = RDPRemoteAppPoint(x: 0, y: 0)
-    /// The part of the window that shows, in pixels from ``visibleOrigin``: in a session without
-    /// window-mapped graphics, what to cut out of the desktop's picture. [MS-RDPERP] 2.2.1.3.1.2.1
-    /// calls these window coordinates; FreeRDP's X11 client takes them from ``visibleOrigin``.
-    public var visibleRegion: [RDPFrameRect] = []
+    /// The part of the window that shows, in pixels from ``origin``: in a session without
+    /// window-mapped graphics, what to cut out of the desktop's picture. It moves with the window
+    /// until the server sends another.
+    ///
+    /// Servers count it from places of their own, which RDPKit evens out: xrdp from the window's
+    /// corner, Weston from the desktop's.
+    public var visibleRegion: [RDPRemoteAppRect] = []
+    /// VisibleOffsetX and VisibleOffsetY: where the server's visibility rectangles count from.
+    /// Only Windows Vista, 7, Server 2008 and Server 2008 R2 ([MS-RDPERP] notes 6 and 7) and
+    /// Weston let it differ from ``origin``.
+    var visibleOffset = RDPRemoteAppPoint(x: 0, y: 0)
     /// The top-left corner of the window's client area on the desktop.
     public var clientAreaOrigin = RDPRemoteAppPoint(x: 0, y: 0)
     /// Windows never sends it ([MS-RDPERP] note 3).

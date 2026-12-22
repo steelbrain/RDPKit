@@ -314,9 +314,186 @@ private func reconnectingHarness() throws -> RemoteAppHarness {
     // A server that does not synchronize gets the launch at the deadline.
     let silent = try reconnectingHarness()
     #expect(silent.connection.remoteApp?.deadline != nil)
-    try silent.connection.handleRemoteAppDeadline()
+    try silent.connection.handleRemoteAppDeadline(now: .distantFuture)
     #expect(try silent.sentOrderTypes() == [0x01])
     #expect(silent.connection.remoteApp?.deadline == nil)
+}
+
+// MARK: xrdp and Weston, with what xrdp 0.10.1 and Weston in WSL sent
+
+/// Its orderLength does not count the header.
+private let xrdpHandshake = "05 00 04 00 01 00 00 00"
+private let westonHandshake = "13 00 0c 00 00 00 00 00 07 00 00 00"
+
+/// Before its handshake, and with capability sets like xrdp's or an old Windows's.
+private func earlyLaunchHarness() throws -> RemoteAppHarness {
+    let harness = try RemoteAppHarness()
+    harness.connection.remoteApp?.serverCapabilities?.supportLevel = 0x03
+    harness.connection.awaitRemoteAppHandshake()
+    return harness
+}
+
+@Test func xrdpGetsTheLaunchBeforeItsHandshakeAndOnlyOnce() throws {
+    let harness = try earlyLaunchHarness()
+    let state = try #require(harness.connection.remoteApp)
+    let launchTime = try #require(state.earlyLaunchTime)
+    #expect(state.nextDeadline == launchTime)
+    // Not at once: another server sends its handshake.
+    try harness.connection.handleRemoteAppDeadline(now: launchTime - .milliseconds(1))
+    #expect(try harness.sentPDUs().isEmpty)
+
+    let launch = hexData("01 00 16 00 08 00 0a 00 00 00 00 00") + utf16LittleEndian("||App")
+    try harness.connection.handleRemoteAppDeadline(now: launchTime)
+    #expect(try harness.sentPDUs() == [launch])
+    // xrdp dropped it: its session was not there yet.
+    let secondTime = try #require(harness.connection.remoteApp?.earlyLaunchTime)
+    #expect(secondTime - .now() > .seconds(8))
+    try harness.connection.handleRemoteAppDeadline(now: secondTime)
+    #expect(try harness.sentPDUs() == [launch])
+    #expect(harness.session == nil)
+
+    try harness.receive(xrdpHandshake)
+    #expect(try harness.sentOrderTypes() == startOrderTypes)
+    #expect(harness.session != nil)
+    #expect(harness.connection.remoteApp?.nextDeadline == nil)
+    try harness.connection.handleRemoteAppDeadline(now: .distantFuture)
+    // It sends another for each launch after that.
+    try harness.receive(xrdpHandshake)
+    #expect(try harness.sentOrderTypes() == startOrderTypes)
+    #expect(harness.sessions.value.count == 1)
+    #expect(harness.warnings.isEmpty)
+}
+
+@Test func xrdpGetsTheLaunchOnceItsSessionSpeaks() throws {
+    let harness = try earlyLaunchHarness()
+    /// The clipboard's Monitor Ready PDU.
+    func receiveClipboardData() throws {
+        let packet = mcsSendDataIndication(
+            channelID: 1004,
+            userData: RDPStaticVirtualChannelPDU(payload: hexData("01 00 00 00 00 00 00 00")).encodedUserData()
+        )
+        try harness.connection.handleStaticChannel(.parse(fromTPKT: packet), name: "cliprdr", packet: packet)
+    }
+    try receiveClipboardData()
+    let launchTime = try #require(harness.connection.remoteApp?.earlyLaunchTime)
+    #expect(launchTime <= .now())
+    try harness.connection.handleRemoteAppDeadline()
+    #expect(try harness.sentOrderTypes() == [0x01])
+    // That one got there, so there is no other, however long the handshake takes.
+    #expect(harness.connection.remoteApp?.earlyLaunchTime == nil)
+    try receiveClipboardData()
+    #expect(harness.connection.remoteApp?.earlyLaunchTime == nil)
+    try harness.receive(xrdpHandshake)
+    #expect(try harness.sentOrderTypes() == startOrderTypes)
+
+    // The session came up after a launch: its handshake gets the time to follow.
+    let slow = try earlyLaunchHarness()
+    try slow.connection.handleRemoteAppDeadline(now: #require(slow.connection.remoteApp?.earlyLaunchTime))
+    slow.connection.noteServerSessionRuns()
+    let lastTime = try #require(slow.connection.remoteApp?.earlyLaunchTime)
+    #expect(lastTime - .now() > .seconds(2) && lastTime - .now() < .seconds(4))
+    try slow.connection.handleRemoteAppDeadline(now: lastTime)
+    #expect(try slow.sentOrderTypes() == [0x01, 0x01])
+    #expect(slow.connection.remoteApp?.earlyLaunchTime == nil)
+
+    // A server that sends its handshake by itself is only waited for.
+    let windows = try RemoteAppHarness()
+    windows.connection.awaitRemoteAppHandshake()
+    windows.connection.noteServerSessionRuns()
+    #expect(windows.connection.remoteApp?.earlyLaunchTime == nil)
+}
+
+@Test func xrdpThatSendsItsHandshakeFirstGetsTheLaunchAfterIt() throws {
+    let harness = try earlyLaunchHarness()
+    try harness.receive(xrdpHandshake)
+    #expect(try harness.sentOrderTypes() == startOrderTypes + [0x01])
+}
+
+@Test func oldWindowsGetsTheLaunchItCountsAfterItsHandshake() throws {
+    // Slow to log on, it was sent launches it must ignore ([MS-RDPERP] 3.1.5.2).
+    let harness = try earlyLaunchHarness()
+    let launchTime = try #require(harness.connection.remoteApp?.earlyLaunchTime)
+    try harness.connection.handleRemoteAppDeadline(now: launchTime)
+    #expect(try harness.sentOrderTypes() == [0x01])
+    try harness.receive("05 00 08 00 b1 1d 00 00")
+    #expect(try harness.sentOrderTypes() == startOrderTypes + [0x01])
+}
+
+@Test func serverWithHandshakeExGetsNoEarlyLaunch() throws {
+    let harness = try RemoteAppHarness()
+    harness.connection.remoteApp?.serverCapabilities?.supportLevel = 0x9D
+    harness.connection.awaitRemoteAppHandshake()
+    #expect(harness.connection.remoteApp?.earlyLaunchTime == nil)
+    #expect(throws: RDPConnectionError.self) {
+        try harness.connection.handleRemoteAppDeadline(now: .distantFuture)
+    }
+    #expect(try harness.sentPDUs().isEmpty)
+}
+
+@Test func sessionLoopLaunchesEarlyWhileItWaitsForTheServer() throws {
+    let harness = try earlyLaunchHarness()
+    harness.connection.remoteApp?.earlyLaunchTime = .now()
+    try harness.connection.receiveAndDispatch()
+    #expect(try harness.sentOrderTypes() == [0x01])
+}
+
+@Test func westonIsNotWaitedForAndItsLaunchResultIsUnderstood() throws {
+    let harness = try RemoteAppHarness(configure: { $0.remoteApp = RDPRemoteApp(program: "/usr/bin/xterm") })
+    harness.connection.remoteApp?.serverCapabilities?.supportLevel = 0x9D
+    // The synchronization has begun, and does not end before a window opens.
+    try harness.receiveOrders(synchronizationBegan)
+    try harness.receive(westonHandshake)
+    #expect(try harness.sentOrderTypes() == startOrderTypes + [0x01])
+    #expect(harness.session?.isEnhanced == true)
+    _ = harness.takeEvents()
+    // The program ends with a NUL.
+    try harness.receive("""
+    80 00 2e 00 00 00 00 00 00 00 00 00 00 00 1e 00
+    2f 00 75 00 73 00 72 00 2f 00 62 00 69 00 6e 00 2f 00 78 00 74 00 65 00 72 00 6d 00 00 00
+    """)
+    #expect(harness.takeEvents() == [.launchCompleted(.init(program: "/usr/bin/xterm", code: .success))])
+    guard case .done = harness.connection.remoteApp?.launch else {
+        Issue.record("the result is not matched with the launch")
+        return
+    }
+}
+
+@Test func failedLaunchDoesNotWaitForeverForTheSynchronizationToEnd() throws {
+    let harness = try RemoteAppHarness()
+    try harness.receiveOrders(synchronizationBegan)
+    try harness.receive(handshake)
+    try harness.receiveLaunchResult(5)
+    #expect(harness.connection.remoteApp?.deadline != nil)
+    let error = #expect(throws: RDPConnectionError.self) {
+        try harness.connection.handleRemoteAppDeadline(now: .distantFuture)
+    }
+    #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .fileNotFound)))
+}
+
+@Test func ownMovesReachTheAppFromTheSessionThreadAndBeforeWhatTheServerMakesOfThem() throws {
+    let harness = try RemoteAppHarness()
+    try harness.receive(handshake)
+    try harness.receiveOrders(shownWindow)
+    _ = harness.takeEvents()
+    var window = try #require(harness.connection.remoteApp?.model.windows[1])
+    let session = try #require(harness.session)
+    #expect(session.moveWindow(window, to: .init(x: 400, y: 352), size: .init(width: 480, height: 320)))
+    #expect(harness.takeEvents().isEmpty)
+    try harness.connection.deliverPendingRemoteAppMoves()
+    window.origin = .init(x: 400, y: 352)
+    window.size = .init(width: 480, height: 320)
+    window.visibleRegion = [.init(left: 0, top: 0, right: 480, bottom: 320)]
+    #expect(harness.takeEvents() == [.windowUpdated(window)])
+    try harness.connection.deliverPendingRemoteAppMoves()
+    #expect(harness.takeEvents().isEmpty)
+
+    // The server's answer is here already: at 0,25, not 0,0.
+    #expect(session.moveWindow(window, to: .init(x: 0, y: 0), size: window.size))
+    try harness.receiveOrders("2e 13 00 00 08 00 01 01 00 00 00 00 00 00 00 19 00 00 00")
+    var refused = window
+    refused.origin = .init(x: 0, y: 0)
+    window.origin = .init(x: 0, y: 25)
+    #expect(harness.takeEvents() == [.windowUpdated(refused), .windowUpdated(window)])
 }
 
 // MARK: The handshake's deadline
@@ -326,7 +503,7 @@ private func reconnectingHarness() throws -> RemoteAppHarness {
     harness.connection.awaitRemoteAppHandshake()
     let deadline = try #require(harness.connection.remoteApp?.deadline)
     #expect(deadline - .now() > .seconds(25))
-    let error = #expect(throws: RDPConnectionError.self) { try harness.connection.handleRemoteAppDeadline() }
+    let error = #expect(throws: RDPConnectionError.self) { try harness.connection.handleRemoteAppDeadline(now: .distantFuture) }
     #expect(error?.failure == .timedOut)
     #expect(error?.description == "server did not start RemoteApp: no handshake on the rail channel within 30 seconds")
     // The session loop looks at it whatever else the session waits for.
@@ -350,17 +527,18 @@ private func reconnectingHarness() throws -> RemoteAppHarness {
     harness.connection.selectedProtocols = .tls
     harness.connection.hasPresentedFrame = true
     harness.connection.awaitRemoteAppHandshake()
-    try harness.connection.handleRemoteAppDeadline()
+    try harness.connection.handleRemoteAppDeadline(now: .distantFuture)
     #expect(harness.connection.remoteApp?.deadline == nil)
     // They are in: now the server has to start.
     harness.connection.report.rdpLogonNotification = .plainNotify
     harness.connection.awaitRemoteAppHandshake()
-    #expect(throws: RDPConnectionError.self) { try harness.connection.handleRemoteAppDeadline() }
+    #expect(throws: RDPConnectionError.self) { try harness.connection.handleRemoteAppDeadline(now: .distantFuture) }
 
     let verified = try RemoteAppHarness()
     verified.connection.selectedProtocols = .credSSP
     verified.connection.hasPresentedFrame = true
-    #expect(throws: RDPConnectionError.self) { try verified.connection.handleRemoteAppDeadline() }
+    verified.connection.awaitRemoteAppHandshake()
+    #expect(throws: RDPConnectionError.self) { try verified.connection.handleRemoteAppDeadline(now: .distantFuture) }
 }
 
 @Test func liveRemoteAppSessionHasNoFirstFrameDeadline() throws {
@@ -570,6 +748,11 @@ private func reconnectingHarness() throws -> RemoteAppHarness {
     old.iconCacheSize = .init(caches: 1, entries: 600)
     #expect(old.clientAnswer?.windowSupportLevel == 1)
     #expect(old.clientAnswer?.iconCacheSize == .init(caches: 1, entries: 12))
+    // Weston's window level is 3, one above what [MS-RDPERP] 2.2.1.1.2 has.
+    var weston = windows
+    weston.supportLevel = 0x9D
+    weston.windowSupportLevel = 3
+    #expect(weston.clientAnswer == windows.clientAnswer)
     var none = windows
     none.supportLevel = 0xFE
     #expect(none.clientAnswer == nil)

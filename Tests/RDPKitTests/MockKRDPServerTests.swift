@@ -3260,6 +3260,41 @@ struct MockKRDPServerTests {
         #expect(run.report.rdpRemoteAppLaunchResults?.count == 1)
     }
 
+    /// The server says nothing after it has opened the window, so only the move ends the wait.
+    @Test func remoteAppMoveFromAnotherThreadUpdatesTheWindow() throws {
+        let cancellation = RDPConnectionCancellation()
+        let session = Locked<RDPRemoteAppSession?>(nil)
+        let updates = Locked<[RDPRemoteAppWindow]>([])
+        let run = try runMock(.init(remoteApp: .init(staysOpen: true)), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: {
+            RDPSessionClient().run(
+                configuration: $0,
+                onRemoteAppReady: { ready in session.withLock { $0 = ready } },
+                onRemoteAppEvent: { event in
+                    if case let .windowCreated(window) = event, let session = session.value {
+                        Thread.detachNewThread {
+                            // Once the session loop waits again.
+                            Thread.sleep(forTimeInterval: 0.2)
+                            session.moveWindow(window, to: .init(x: 10, y: 20), size: .init(width: 300, height: 200))
+                            Thread.sleep(forTimeInterval: 10)
+                            cancellation.cancel()
+                        }
+                    }
+                    if case let .windowUpdated(window) = event {
+                        updates.withLock { $0.append(window) }
+                        cancellation.cancel()
+                    }
+                },
+                cancellation: cancellation
+            )
+        })
+        #expect(updates.value.map(\.origin) == [.init(x: 10, y: 20)])
+        #expect(run.transcript.remoteAppPDUs.last?.littleEndianUInt16(at: 0) == RDPRemoteAppOrderType.windowMove)
+        #expect(run.report.failure == .cancelled)
+    }
+
     @Test func remoteAppLaunchFailureEndsTheRunAsSuch() throws {
         let run = try runMock(.init(remoteApp: .init(launchCodes: [1, 3])), {
             $0.graphicsFrameCaptureLimit = nil

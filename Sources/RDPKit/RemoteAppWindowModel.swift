@@ -284,7 +284,7 @@ struct RDPRemoteAppWindowModel {
     /// The marker window stands for this device's own windows in the server's order, so only a
     /// window in front of it is to be activated ([MS-RDPERP] 3.2.5.2.9.2).
     private func isRemoteWindowInFront(_ id: UInt32) -> Bool {
-        guard id != 0, id != markerWindowID else {
+        guard id != 0, id != markerWindowID, id != RDPRemoteAppWindow.westonDesktopID else {
             return false
         }
         guard let markerWindowID,
@@ -294,6 +294,29 @@ struct RDPRemoteAppWindowModel {
             return true
         }
         return window < marker
+    }
+
+    // MARK: Moves of the client's own
+
+    /// Takes over where the client told the server to put a window. xrdp moves the window but
+    /// never says so (rail_process_window_move in chansrv/rail.c), and until another server does,
+    /// an order about something else would put the window back.
+    mutating func moveWindow(_ move: RDPRemoteAppWindowMove) -> [RDPRemoteAppEvent] {
+        guard let window = windows[move.windowID], window.origin != move.origin || window.size != move.size else {
+            return []
+        }
+        return updateWindow(move.windowID) { window in
+            window.origin = move.origin
+            if window.size != move.size {
+                window.size = move.size
+                window.visibleRegion = [RDPRemoteAppRect(
+                    left: 0,
+                    top: 0,
+                    right: Int32(clamping: move.size.width),
+                    bottom: Int32(clamping: move.size.height)
+                )]
+            }
+        }
     }
 
     // MARK: Channel PDUs
@@ -323,6 +346,13 @@ struct RDPRemoteAppWindowModel {
             window.processImageName = processImageName ?? window.processImageName
         }
     }
+}
+
+/// A Window Move or Window Snap PDU as the app asked for it, without the resize margins.
+struct RDPRemoteAppWindowMove: Equatable, Sendable {
+    var windowID: UInt32
+    var origin: RDPRemoteAppPoint
+    var size: RDPRemoteAppSize
 }
 
 /// How many icons the client keeps for the server to name again ([MS-RDPERP] 2.2.1.1.2).

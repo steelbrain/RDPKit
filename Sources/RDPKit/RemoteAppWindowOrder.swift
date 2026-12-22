@@ -94,12 +94,16 @@ struct RDPWindowingOrderFields: OptionSet {
 }
 
 extension RDPRemoteAppWindow {
+    /// What Weston calls the desktop, as the owner of windows without one and as the active window
+    /// when none is (RDP_RAIL_DESKTOP_WINDOW_ID in rdprail.c).
+    static let westonDesktopID: UInt32 = 0xFFFF_FFFF
+
     /// Takes over the fields a New or Existing Window order has ([MS-RDPERP] 2.2.1.3.1.2.1), in
     /// the order they are sent.
     mutating func merge(_ fields: RDPWindowingOrderFields, from cursor: inout ByteCursor) throws {
         if fields.contains(.owner) {
             let owner = try cursor.readLittleEndianUInt32()
-            ownerID = owner == 0 ? nil : owner
+            ownerID = owner == 0 || owner == Self.westonDesktopID ? nil : owner
         }
         if fields.contains(.style) {
             style = try cursor.readLittleEndianUInt32()
@@ -147,13 +151,27 @@ extension RDPRemoteAppWindow {
             size = try cursor.readRemoteAppSize()
         }
         if fields.contains(.windowRects) {
-            shape = try cursor.readRemoteAppRects()
+            // The window's shape, not kept: the visible region is within it.
+            _ = try cursor.readRemoteAppRects()
         }
         if fields.contains(.visibleOffset) {
-            visibleOrigin = try cursor.readRemoteAppPoint()
+            visibleOffset = try cursor.readRemoteAppPoint()
         }
         if fields.contains(.visibility) {
-            visibleRegion = try cursor.readRemoteAppRects()
+            // [MS-RDPERP] 2.2.1.3.1.2.1 calls these window coordinates, but FreeRDP's X11 client
+            // counts them from the visible offset. That holds for xrdp 0.10.1, which sends
+            // 0,0,480,320 with the window's own offset, and for Weston (rdprail.c), which sends
+            // desktop coordinates with a visible offset of 0,0.
+            let x = visibleOffset.x &- origin.x
+            let y = visibleOffset.y &- origin.y
+            visibleRegion = try cursor.readRemoteAppRects().map { rect in
+                RDPRemoteAppRect(
+                    left: rect.left &+ x,
+                    top: rect.top &+ y,
+                    right: rect.right &+ x,
+                    bottom: rect.bottom &+ y
+                )
+            }
         }
         if fields.contains(.overlayDescription) {
             overlayDescription = try cursor.readRemoteAppString()
@@ -202,21 +220,27 @@ extension ByteCursor {
         try RDPRemoteAppSize(width: readLittleEndianUInt32(), height: readLittleEndianUInt32())
     }
 
-    /// A 16-bit count and as many TS_RECTANGLE_16 ([MS-RDPERP] 2.2.1.2.2), which the order's
-    /// own 16-bit size bounds.
-    fileprivate mutating func readRemoteAppRects() throws -> [RDPFrameRect] {
+    /// A 16-bit count and as many TS_RECTANGLE_16, which the order's own 16-bit size bounds.
+    /// [MS-RDPERP] 2.2.1.2.2 has unsigned edges, but Weston's wrap for a window that sticks out of
+    /// the desktop: `0b 00 f9 ff 37 02 9a 01` for one at 11,-7. No desktop reaches 32,768 pixels,
+    /// so every edge reads as signed.
+    fileprivate mutating func readRemoteAppRects() throws -> [RDPRemoteAppRect] {
         let count = try Int(readLittleEndianUInt16())
         guard count * 8 <= remaining else {
             throw RDPDecodeError.truncated(needed: count * 8, remaining: remaining)
         }
         return try (0 ..< count).map { _ in
-            try RDPFrameRect(
-                left: readLittleEndianUInt16(),
-                top: readLittleEndianUInt16(),
-                right: readLittleEndianUInt16(),
-                bottom: readLittleEndianUInt16()
+            try RDPRemoteAppRect(
+                left: readRemoteAppEdge(),
+                top: readRemoteAppEdge(),
+                right: readRemoteAppEdge(),
+                bottom: readRemoteAppEdge()
             )
         }
+    }
+
+    private mutating func readRemoteAppEdge() throws -> Int32 {
+        try Int32(Int16(bitPattern: readLittleEndianUInt16()))
     }
 }
 

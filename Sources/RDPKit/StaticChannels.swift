@@ -53,6 +53,9 @@ extension RDPClientConnection {
             return
         }
 
+        if [RDPStaticVirtualChannel.cliprdr, .rdpsnd, .rdpdr].contains(where: { $0.name == name }) {
+            noteServerSessionRuns()
+        }
         switch name {
         case RDPStaticVirtualChannel.drdynvc.name:
             try handleDynamicChannelPDU(payload, packet: packet)

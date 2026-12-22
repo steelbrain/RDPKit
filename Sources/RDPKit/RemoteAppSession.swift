@@ -56,6 +56,10 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     private let lock = NSLock()
     /// The latest PDU for each system parameter sent, in the order first sent.
     private var systemParameters: [(type: UInt32, pdu: Data)] = []
+    /// Moves sent that the window model does not have yet.
+    private var pendingMoves: [RDPRemoteAppWindowMove] = []
+    /// Has the session thread take ``takePendingMoves()``.
+    private let pendingMoveHandler: @Sendable () -> Void
 
     init(
         flags: RDPRemoteAppHandshakeFlags,
@@ -64,7 +68,8 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         staticChannelID: UInt16,
         channel: Channel,
         chunkSize: RDPStaticVirtualChannelChunkSize,
-        connectionContext: RDPConnectionContext
+        connectionContext: RDPConnectionContext,
+        pendingMoveHandler: @escaping @Sendable () -> Void
     ) {
         self.flags = flags
         self.serverSupportsCloaking = serverSupportsCloaking
@@ -74,6 +79,7 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         self.channel = channel
         self.chunkSize = chunkSize
         self.connectionContext = connectionContext
+        self.pendingMoveHandler = pendingMoveHandler
     }
 
     /// Whether this session sends nothing more: the connection has closed. Read from any thread.
@@ -118,6 +124,11 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// ``RDPRemoteAppWindow/resizeMargins``, which RDPKit adds as the PDU wants them
     /// ([MS-RDPERP] 3.2.5.1.6).
     ///
+    /// The window's place and size are these from then on, as a
+    /// ``RDPRemoteAppEvent/windowUpdated(_:)`` says: xrdp never confirms a move. A server that
+    /// puts the window elsewhere says where with its next order; Weston keeps the size as it was.
+    /// Move no menu or other popup: the version of Weston in WSL crashes on it.
+    ///
     /// `isSnapped` says this device's window arrangement put it there, for servers that arrange
     /// their windows in the same way; any other just moves it.
     @discardableResult
@@ -132,13 +143,27 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         let top = Int64(origin.y) - Int64(margins.top)
         let right = Int64(origin.x) + Int64(size.width) + Int64(margins.right)
         let bottom = Int64(origin.y) + Int64(size.height) + Int64(margins.bottom)
-        return send(RDPRemoteAppClientPDU.windowMove(
+        let isSent = send(RDPRemoteAppClientPDU.windowMove(
             isSnapped && flags.contains(.snapArrange)
                 ? RDPRemoteAppOrderType.snapArrange
                 : RDPRemoteAppOrderType.windowMove,
             windowID: window.id,
             edges: [left, top, right, bottom].map { Int16(clamping: $0) }
         ))
+        if isSent {
+            lock.withLock {
+                pendingMoves.append(RDPRemoteAppWindowMove(windowID: window.id, origin: origin, size: size))
+            }
+            pendingMoveHandler()
+        }
+        return isSent
+    }
+
+    func takePendingMoves() -> [RDPRemoteAppWindowMove] {
+        lock.withLock {
+            defer { pendingMoves = [] }
+            return pendingMoves
+        }
     }
 
     /// Passes on what the user did at a notification icon. A click is a button's down and up.

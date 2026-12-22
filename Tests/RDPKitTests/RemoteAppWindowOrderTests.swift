@@ -108,9 +108,8 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     window.origin = RDPRemoteAppPoint(x: 141, y: 154)
     window.clientAreaDelta = RDPRemoteAppPoint(x: 142, y: 154)
     window.size = RDPRemoteAppSize(width: 1_510, height: 834)
-    window.shape = [RDPFrameRect(left: 0, top: 0, right: 1_510, bottom: 834)]
-    window.visibleOrigin = RDPRemoteAppPoint(x: 141, y: 154)
-    window.visibleRegion = [RDPFrameRect(left: 0, top: 0, right: 1_510, bottom: 834)]
+    window.visibleOffset = RDPRemoteAppPoint(x: 141, y: 154)
+    window.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: 1_510, bottom: 834)]
     #expect(events == [.windowCreated(window)])
     #expect(window.ownerID == nil)
 }
@@ -132,7 +131,7 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     body += uint32(140, 150) // WNDSIZE
     body += hexData("02 00 01 00 02 00 03 00 04 00 05 00 06 00 07 00 08 00") // WNDRECTS
     body += uint32(16, 17) // VISOFFSET
-    body += hexData("00 00") // VISIBILITY
+    body += hexData("01 00 01 00 02 00 03 00 04 00") // VISIBILITY
     body += unicodeString("Badge") // OVERLAY_DESCRIPTION
     body += Data([0x00]) // TASKBAR_BUTTON
     body += Data([0x01]) // ENFORCE_SERVER_ZORDER
@@ -156,11 +155,9 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     window.origin = RDPRemoteAppPoint(x: -10, y: 11)
     window.clientAreaDelta = RDPRemoteAppPoint(x: 12, y: 13)
     window.size = RDPRemoteAppSize(width: 140, height: 150)
-    window.shape = [
-        RDPFrameRect(left: 1, top: 2, right: 3, bottom: 4),
-        RDPFrameRect(left: 5, top: 6, right: 7, bottom: 8),
-    ]
-    window.visibleOrigin = RDPRemoteAppPoint(x: 16, y: 17)
+    window.visibleOffset = RDPRemoteAppPoint(x: 16, y: 17)
+    // 26,6 from the window's corner, where the visible offset is.
+    window.visibleRegion = [RDPRemoteAppRect(left: 27, top: 8, right: 29, bottom: 10)]
     window.overlayDescription = "Badge"
     window.hasTaskbarButton = false
     window.enforcesServerOrder = true
@@ -511,6 +508,99 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     #expect(try model.apply(order(0x0400_0004)) == [.synchronizationCompleted])
     #expect(!model.isSynchronizing)
     #expect(Array(model.windows.keys) == [2])
+}
+
+// MARK: What xrdp 0.10.1 and Weston in WSL sent
+
+@Test func xrdpWindowIsShownThoughItsShowOrderComesFirst() throws {
+    var model = RDPRemoteAppWindowModel()
+    #expect(try model.apply(hexData("2e 0c 00 10 00 00 01 03 00 80 00 05")).isEmpty)
+    let events = try model.apply(hexData("""
+    2e 74 00 1e df 05 11 03 00 80 00 21 02 00 00 00 00 cf 00 00 00 04 00 05
+    12 00 52 00 41 00 49 00 4c 00 20 00 4d 00 61 00 69 00 6e 00
+    00 00 00 00 00 00 00 00 e0 01 00 00 40 01 00 00 21 02 00 00 00 00 00 00 00 00 00 00
+    00 00 00 00 00 00 00 00 e0 01 00 00 40 01 00 00 01 00 00 00 00 00 e0 01 40 01
+    00 00 00 00 00 00 00 00 01 00 00 00 00 00 e0 01 40 01
+    """))
+    let window = try #require(model.windows[0x0080_0003])
+    #expect(events == [.windowCreated(window)])
+    #expect(window.showState == .normal)
+    #expect(window.title == "RAIL Main")
+    #expect(window.size == RDPRemoteAppSize(width: 480, height: 320))
+    #expect(window.visibleRegion == [RDPRemoteAppRect(left: 0, top: 0, right: 480, bottom: 320)])
+}
+
+@Test func westonRectanglesCountFromTheDesktopAndCanBeNegative() throws {
+    var model = RDPRemoteAppWindowModel()
+    // At 11,-7.
+    _ = try model.apply(hexData("""
+    2e 5d 00 1a df 81 11 01 00 00 00 ff ff ff ff 00 00 c7 94 00 00 08 00 00 00 00 00 00 00 00 00 00
+    2c 02 00 00 a1 01 00 00 0b 00 00 00 f9 ff ff ff 00 00 00 00 00 00 00 00 2c 02 00 00 a1 01 00 00
+    01 00 0b 00 f9 ff 37 02 9a 01 00 00 00 00 00 00 00 00 01 00 0b 00 f9 ff 37 02 9a 01 01
+    """))
+    var window = try #require(model.windows[1])
+    #expect(window.showState == .hidden)
+    #expect(window.origin == RDPRemoteAppPoint(x: 11, y: -7))
+    // Whole, in the window's own coordinates.
+    let whole = [RDPRemoteAppRect(left: 0, top: 0, right: 556, bottom: 417)]
+    #expect(window.visibleRegion == whole)
+    // Its owner is Weston's name for the desktop.
+    #expect(window.ownerID == nil)
+
+    // Moved, with the rectangles at the new place: 362,303.
+    _ = try model.apply(hexData("""
+    2e 4e 00 04 0f 81 01 01 00 00 00 14 00 52 00 41 00 49 00 4c 00 20 00 4d 00 61 00 69 00 6e 00 00 00
+    2c 02 00 00 99 01 00 00 6a 01 00 00 2f 01 00 00 2c 02 00 00 a1 01 00 00
+    01 00 6a 01 2f 01 96 03 d0 02 01 00 6a 01 2f 01 96 03 d0 02 00
+    """))
+    window = try #require(model.windows[1])
+    #expect(window.origin == RDPRemoteAppPoint(x: 362, y: 303))
+    #expect(window.visibleRegion == whole)
+
+    // Moved, without them (rdprail.c sends them with a new size alone): it takes its region along.
+    _ = try model.apply(windowOrder(1, flags: 0x0800, uint32(20, 30)))
+    window = try #require(model.windows[1])
+    #expect(window.origin == RDPRemoteAppPoint(x: 20, y: 30))
+    #expect(window.visibleRegion == whole)
+}
+
+@Test func westonDesktopIsNoActiveWindow() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindow(1))
+    // As the synchronization begins, before the marker window is known.
+    #expect(try model.apply(hexData("2e 10 00 30 00 00 04 ff ff ff ff 01 fe ff ff ff")).last
+        == .activeWindowChanged(id: nil))
+}
+
+@Test func rectanglesFarOffDoNotOverflow() throws {
+    var model = RDPRemoteAppWindowModel()
+    let body = uint32(0x7FFF_FFFF, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0000) + hexData("01 00 ff ff ff ff 00 80 ff 7f")
+    #expect(try model.apply(windowOrder(1, flags: 0x1000_1A00, body)).count == 1)
+}
+
+// MARK: Moves of the client's own
+
+@Test func ownMoveIsTheWindowsPlaceUntilTheServerSaysOtherwise() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindowCapture)
+    var window = try #require(model.windows[0x0012_0158])
+    // Moved alone, it keeps its visible region.
+    window.origin = RDPRemoteAppPoint(x: -20, y: 40)
+    let move = RDPRemoteAppWindowMove(windowID: window.id, origin: window.origin, size: window.size)
+    #expect(model.moveWindow(move) == [.windowUpdated(window)])
+    #expect(model.moveWindow(move).isEmpty)
+    // An order about something else leaves it there.
+    window.title = "Downloads"
+    #expect(try model.apply(windowOrder(window.id, flags: 0x04, unicodeString("Downloads"))) == [.windowUpdated(window)])
+    // At a new size, all of it shows.
+    window.size = RDPRemoteAppSize(width: 800, height: 600)
+    window.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: 800, bottom: 600)]
+    #expect(model.moveWindow(.init(windowID: window.id, origin: window.origin, size: window.size))
+        == [.windowUpdated(window)])
+    // The server put it elsewhere.
+    window.origin = RDPRemoteAppPoint(x: 0, y: 25)
+    #expect(try model.apply(windowOrder(window.id, flags: 0x0800, uint32(0, 25))) == [.windowUpdated(window)])
+    #expect(model.moveWindow(.init(windowID: 5, origin: window.origin, size: window.size)).isEmpty)
 }
 
 @Test func markerWindowIsNoWindowAndDecidesActivation() throws {

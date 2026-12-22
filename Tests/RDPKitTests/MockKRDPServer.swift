@@ -372,6 +372,8 @@ struct MockRemoteAppBehavior {
     /// The ExecResult of each launch in turn, the last one for those after it. Another desktop
     /// comes up after RAIL_EXEC_E_HOOK_NOT_LOADED.
     var launchCodes: [UInt16] = [0]
+    /// Whether the window stays open, and the session with it.
+    var staysOpen = false
 }
 
 /// The one-time credentials and GUID of each `redirectLikeGnomeHandover` hand-over,
@@ -1580,6 +1582,9 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
         ]), context: context)
         if options.redirectionBehavior == .redirectFirstConnection, connectionIndex == options.redirectedConnection {
             write(MockKRDPFixtures.serverRedirection(), context: context)
+            return
+        }
+        guard !remoteApp.staysOpen else {
             return
         }
         // The deletion captured in [MS-RDPERP] 4.1.1.2, in a slow-path update.

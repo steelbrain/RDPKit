@@ -66,7 +66,8 @@ enum RDPRemoteAppServerPDU: Equatable, Sendable {
     private static let maximumStringByteCount = 520
 
     /// `payload` is one reassembled channel message: TS_RAIL_PDU_HEADER, whose orderLength counts
-    /// itself ([MS-RDPERP] 2.2.2.1), and the body.
+    /// itself ([MS-RDPERP] 2.2.2.1), and the body. xrdp's handshake leaves the header out of it
+    /// (`05 00 04 00 01 00 00 00` from 0.10.1; rail_send_init in chansrv/rail.c).
     static func parse(_ payload: Data) throws -> RDPRemoteAppServerPDU {
         var header = ByteCursor(payload)
         let orderType = try header.readLittleEndianUInt16()
@@ -74,7 +75,8 @@ enum RDPRemoteAppServerPDU: Equatable, Sendable {
         guard orderLength >= 4 else {
             throw RDPDecodeError.invalidRemoteAppPDU
         }
-        var body = try ByteCursor(header.readData(count: orderLength - 4))
+        let leavesOutHeader = orderLength == header.remaining
+        var body = try ByteCursor(header.readData(count: leavesOutHeader ? orderLength : orderLength - 4))
         switch orderType {
         case RDPRemoteAppOrderType.handshake:
             return try .handshake(buildNumber: body.readLittleEndianUInt32(), flags: [])
@@ -182,7 +184,8 @@ enum RDPRemoteAppServerPDU: Equatable, Sendable {
         return RDPRemoteAppSize(width: UInt32(max(0, size.x)), height: UInt32(max(0, size.y)))
     }
 
-    /// The string up to its terminator, if it has one.
+    /// The string up to its terminator, if it has one: Weston ends the program in its launch result
+    /// with one, though [MS-RDPERP] 2.2.2.3.2 has none.
     private static func string(_ data: Data) throws -> String {
         guard data.count <= maximumStringByteCount else {
             throw RDPDecodeError.invalidRemoteAppPDU

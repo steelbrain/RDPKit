@@ -138,6 +138,8 @@ import Testing
 @Test func remoteAppServerPDUsParseFromTheSpecCaptures() throws {
     // 4.2.1
     #expect(try RDPRemoteAppServerPDU.parse(hexData("05 00 08 00 71 17 00 00")) == .handshake(buildNumber: 6_001, flags: []))
+    // xrdp 0.10.1, whose orderLength does not count the header.
+    #expect(try RDPRemoteAppServerPDU.parse(hexData("05 00 04 00 01 00 00 00")) == .handshake(buildNumber: 1, flags: []))
     // 4.3.2
     #expect(try RDPRemoteAppServerPDU.parse(hexData("""
     80 00 24 00 08 00 03 00 15 00 00 00 00 00 14 00
