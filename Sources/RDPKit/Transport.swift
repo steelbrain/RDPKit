@@ -178,14 +178,14 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     private var waiter: EventLoopPromise<Data>?
     private var handshake: EventLoopPromise<Void>?
     private(set) var failure: Error?
-    /// The first bytes the server sent, at most `firstReceivedByteLimit`.
-    private(set) var firstReceivedBytes = Data()
-    private static let firstReceivedByteLimit = 16
     /// Whether the connection ended, or for now stands, partway through a message.
     private(set) var hasPartialMessage = false
     private var isTLSEstablished = false
     /// Whether the server ended TLS with a close_notify, its own or its gateway's.
     private var isTLSClosedByServer = false
+    /// The first bytes the server sent, at most `firstReceivedByteLimit`.
+    private(set) var firstReceivedBytes = Data()
+    private static let firstReceivedByteLimit = 16
     private var readPending = false
     /// Whether `wake` came while nothing waited, so the next wait ends at once.
     private var isWoken = false
@@ -1054,6 +1054,12 @@ final class RDPTransport {
                     "the server's certificate does not allow ECDHE key exchange (KEY_USAGE_BIT_INCORRECT); "
                         + "legacyRSAKeyExchange .fallback or .always allows RSA key exchange",
                     failure: .tlsKeyUsageIncorrect
+                )
+            }
+            if isNetworkLoss(error) {
+                throw RDPConnectionError.tls(
+                    "connection lost during the TLS handshake: \(connectionErrorDescription(error))",
+                    failure: .connectionLost
                 )
             }
             throw RDPConnectionError.tls(String(describing: error))

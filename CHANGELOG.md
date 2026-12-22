@@ -71,7 +71,8 @@
   session with `RDPConnectionFailure.connectionClosed`, not with success.
 - A network that went away between the CredSSP credentials and the server's
   answer is reported as `connectionLost`. It was
-  `credSSPClosedAfterCredentials`, which says they may be wrong.
+  `credSSPClosedAfterCredentials`, which says they may be wrong. So is
+  one that went away during the TLS handshake, which was reported as `tls`.
 
 ### Additions
 

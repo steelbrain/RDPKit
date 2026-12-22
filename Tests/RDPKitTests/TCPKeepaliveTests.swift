@@ -16,6 +16,7 @@ enum TransportRoute: CaseIterable, Sendable {
     func negotiate(
         keepalive: RDPTCPKeepalive = RDPTCPKeepalive(),
         callbacks: RDPSessionCallbacks = RDPSessionCallbacks(),
+        answersTLS: Bool = true,
         serverGroup: EventLoopGroup
     ) throws -> (client: RDPClientConnection, server: Channel) {
         let tls = try NIOSSLContext(configuration: MockKRDPTLS.configuration())
@@ -28,7 +29,7 @@ enum TransportRoute: CaseIterable, Sendable {
             server = try ServerBootstrap(group: serverGroup)
                 .childChannelInitializer { channel in
                     channel.eventLoop.makeCompletedFuture {
-                        try channel.pipeline.syncOperations.addHandler(TLSSelectingHandler(tls: tls))
+                        try channel.pipeline.syncOperations.addHandler(TLSSelectingHandler(tls: answersTLS ? tls : nil))
                         accepted.succeed(channel)
                     }
                 }
@@ -43,7 +44,7 @@ enum TransportRoute: CaseIterable, Sendable {
                 onUpgrade: { channel in
                     channel.eventLoop.makeCompletedFuture {
                         try channel.pipeline.syncOperations.addHandler(TestServerWebSocketTunnelBridge())
-                        try channel.pipeline.syncOperations.addHandler(TLSSelectingHandler(tls: tls))
+                        try channel.pipeline.syncOperations.addHandler(TLSSelectingHandler(tls: answersTLS ? tls : nil))
                         accepted.succeed(channel)
                     }
                 }
@@ -62,15 +63,15 @@ enum TransportRoute: CaseIterable, Sendable {
 }
 
 /// Answers the X.224 Connection Request by selecting PROTOCOL_SSL ([MS-RDPBCGR] 2.2.1.2), then
-/// takes the TLS handshake.
+/// takes the TLS handshake, or never answers it without `tls`.
 final class TLSSelectingHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
-    private let tls: NIOSSLContext
+    private let tls: NIOSSLContext?
     private var hasAnswered = false
 
-    init(tls: NIOSSLContext) {
+    init(tls: NIOSSLContext?) {
         self.tls = tls
     }
 
@@ -83,6 +84,9 @@ final class TLSSelectingHandler: ChannelInboundHandler {
             0x03, 0x00, 0x00, 0x13, 0x0E, 0xD0, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x02, 0x00, 0x08, 0x00, 0x01, 0x00, 0x00, 0x00,
         ])), promise: nil)
+        guard let tls else {
+            return
+        }
         do {
             try context.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: tls), position: .before(self))
         } catch {

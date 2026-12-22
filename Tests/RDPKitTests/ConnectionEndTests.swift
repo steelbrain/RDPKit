@@ -355,3 +355,26 @@ func aNetworkLostAfterTheCredentialsLeavesThemAlone(errno: Int32, failure: RDPCo
     }
     #expect(error.map(connection.client.connectionError)?.failure == failure)
 }
+
+/// A network that goes away during the TLS handshake is a lost connection. A reset stays a
+/// failed handshake, as a server that refuses what the client offers can answer it so.
+@Test(arguments: [
+    (ETIMEDOUT, RDPConnectionFailure.connectionLost),
+    (EHOSTUNREACH, .connectionLost),
+    (ECONNRESET, .tls),
+])
+func aNetworkLostDuringTheTLSHandshakeIsALostConnection(errno: Int32, failure: RDPConnectionFailure) throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    defer { group.shutdownGracefully { _ in } }
+    let (client, _) = try TransportRoute.direct.negotiate(answersTLS: false, serverGroup: group)
+    let transport = try #require(client.transport)
+    let channel = transport.channel
+    channel.eventLoop.scheduleTask(in: .milliseconds(200)) {
+        channel.pipeline.fireErrorCaught(IOError(errnoCode: errno, reason: "read"))
+    }
+
+    let error = #expect(throws: RDPConnectionError.self) {
+        try transport.startTLS(serverHostname: nil)
+    }
+    #expect(error?.failure == failure)
+}
