@@ -39,6 +39,8 @@ struct RDPRemoteAppWindowModel {
     private var iconCache: [RDPRemoteAppIconCacheKey: RDPRemoteAppIcon] = [:]
     /// The server's windows from front to back, the marker window included.
     private var windowOrder: [UInt32] = []
+    /// ActiveWindowId, which can name a window before its own order comes.
+    private var activeWindowID: UInt32?
     private var isDesktopMonitored: Bool?
     private(set) var isSynchronizing = false
     /// The server has sent all its windows at least once.
@@ -98,6 +100,9 @@ struct RDPRemoteAppWindowModel {
         let known = entries[id]
         if fields.contains(.deleted) {
             entries[id] = nil
+            if activeWindowID == id {
+                activeWindowID = nil
+            }
             return known == nil ? [] : [.windowDeleted(id: id)]
         }
         if fields.contains(.icon) || fields.contains(.cachedIcon) {
@@ -139,7 +144,11 @@ struct RDPRemoteAppWindowModel {
         var entry = Entry(window: window)
         try entry.window.merge(fields, placement: &entry.placement, from: &cursor)
         entries[id] = entry
-        return [known == nil ? .windowCreated(entry.window) : .windowUpdated(entry.window)]
+        guard known == nil else {
+            return [.windowUpdated(entry.window)]
+        }
+        return [.windowCreated(entry.window)]
+            + (id == activeWindowID && isRemoteWindowInFront(id) ? [.activeWindowChanged(id: id)] : [])
     }
 
     private mutating func updateWindow(
@@ -259,7 +268,7 @@ struct RDPRemoteAppWindowModel {
             isSynchronizing = false
             return removeAll() + monitoringChanged(to: false)
         }
-        let activeWindowID = fields.contains(.desktopActiveWindow) ? try cursor.readLittleEndianUInt32() : nil
+        let newActiveWindowID = fields.contains(.desktopActiveWindow) ? try cursor.readLittleEndianUInt32() : nil
         var newOrder: [UInt32]?
         if fields.contains(.desktopZOrder) {
             let count = try cursor.readUInt8()
@@ -286,8 +295,10 @@ struct RDPRemoteAppWindowModel {
             windowOrder = newOrder
             events.append(.windowOrderChanged(newOrder.filter { $0 != markerWindowID }))
         }
-        if let activeWindowID {
-            events.append(.activeWindowChanged(id: isRemoteWindowInFront(activeWindowID) ? activeWindowID : nil))
+        if let newActiveWindowID {
+            activeWindowID = newActiveWindowID
+            let isRemote = entries[newActiveWindowID] != nil && isRemoteWindowInFront(newActiveWindowID)
+            events.append(.activeWindowChanged(id: isRemote ? newActiveWindowID : nil))
         }
         return events
     }

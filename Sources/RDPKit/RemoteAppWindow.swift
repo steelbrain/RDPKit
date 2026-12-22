@@ -301,8 +301,8 @@ public enum RDPRemoteAppEvent: Equatable, Sendable {
     case notificationShown(RDPRemoteAppNotification)
     /// The server's windows from front to back. It can name windows the client was not sent.
     case windowOrderChanged([UInt32])
-    /// The window to bring to the front and give the keyboard; nil when the active window is
-    /// not one of the session's, so a window of this device's own keeps the keyboard.
+    /// The window to bring to the front and give the keyboard; nil when the active window is none
+    /// of those created so far, so a window of this device's own keeps the keyboard.
     case activeWindowChanged(id: UInt32?)
     /// Whether the server watches the desktop the user is at. While it does not, such as at its
     /// logon screen or a User Account Control prompt, there are no windows, and only the

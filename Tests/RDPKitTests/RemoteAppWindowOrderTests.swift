@@ -588,7 +588,7 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
 
 @Test func desktopOrdersMatchTheSpecCaptures() throws {
     var model = RDPRemoteAppWindowModel()
-    _ = try model.apply(newWindow(5))
+    _ = try model.apply(newWindow(0x0001_00A0))
     _ = try model.apply(newWindow(3))
     _ = try model.apply(order(0x1200_0000, uint32(3, 1)))
     // 4.1.1.5, with the window ID the dump leaves out and its explanation has.
@@ -600,7 +600,7 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     let notMonitored = hexData("2e 07 00 01 00 00 04")
     #expect(try model.apply(notMonitored) == [
         .windowDeleted(id: 3),
-        .windowDeleted(id: 5),
+        .windowDeleted(id: 0x0001_00A0),
         .notificationIconDeleted(id: .init(windowID: 3, iconID: 1)),
         .desktopMonitoringChanged(isMonitored: false),
     ])
@@ -622,6 +622,18 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     #expect(try model.apply(order(0x0400_0004)) == [.synchronizationCompleted])
     #expect(!model.isSynchronizing)
     #expect(Array(model.windows.keys) == [2])
+}
+
+@Test func activeWindowIsNamedOnceTheAppKnowsIt() throws {
+    var model = RDPRemoteAppWindowModel()
+    #expect(try model.apply(order(0x0400_0020, uint32(7))) == [.activeWindowChanged(id: nil)])
+    #expect(try model.apply(newWindow(6)) == [.windowCreated(RDPRemoteAppWindow(id: 6))])
+    let created = try model.apply(newWindow(7))
+    #expect(created == [.windowCreated(RDPRemoteAppWindow(id: 7)), .activeWindowChanged(id: 7)])
+    // Sent as new again, or deleted and made anew, it is not activated a second time.
+    #expect(try model.apply(newWindow(7)) == [.windowUpdated(RDPRemoteAppWindow(id: 7))])
+    _ = try model.apply(windowOrder(7, flags: 0x2000_0000))
+    #expect(try model.apply(newWindow(7)) == [.windowCreated(RDPRemoteAppWindow(id: 7))])
 }
 
 // MARK: What xrdp 0.10.1 and Weston in WSL sent
