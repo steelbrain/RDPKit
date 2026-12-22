@@ -130,6 +130,37 @@ func sendingAfterTheServerClosedIsStillItsClose(route: TransportRoute) throws {
     #expect(isClose(error), "\(String(describing: error))")
 }
 
+/// Messages the server sent before it ended the connection are not lost when a write finds it
+/// ended while the reader takes nothing more from the socket, its queue full: the last of them
+/// can say why the session ended.
+@Test(arguments: TransportRoute.allCases, [true, false])
+func aFailedWriteLosesNoMessageFromTheSocket(route: TransportRoute, resetting: Bool) throws {
+    let received = DispatchSemaphore(value: 0)
+    var callbacks = RDPSessionCallbacks()
+    callbacks.onWireReceive = { _ in received.signal() }
+    let connection = try EstablishedConnection(route: route, callbacks: callbacks)
+    defer { connection.shutDown() }
+    // The Connection Confirm's.
+    received.wait()
+    let queued = RDPTransportReader.pauseReadingMessageCount
+    let server = connection.server
+    server.writeAndFlush(ByteBuffer(bytes: (0 ..< queued).flatMap { _ in message }), promise: nil)
+    for _ in 0 ..< queued {
+        received.wait()
+    }
+
+    try connection.whileClientWaits { server in
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        closeSocket(server, resetting: resetting)
+    } clientActs: { channel in
+        send(channel)
+        usleep(50_000)
+        send(channel)
+    }
+
+    #expect(connection.end().messageCount == queued + 1)
+}
+
 /// How a connection ends that began to with a close_notify: the server's, then nothing more than
 /// what the names say, or only the gateway's.
 enum ConnectionClosing: CaseIterable, Sendable {

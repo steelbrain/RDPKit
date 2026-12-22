@@ -12,6 +12,7 @@ final class RDPSocketMonitor: ChannelDuplexHandler {
     private(set) var failure: IOError?
     /// Whether the server had closed its end before a write.
     private(set) var isClosedByServer = false
+    private(set) var isFlushing = false
 
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
         let promise = promise ?? context.eventLoop.makePromise()
@@ -23,7 +24,10 @@ final class RDPSocketMonitor: ChannelDuplexHandler {
 
     func flush(context: ChannelHandlerContext) {
         readSocketState(of: context.channel)
+        let wasFlushing = isFlushing
+        isFlushing = true
         context.flush()
+        isFlushing = wasFlushing
     }
 
     /// Asks the socket before it is written to, as a write to a broken one fails with EPIPE

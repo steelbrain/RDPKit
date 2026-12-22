@@ -259,7 +259,11 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     func read(context: ChannelHandlerContext) {
-        if messages.count >= Self.pauseReadingMessageCount || !context.channel.isWritable {
+        // SwiftNIO asks during a flush, or once a write met a broken socket, to take what the
+        // socket still holds before closing it: at most its receive buffer, with the server's
+        // reason for ending the session at the end of it.
+        let isLastChance = socket.isFlushing || socket.failure != nil || socket.isClosedByServer
+        if !isLastChance, messages.count >= Self.pauseReadingMessageCount || !context.channel.isWritable {
             readPending = true
         } else {
             context.read()
