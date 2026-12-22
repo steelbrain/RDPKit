@@ -358,8 +358,10 @@ import Testing
         targetHost: "ignored-direct-target.local",
         loadBalanceInfo: Data("Cookie: msts=redirected-lbi\r\n".utf8)
     )
-    let nextConfig = try await Task.detached {
-        try handler(prepared.configuration, pdu)
+    var configuration = prepared.configuration
+    configuration.tcpKeepalive = RDPTCPKeepalive(idleSeconds: 10, unacknowledgedDataTimeoutSeconds: 15)
+    let nextConfig = try await Task.detached { [configuration] in
+        try handler(configuration, pdu)
     }.value
     let redirected = try #require(nextConfig)
 
@@ -368,6 +370,7 @@ import Testing
     #expect(redirected.webSocketTransport?.url.absoluteString == "wss://gw-2.wvd.microsoft.com/ws")
     #expect(redirected.redirectionSessionID == 9)
     #expect(redirected.redirectionDepth == 1)
+    #expect(redirected.tcpKeepalive == configuration.tcpKeepalive)
     #expect(!redirected.hideCertificateWarnings)
     #expect(prepared.expectedCertificateSHA256 == RDPAVDProtocol.certificateSHA256Fingerprint(of: cert2))
     #expect(state.lock.withLock { state.lbis.last ?? nil } == "Cookie: msts=redirected-lbi")

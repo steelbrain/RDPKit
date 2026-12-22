@@ -235,6 +235,7 @@ final class RDPClientConnection {
                 try RDPTransport.connectWebSocket(
                     webSocket,
                     timeoutSeconds: configuration.timeoutSeconds,
+                    keepalive: configuration.tcpKeepalive,
                     callbacks: callbacks
                 )
             } else {
@@ -242,6 +243,7 @@ final class RDPClientConnection {
                     host: configuration.host,
                     port: configuration.port,
                     timeoutSeconds: configuration.timeoutSeconds,
+                    keepalive: configuration.tcpKeepalive,
                     callbacks: callbacks
                 )
             }

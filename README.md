@@ -289,7 +289,8 @@ let report = client.run(
 - A connection timeout for every milestone before the first frame, TCP
   connect retries (`connectAttempts`, `connectRetryDelay`) for the first
   connection into the local network while Apple platforms ask for access, TCP
-  keepalive during live sessions, and cancellation from any thread
+  keepalive during live sessions (`tcpKeepalive`), and cancellation from any
+  thread
 - Typed failure reasons (`RDPConnectionFailure`) and named, categorized server
   termination codes (`RDPRemoteTermination`)
 - A configurable client name, and the server's auto-reconnect cookie, which a

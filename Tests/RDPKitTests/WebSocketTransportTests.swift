@@ -231,12 +231,13 @@ func webSocketTransportRejectsNon101UpgradeResponse(bindHost: String, urlHost: S
 
 // MARK: - Local NIO WebSocket test server helpers
 
-private func startTestWebSocketServer(
+func startTestWebSocketServer(
+    group: EventLoopGroup = MultiThreadedEventLoopGroup.singleton,
     outerTLS: NIOSSLContext?,
     onRequestHead: @escaping @Sendable (HTTPRequestHead) -> Void,
     onUpgrade: @escaping @Sendable (Channel) -> EventLoopFuture<Void>
 ) throws -> Channel {
-    try ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    try ServerBootstrap(group: group)
         .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
         .childChannelInitializer { channel in
             channel.eventLoop.makeCompletedFuture {
@@ -319,7 +320,7 @@ private final class TestWebSocketEchoServerHandler: ChannelInboundHandler {
     }
 }
 
-private final class TestServerWebSocketTunnelBridge: ChannelDuplexHandler {
+final class TestServerWebSocketTunnelBridge: ChannelDuplexHandler {
     typealias InboundIn = WebSocketFrame
     typealias InboundOut = ByteBuffer
     typealias OutboundIn = ByteBuffer

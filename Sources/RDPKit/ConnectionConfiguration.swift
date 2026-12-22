@@ -69,6 +69,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     public var connectAttempts = 1
     /// The seconds between connect attempts; see ``connectAttempts``.
     public var connectRetryDelay: TimeInterval = 1
+    /// When a connection whose other end went silent is given up: after 60 seconds by default.
+    public var tcpKeepalive = RDPTCPKeepalive()
     public var hideCertificateWarnings: Bool
     public var graphicsFrameCaptureLimit: Int?
     public var desktopWidth: UInt16

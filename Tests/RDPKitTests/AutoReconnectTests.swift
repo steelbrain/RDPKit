@@ -1,4 +1,5 @@
 import Foundation
+import NIOCore
 @testable import RDPKit
 import Testing
 
@@ -74,6 +75,30 @@ private let arcRandomBits = Data((1 ... 16).map { UInt8($0 * 11) })
 
     #expect(run.report.error == nil)
     #expect(run.report.rdpAutoReconnectCookie == latest)
+}
+
+/// The kernel giving up on a silent server ends a live session as a lost connection, not as
+/// the server's close, and the report keeps the cookie to reconnect with ([MS-RDPBCGR] 5.5).
+@Test func aSilentServerEndsALiveSessionAsALostConnection() throws {
+    let cookie = try #require(RDPAutoReconnectCookie(logonID: 2, arcRandomBits: arcRandomBits))
+    let clientChannel = Locked<Channel?>(nil)
+    let run = try KRdpCapture.run(
+        appending: [saveSessionInfo(with: cookie), KRdpCapture.emptyGraphicsFrame(id: 0x5EED_0001)],
+        frameCaptureLimit: nil,
+        onTrailingClientPacket: { _, packet in
+            if packet.containsSubsequence(KRdpCapture.frameAcknowledgeHeader), packet.containsSubsequence(Data([0x01, 0x00, 0xED, 0x5E])) {
+                clientChannel.value?.pipeline.fireErrorCaught(IOError(errnoCode: ETIMEDOUT, reason: "read"))
+            }
+        },
+        onInputReady: { input in
+            clientChannel.withLock { $0 = Mirror(reflecting: input).descendant("channel") as? Channel }
+        }
+    )
+
+    #expect(run.report.rdpGraphicsFirstFrame != nil)
+    #expect(run.report.failure == .connectionLost)
+    #expect(run.report.error == "receive failed: connection lost: Operation timed out")
+    #expect(run.report.rdpAutoReconnectCookie == cookie)
 }
 
 /// The report says when the server notified a logon, and what logon error it sent, as it

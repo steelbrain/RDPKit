@@ -434,6 +434,7 @@ final class RDPTransport {
         host: String,
         port: UInt16,
         timeoutSeconds: Int,
+        keepalive: RDPTCPKeepalive = RDPTCPKeepalive(),
         callbacks: RDPSessionCallbacks
     ) throws -> RDPTransport {
         try callbacks.throwIfCancelled()
@@ -442,12 +443,7 @@ final class RDPTransport {
         let transcript = callbacks.wireTranscript
         let connected = ClientBootstrap(group: eventLoop)
             .connectTimeout(.seconds(Int64(timeoutSeconds)))
-            .channelOption(.socketOption(.so_keepalive), value: 1)
-            // Notice a silently dead peer within about a minute; nothing in
-            // the session requires the server to send.
-            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPALIVE)), value: 30)
-            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPINTVL)), value: 10)
-            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPCNT)), value: 3)
+            .tcpKeepalive(keepalive)
             .channelOption(.writeBufferWaterMark, value: RDPTransportReader.outboundWaterMark)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
@@ -509,6 +505,7 @@ final class RDPTransport {
     static func connectWebSocket(
         _ config: RDPWebSocketTransportConfiguration,
         timeoutSeconds: Int,
+        keepalive: RDPTCPKeepalive = RDPTCPKeepalive(),
         callbacks: RDPSessionCallbacks
     ) throws -> RDPTransport {
         try callbacks.throwIfCancelled()
@@ -560,11 +557,8 @@ final class RDPTransport {
 
         let connected = ClientBootstrap(group: eventLoop)
             .connectTimeout(.seconds(Int64(timeoutSeconds)))
-            .channelOption(.socketOption(.so_keepalive), value: 1)
             .channelOption(.tcpOption(.tcp_nodelay), value: 1)
-            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPALIVE)), value: 30)
-            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPINTVL)), value: 10)
-            .channelOption(.tcpOption(.init(rawValue: TCP_KEEPCNT)), value: 3)
+            .tcpKeepalive(keepalive)
             .channelOption(.writeBufferWaterMark, value: RDPTransportReader.outboundWaterMark)
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
