@@ -384,6 +384,8 @@ extension RDPClientConnection {
     /// Answers a Demand Active, at connection time or after Deactivate All
     /// (deactivation-reactivation, [MS-RDPBCGR] 1.3.1.3).
     private func activate(_ demandActive: RDPDemandActivePDU) throws {
+        // Without a Deactivate All before it, the last activation's input session is still on.
+        inputSession?.deactivate()
         licensingComplete = true
         isDeactivated = false
         startPhase()

@@ -34,6 +34,8 @@
   connection ([MS-RDPBCGR] 1.3.1.4.1), as one that
   `RDPConnectionCancellation` cancels does. A timeout or a protocol error
   still closes without it.
+- An `RDPInputSession` sends nothing more once a Demand Active starts a new
+  activation without a Deactivate All before it, as it already did after one.
 
 ### Additions
 

@@ -210,6 +210,29 @@ func reactivationIgnoresADesktopTheClientDoesNotTake(size: [UInt16]) throws {
     #expect(run.report.rdpMonitorLayout == layout)
 }
 
+/// A Demand Active starts a new activation, and hands out a new input session, with no Deactivate
+/// All before it too. The input session of the activation it replaces then sends nothing more.
+@Test func aDemandActiveWithoutDeactivateAllStopsTheEarlierInputSession() throws {
+    let events = try KRdpCapture.events()
+    let sessions = Locked<[RDPInputSession]>([])
+
+    let run = try KRdpCapture.run(
+        appending: [19, 21, 22, 27, 28].map { try #require(events[$0].bytes) } + [KRdpCapture.emptyGraphicsFrame(id: 1)],
+        frameCaptureLimit: 2,
+        onInputReady: { session in
+            let earlier = sessions.withLock { $0.last }
+            sessions.withLock { $0.append(session) }
+            earlier?.send(.pointerMove(x: 1, y: 1))
+            session.send(.pointerMove(x: 2, y: 2))
+        }
+    )
+
+    #expect(run.report.error == nil)
+    #expect(sessions.value.count == 2)
+    let move = try #require(RDPFastPathInputPDU(events: [.pointerMove(x: 2, y: 2)]).encoded())
+    #expect(run.clientPackets.filter { $0.first != TPKT.version } == [move, move])
+}
+
 /// Replays the capture, a frame, then Deactivate All and the capture's Demand Active at
 /// `width` x `height` with its finalization, and 1.5 s later a one-pixel frame at `point`.
 private func runReactivation(
