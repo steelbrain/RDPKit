@@ -193,26 +193,21 @@ final class RDPDecodedVideoSurfaceCompositor {
         let updateRect = frame.destinationRect
         let windowMapping = frame.windowMapping
         let isUnmapped = windowMapping == nil && frame.graphicsOutputRect != nil && frame.surfaceRect == nil
-        // A surface not in the output is as large as what this compositor holds of it, and as
-        // what its window shows.
+        // The update can be larger than its surface: a copy of part of a staging surface's video
+        // keeps the size of the whole. Without the session's word on it, a surface not in the
+        // output is as large as what this compositor holds of it, and as what its window shows.
         let heldSize = isUnmapped || windowMapping != nil ? heldSurfaceSize(frame.surfaceID) : (width: 0, height: 0)
-        let requestedSurfaceRect = frame.surfaceRect ?? inferredSurfaceRect(
+        let surfaceRect = frame.surfaceRect ?? frame.wholeSurfaceRect ?? inferredSurfaceRect(
             from: updateRect,
             minimumWidth: max(heldSize.width, Int(windowMapping?.width ?? 0)),
             minimumHeight: max(heldSize.height, Int(windowMapping?.height ?? 0))
         )
-        let surfaceWidth = Int(requestedSurfaceRect.width)
-        let surfaceHeight = Int(requestedSurfaceRect.height)
+        let surfaceWidth = Int(surfaceRect.width)
+        let surfaceHeight = Int(surfaceRect.height)
         guard surfaceWidth > 0, surfaceHeight > 0 else {
             return RDPDecodedFramePresentation(frame: frame, imageBuffer: decodedImageBuffer)
         }
 
-        let surfaceRect = frame.surfaceRect ?? RDPFrameRect(
-            left: 0,
-            top: 0,
-            right: UInt16(clamping: surfaceWidth),
-            bottom: UInt16(clamping: surfaceHeight)
-        )
         if updateCoversSurface(frame, surfaceRect: surfaceRect) {
             surfacesWithBitmapContent.remove(frame.surfaceID)
         }
@@ -392,7 +387,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             try materializeDirectGraphicsOutputIfNeeded(outputRect: outputRect, excludingSurfaceID: surfaceID)
         }
         try materializeDirectSurface(surfaceID: surfaceID)
-        let shownRect = frame.windowMapping?.mappedRect ?? frame.surfaceRect
+        let shownRect = frame.wholeSurfaceRect ?? frame.windowMapping?.mappedRect ?? frame.surfaceRect
         var surface = takeSurface(
             for: surfaceID,
             width: regions.map { Int($0.right) }.reduce(Int(shownRect?.width ?? 0), max),
@@ -762,6 +757,11 @@ final class RDPDecodedVideoSurfaceCompositor {
         }
         windowPictures[surfaceID] = picture
         return picture.pool
+    }
+
+    /// The pixels this compositor composes of surfaces, which the session bounds by its own.
+    var surfaceByteCount: Int {
+        surfaces.values.reduce(0) { $0 + $1.data.count }
     }
 
     /// How many windows' pictures this compositor keeps buffers for.

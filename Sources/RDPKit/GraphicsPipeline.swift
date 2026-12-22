@@ -290,6 +290,7 @@ extension RDPClientConnection {
         mapped.graphicsOutputRect = compositor.outputRect()
         mapped.monitors = compositor.monitors
         mapped.monitorLayoutIssues = compositor.monitorLayoutIssues
+        mapped.wholeSurfaceRect = compositor.wholeSurfaceRect(surfaceID: frame.surfaceID)
         mapped.surfaceRect = compositor.surfaceRect(surfaceID: frame.surfaceID)
         mapped.mappedOutputRect = compositor.mappedOutputRect(surfaceID: frame.surfaceID)
         mapped.windowMapping = compositor.windowMapping(surfaceID: frame.surfaceID)

@@ -344,6 +344,9 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// Cache slots a ``surfaceCopy`` stored into that the server has since evicted or
     /// refilled without one. A decoder drops them before using this frame.
     public var evictedCacheSlots: [UInt16]
+    /// The whole surface in its own coordinates, however little of it this update or its mapping
+    /// covers; nil when the session did not make the snapshot.
+    var wholeSurfaceRect: RDPFrameRect?
     /// Whether a later update of the same RDPGFX frame, one that always applies, completes the
     /// window's picture: this one's alone would show for an instant, such as video without its
     /// alpha.

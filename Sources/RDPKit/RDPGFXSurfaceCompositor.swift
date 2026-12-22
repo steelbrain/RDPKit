@@ -81,7 +81,7 @@ final class RDPGFXSurfaceCompositor {
             return mapping
         }
 
-        private var wholeRect: RDPGFXRect16 {
+        var wholeRect: RDPGFXRect16 {
             RDPGFXRect16(left: 0, top: 0, right: UInt16(width), bottom: UInt16(height))
         }
 
@@ -538,7 +538,7 @@ final class RDPGFXSurfaceCompositor {
                 codecID: RDPGFXCodecID.alpha,
                 codecName: RDPGFXCodecID.name(for: RDPGFXCodecID.alpha),
                 pixelFormat: surface.pixelFormat,
-                destinationRect: RDPFrameRect(left: 0, top: 0, right: UInt16(surface.width), bottom: UInt16(surface.height)),
+                destinationRect: RDPFrameRect(surface.wholeRect),
                 regionRects: rects.map(RDPFrameRect.init),
                 encodedVideoData: Data(),
                 contentKind: .alpha,
@@ -551,10 +551,8 @@ final class RDPGFXSurfaceCompositor {
     private func makeFrame(frameID: UInt32?, surface: Surface) -> RDPGraphicsFrameSnapshot? {
         let windowMapping = surface.shownWindowMapping
         // A window's frame is in surface coordinates, the output's where the surface is mapped.
-        guard let drawnRect = windowMapping == nil
-            ? surface.outputRect
-            : RDPFrameRect(left: 0, top: 0, right: UInt16(surface.width), bottom: UInt16(surface.height))
-        else {
+        let wholeRect = RDPFrameRect(surface.wholeRect)
+        guard let drawnRect = windowMapping == nil ? surface.outputRect : wholeRect else {
             return nil
         }
         let mappedOutputRect: RDPFrameRect?
@@ -565,7 +563,7 @@ final class RDPGFXSurfaceCompositor {
         }
 
         // Unscaled, like video: the decoder scales the surface it composes.
-        return RDPGraphicsFrameSnapshot(
+        var frame = RDPGraphicsFrameSnapshot(
             frameID: frameID,
             surfaceID: surface.surfaceID,
             codecID: RDPGFXCodecID.uncompressed,
@@ -591,6 +589,8 @@ final class RDPGFXSurfaceCompositor {
             decodedBitmapData: surface.data,
             decodedBitmapBytesPerRow: surface.bytesPerRow
         )
+        frame.wholeSurfaceRect = wholeRect
+        return frame
     }
 
     /// The snapshot of a copy the decoder makes; `surfaceID` is the surface it copies into,
@@ -665,6 +665,10 @@ final class RDPGFXSurfaceCompositor {
             evictedDecoderCacheSlots = []
         }
         return evictedDecoderCacheSlots
+    }
+
+    func wholeSurfaceRect(surfaceID: UInt16) -> RDPFrameRect? {
+        surfaces[surfaceID].map { RDPFrameRect($0.wholeRect) }
     }
 
     func surfaceRect(surfaceID: UInt16) -> RDPFrameRect? {
