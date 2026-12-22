@@ -28,8 +28,11 @@ public struct RDPGraphicsFrameNotPresented: Error, CustomStringConvertible, Send
 
 public typealias RDPRemotePointerHandler = @Sendable (RDPRemotePointerUpdate) -> Void
 /// Called after connection finalization, and again with a new session after a
-/// server deactivation-reactivation (MS-RDPBCGR 1.3.1.3). A session sends nothing
-/// once the server deactivates it, so resynchronize held keys on the new one.
+/// server deactivation-reactivation (MS-RDPBCGR 1.3.1.3). Send through the new session from
+/// then on, and only then synchronize the keys still held, through it: once the server
+/// deactivates a session, the presses, moves and text sent through it are lost. What it left
+/// down on the server and is let go of there is released through the new one, so a
+/// Synchronize sent through the old one releases keys the user still holds.
 public typealias RDPInputSessionHandler = @Sendable (RDPInputSession) -> Void
 /// Called once the server's DisplayControl capabilities have arrived ([MS-RDPEDISP] 2.2.2.1)
 /// and so has the first graphics frame, so the first layout sent finds an output to resize:
