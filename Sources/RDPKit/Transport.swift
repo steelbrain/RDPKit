@@ -169,6 +169,8 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// The first bytes the server sent, at most `firstReceivedByteLimit`.
     private(set) var firstReceivedBytes = Data()
     private static let firstReceivedByteLimit = 16
+    /// Whether the connection ended, or for now stands, partway through a message.
+    private(set) var hasPartialMessage = false
     private var isTLSEstablished = false
     /// Whether the server ended TLS with a close_notify, its own or its gateway's.
     private var isTLSClosedByServer = false
@@ -355,6 +357,7 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
                 messages.append(data)
             }
         }
+        hasPartialMessage = failure == nil && received.map { $0.readableBytes > 0 } == true
         if received?.readableBytes == 0 {
             received = nil
         } else if let readerIndex = received?.readerIndex, readerIndex >= 64 * 1024 {
@@ -867,6 +870,12 @@ final class RDPTransport {
         try channel.eventLoop.submit {
             reader.value.setFraming(framing)
         }.wait()
+    }
+
+    /// Whether the last message the server began is incomplete, for good once the connection ended.
+    var hasPartialMessage: Bool {
+        let reader = reader
+        return (try? channel.eventLoop.submit { reader.value.hasPartialMessage }.wait()) ?? false
     }
 
     func setRecordedLayer(_ layer: RDPWireLayer?) throws {

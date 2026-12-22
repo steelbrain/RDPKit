@@ -601,6 +601,7 @@ extension RDPClientConnection {
 
     private var hasPartialGraphicsData: Bool {
         fastPathReassembler.isActive || graphicsChannelID.map { dynamicChannelFragments[$0] != nil } == true
+            || transport?.hasPartialMessage == true
     }
 }
 

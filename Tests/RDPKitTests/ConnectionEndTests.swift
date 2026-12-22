@@ -322,3 +322,17 @@ func aWebSocketCloseFrameWithAnErrorCodeIsReportedLost(code: UInt16?, reason: St
         #expect(end.error.map(connectionErrorDescription) == description)
     }
 }
+
+/// A server that closes halfway through a message did not end the session normally.
+@Test func liveSessionClosedHalfwayThroughAMessageFails() throws {
+    let run = try KRdpCapture.run(frameCaptureLimit: nil, onTrailingClientPacket: { channel, packet in
+        if packet.containsSubsequence(KRdpCapture.frameAcknowledgeHeader) {
+            channel.writeAndFlush(ByteBuffer(bytes: message.dropLast()), promise: nil)
+            KRdpCapture.endConnection(channel, .close)
+        }
+    })
+
+    #expect(run.report.rdpGraphicsFirstFrame != nil)
+    #expect(run.report.failure == .connectionClosed)
+    #expect(run.report.error == "receive failed: connection closed before receiving RDP Graphics Update")
+}

@@ -67,6 +67,8 @@
   closure), such as 1011 for an error of its own, ends the session as a lost
   connection, with the code and the gateway's text in `error`. It counted as
   the server's close, so a live session ended with success.
+- A server that closes the connection halfway through a message ends a live
+  session with `RDPConnectionFailure.connectionClosed`, not with success.
 
 ### Additions
 
