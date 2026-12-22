@@ -27,6 +27,12 @@ public struct RDPTCPKeepalive: Equatable, Sendable {
     /// (TCP_RXT_CONNDROPTIME); nil leaves it to the limits above. The system checks as each
     /// retransmission comes due, at growing intervals, so it can take up to about twice as
     /// long: 15 took 16 to 20 seconds on a local network.
+    ///
+    /// Set it for an app that would rather reconnect than wait. The probes give up only a
+    /// connection on which nothing arrives, as every packet from the other end starts their
+    /// count again. When only the client's packets were lost, the default values took 120 to
+    /// 165 seconds. And in an outage of 40 seconds, the other end answered a probe at 50 but
+    /// sent the data it had waiting only at 79, when its own next retransmission came due.
     public var unacknowledgedDataTimeoutSeconds: Int?
 
     public init(

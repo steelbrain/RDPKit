@@ -79,6 +79,8 @@ private let arcRandomBits = Data((1 ... 16).map { UInt8($0 * 11) })
 
 /// The kernel giving up on a silent server ends a live session as a lost connection, not as
 /// the server's close, and the report keeps the cookie to reconnect with ([MS-RDPBCGR] 5.5).
+/// This is only about what becomes of the error once the event loop read it;
+/// `aDroppedConnectionIsReportedLost` has a write meet the broken socket first.
 @Test func aSilentServerEndsALiveSessionAsALostConnection() throws {
     let cookie = try #require(RDPAutoReconnectCookie(logonID: 2, arcRandomBits: arcRandomBits))
     let clientChannel = Locked<Channel?>(nil)
