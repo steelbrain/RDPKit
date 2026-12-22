@@ -288,3 +288,37 @@ func aResetLosesNoMessageReadBeforeIt(route: TransportRoute) throws {
     #expect(end.messageCount == 1)
     #expect((end.error as? IOError)?.errnoCode == ECONNRESET, "\(String(describing: end.error))")
 }
+
+/// A WebSocket close frame with a code other than 1000 (normal closure, RFC 6455 7.4.1) says
+/// what went wrong at the gateway, so the connection is lost, with the code and the reason in
+/// the error, and nothing the reason could forge a log line or reorder text with.
+@Test(arguments: [
+    (nil, "", nil),
+    (1000, "bye", nil),
+    (1001, "", "the WebSocket gateway closed the connection with code 1001"),
+    (1011, "backend\r\ngone\u{202E}", "the WebSocket gateway closed the connection with code 1011: backendgone"),
+    (4001, String(repeating: "x", count: 123), "the WebSocket gateway closed the connection with code 4001: "
+        + String(repeating: "x", count: 100)),
+] as [(UInt16?, String, String?)])
+func aWebSocketCloseFrameWithAnErrorCodeIsReportedLost(code: UInt16?, reason: String, description: String?) throws {
+    let connection = try EstablishedConnection(route: .webSocket)
+    defer { connection.shutDown() }
+    // Sent together, so the message is still inside the client's TLS handler as the frame comes.
+    try connection.whileClientWaits { server in
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        var data = ByteBuffer()
+        if let code {
+            data.writeInteger(code)
+            data.writeString(reason)
+        }
+        let tunnel = try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self)
+        tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .connectionClose, data: data)), promise: nil)
+    }
+
+    let end = connection.end()
+    #expect(end.messageCount == 1)
+    #expect(isClose(end.error) == (description == nil), "\(String(describing: end.error))")
+    if let description {
+        #expect(end.error.map(connectionErrorDescription) == description)
+    }
+}

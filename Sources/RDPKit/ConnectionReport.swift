@@ -539,7 +539,8 @@ public enum RDPConnectionFailure: Encodable, Equatable, Sendable {
     /// The server ended the session: before it ran, or for a reason that is
     /// not a normal end (`RDPRemoteTermination.isNormalEnd`).
     case serverTermination(termination: RDPRemoteTermination)
-    /// The connection broke: a reset, a TLS error or a keepalive timeout.
+    /// The connection broke: a reset, a TLS error or a keepalive timeout, or a WebSocket gateway
+    /// closed it with a status code other than 1000 (normal closure).
     case connectionLost
     /// The server closed the connection without saying why.
     case connectionClosed

@@ -107,7 +107,8 @@ enum RDPTransportError: Error {
 
 /// Whether a connection error is the peer closing the connection: a TCP
 /// close, or one without TLS close_notify, as RDP servers commonly do.
-/// Anything else (a reset, a TLS error, a keepalive timeout) is a lost connection.
+/// Anything else (a reset, a TLS error, a keepalive timeout, a WebSocket gateway's
+/// error) is a lost connection.
 func isConnectionClose(_ error: Error) -> Bool {
     switch error {
     case RDPTransportError.closed, NIOSSLError.uncleanShutdown:
@@ -1122,9 +1123,34 @@ private final class RDPWebSocketHandshakeHandler: ChannelInboundHandler, Removab
     }
 }
 
+/// A WebSocket gateway closed the tunnel with a status code other than 1000, normal closure
+/// (RFC 6455 7.4.1).
+struct RDPWebSocketCloseError: Error, CustomStringConvertible {
+    var code: UInt16
+    /// The gateway's text, as it goes into error messages: no control characters, line breaks or
+    /// characters that reorder text, and at most 100 characters.
+    var reason: String
+
+    init(code: UInt16, reason: String) {
+        self.code = code
+        let scalars = reason.unicodeScalars.filter {
+            switch $0.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: false
+            default: true
+            }
+        }
+        self.reason = String(String(String.UnicodeScalarView(scalars)).prefix(100))
+    }
+
+    var description: String {
+        "the WebSocket gateway closed the connection with code \(code)" + (reason.isEmpty ? "" : ": \(reason)")
+    }
+}
+
 /// Bridges a NIO WebSocket frame stream and the raw byte stream RDP (and its inner TLS) expects.
 /// Inbound binary and continuation frames forward their bytes directly; pings are answered with
-/// masked pongs; a close frame closes the channel (end of stream). Outbound buffers are sent as
+/// masked pongs; a close frame closes the channel, as the end of the stream or, with a status
+/// code that says something went wrong, with an `RDPWebSocketCloseError`. Outbound buffers are sent as
 /// masked binary frames per RFC 6455.
 final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     typealias InboundIn = WebSocketFrame
@@ -1138,6 +1164,8 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     /// Whether the WebSocket connection is inside TLS and, for all this handler heard, the
     /// gateway ended it with a close_notify: NIOSSL reports an error when it did not.
     private var isTLSEndClean: Bool
+    /// What the gateway's close frame carried; the frames after it are ignored.
+    private var closePayload: ByteBuffer?
     private var sentClose = false
     private var ignoringFragmentedNonBinary = false
 
@@ -1146,6 +1174,9 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard closePayload == nil else {
+            return
+        }
         let frame = unwrapInboundIn(data)
         switch frame.opcode {
         case .binary:
@@ -1174,21 +1205,7 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
             )
             context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
         case .connectionClose:
-            if !sentClose {
-                sentClose = true
-                var closePayload = frame.unmaskedData
-                let statusBytes = closePayload.readableBytes >= 2
-                    ? closePayload.readSlice(length: 2) ?? context.channel.allocator.buffer(capacity: 0)
-                    : context.channel.allocator.buffer(capacity: 0)
-                let reply = WebSocketFrame(
-                    fin: true,
-                    opcode: .connectionClose,
-                    maskKey: .random(),
-                    data: statusBytes
-                )
-                context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
-            }
-            context.close(promise: nil)
+            closePayload = frame.unmaskedData
         case .text:
             ignoringFragmentedNonBinary = !frame.fin
         case .pong:
@@ -1196,6 +1213,29 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
         default:
             break
         }
+    }
+
+    /// Closes the connection only once the round of reads that brought the close frame is
+    /// complete: the inner TLS hands on what it decrypted then, such as the server's reason for
+    /// ending the session, sent just before.
+    func channelReadComplete(context: ChannelHandlerContext) {
+        context.fireChannelReadComplete()
+        guard var payload = closePayload, !sentClose else {
+            return
+        }
+        sentClose = true
+        let status = payload.readSlice(length: 2)
+        if let status, let code = status.getInteger(at: status.readerIndex, as: UInt16.self), code != 1000 {
+            context.fireErrorCaught(RDPWebSocketCloseError(code: code, reason: String(buffer: payload)))
+        }
+        let reply = WebSocketFrame(
+            fin: true,
+            opcode: .connectionClose,
+            maskKey: .random(),
+            data: status ?? context.channel.allocator.buffer(capacity: 0)
+        )
+        context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
+        context.close(promise: nil)
     }
 
     /// A gateway's TLS that ends without a close_notify says nothing about the server. The
