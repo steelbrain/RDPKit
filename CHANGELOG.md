@@ -43,7 +43,7 @@
   session, such as for a resize, no longer stays down on the server: the next
   `RDPInputSession` sends the release that the deactivated one could not. This
   includes a release `RDPRemoteInputView` sends through the earlier session
-  when it is given the next.
+  when it is given the next, and keys that only a Synchronize lets go of.
 
 ### Additions
 

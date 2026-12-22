@@ -412,6 +412,31 @@ func inputSessionPassesOnNoReleaseOfWhatTheNextOnePressedInVain(serverInputFlags
     #expect(try input.wrote([[up(leftControl)]]))
 }
 
+/// A Synchronize sets every key up, so one that a deactivated session cannot send releases what it
+/// left down but for the keys pressed again after it, and not the mouse button, which keeps its own
+/// release. An application may let go of its keys with nothing else.
+@Test(arguments: fastAndSlowPath)
+func inputSessionReleasesTheKeysALostSynchronizeSetsUp(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    let pressed: [RDPSlowPathInputEvent] = [
+        .pointerButton(button: .left, isDown: true, x: 3, y: 4), .unicode(codeUnit: 0x40, isReleased: false),
+        down(leftControl), down(leftShift), down(f4), down(rightAlt),
+    ]
+    input.session.send(pressed)
+    #expect(try input.wrote([pressed]))
+    input.session.deactivate()
+    input.session.send([up(leftShift), .synchronize(toggleFlags: .numLock), down(leftControl)])
+
+    let next = input.session(replacing: input.session)
+    #expect(try input.wrote([[up(leftShift), up(rightAlt), up(f4), .unicode(codeUnit: 0x40, isReleased: true)]]))
+
+    // One that comes once the next session exists does the same.
+    input.session.send(.synchronize(toggleFlags: .numLock))
+    #expect(try input.wrote([[up(leftControl)]]))
+    next.send(.pointerButton(button: .left, isDown: false, x: 5, y: 6))
+    #expect(try input.wrote([[.pointerButton(button: .left, isDown: false, x: 5, y: 6)]]))
+}
+
 /// A client that disconnects during the pause still sends what it had sent before, without it.
 @Test(arguments: fastAndSlowPath)
 func inputSessionSendsInputWaitingBehindAltBeforeDisconnecting(serverInputFlags: UInt16) throws {

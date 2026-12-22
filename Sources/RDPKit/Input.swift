@@ -528,6 +528,27 @@ enum RDPPressedInput: Hashable {
         }
         return false
     }
+
+    /// Orders keys as `RDPInputStateTracker` sends them, by code, ahead of characters and buttons.
+    var order: (UInt8, UInt16, UInt16) {
+        switch self {
+        case let .key(code, prefix): (0, code, prefix)
+        case let .character(codeUnit): (1, codeUnit, 0)
+        case .button: (2, 0, 0)
+        }
+    }
+
+    /// The event that releases a key or character; nil for a button, whose release has a position.
+    var keyRelease: RDPSlowPathInputEvent? {
+        switch self {
+        case let .key(code, prefix):
+            .scancode(code: code, flags: prefix | 0x8000)
+        case let .character(codeUnit):
+            .unicode(codeUnit: codeUnit, isReleased: true)
+        case .button:
+            nil
+        }
+    }
 }
 
 extension RDPSlowPathInputEvent {
@@ -673,22 +694,25 @@ struct RDPInputQueue {
         return Self.releases(in: events, of: inputs)
     }
 
-    /// The last release among `events` of each of `inputs` that they leave up.
+    /// A release of each of `inputs` that `events` leave up. A Synchronize sets every key up, and
+    /// only the presses after it say which are down ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5).
     private static func releases(
         in events: [RDPSlowPathInputEvent],
         of inputs: Set<RDPPressedInput>
     ) -> [RDPSlowPathInputEvent] {
-        var releases: [RDPSlowPathInputEvent] = []
+        var releases: [(input: RDPPressedInput, event: RDPSlowPathInputEvent)] = []
         for event in events {
-            guard let (input, isDown) = event.press, inputs.contains(input) else {
-                continue
-            }
-            releases.removeAll { $0.press?.input == input }
-            if !isDown {
-                releases.append(event)
+            if case .synchronize = event {
+                let stillDown = inputs.subtracting(releases.map(\.input)).sorted { $0.order < $1.order }
+                releases += stillDown.compactMap { input in input.keyRelease.map { (input, $0) } }
+            } else if let (input, isDown) = event.press, inputs.contains(input) {
+                releases.removeAll { $0.input == input }
+                if !isDown {
+                    releases.append((input, event))
+                }
             }
         }
-        return releases
+        return releases.map(\.event)
     }
 }
 
@@ -747,7 +771,7 @@ public final class RDPInputSession: Sendable {
     /// Drops events the server's Input Capability Set does not allow and uses fast-path input when advertised
     /// (MS-RDPBCGR 2.2.7.1.6, INPUT_FLAG_FASTPATH_INPUT/INPUT_FLAG_FASTPATH_INPUT2). Sends nothing once the
     /// server has deactivated the session; the releases among it of keys and buttons this session left down on
-    /// the server go through the connection's next one.
+    /// the server go through the connection's next one, and a Synchronize there releases every such key.
     ///
     /// Events go out in the order they were sent, at once but for those behind a newly pressed left or
     /// right Alt: whatever follows it, in the same call or a later one, goes at least 50 ms after it,
@@ -786,8 +810,9 @@ public final class RDPInputSession: Sendable {
     }
 
     private func sendReleases(droppedIn events: [RDPSlowPathInputEvent]) {
-        let releases = queue.value.releases(
-            droppedIn: Self.supportedEvents(events, serverInputFlags: serverInputFlags)
+        let releases = Self.supportedEvents(
+            queue.value.releases(droppedIn: events),
+            serverInputFlags: serverInputFlags
         )
         guard !releases.isEmpty else {
             return
