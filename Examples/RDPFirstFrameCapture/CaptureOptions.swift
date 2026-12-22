@@ -53,9 +53,6 @@ enum FirstFrameCaptureError: Error, CustomStringConvertible {
     case connectionFailed(String)
     case missingFrames
     case noDecodableFrames(String)
-    case outputDirectoryFailed(String, String)
-    case imageDestinationFailed(String)
-    case imageWriteFailed(String)
 
     var description: String {
         switch self {
@@ -65,12 +62,6 @@ enum FirstFrameCaptureError: Error, CustomStringConvertible {
             "connection did not produce RDPGFX video frame snapshots"
         case let .noDecodableFrames(message):
             "connection produced video frame snapshots, but none decoded: \(message)"
-        case let .outputDirectoryFailed(directory, reason):
-            "could not create output directory \(directory): \(reason)"
-        case let .imageDestinationFailed(path):
-            "could not create PNG image destination at \(path)"
-        case let .imageWriteFailed(path):
-            "could not write PNG image to \(path)"
         }
     }
 

@@ -63,6 +63,10 @@ struct RDPAVDProbe {
             let decodeQueue = RDPFrameDecodeQueue(
                 shouldCancel: { cancellation.isCancelled },
                 onDecoded: { presentation, _, _, _ in
+                    // The desktop, not a RemoteApp window's picture.
+                    guard presentation.frame.windowMapping == nil else {
+                        return
+                    }
                     let image = CIImage(cvImageBuffer: presentation.imageBuffer)
                     let height = CGFloat(presentation.frame.height)
                     let shown = CGRect(

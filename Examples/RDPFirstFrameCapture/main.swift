@@ -1,10 +1,8 @@
 import CoreGraphics
 import CoreImage
 import Foundation
-import ImageIO
 import RDPCommandLineSupport
 import RDPKit
-import UniformTypeIdentifiers
 
 private struct DecodedFrameSelection {
     var frame: RDPGraphicsFrameSnapshot
@@ -28,16 +26,11 @@ private enum FirstFrameCapture {
             let decodeQueue = RDPFrameDecodeQueue(
                 shouldCancel: { cancellation.isCancelled },
                 onDecoded: { presentation, _, _, _ in
-                    let image = CIImage(cvImageBuffer: presentation.imageBuffer)
-                    // The frame is the top-left of the decoded picture; Core Image counts rows from the bottom.
-                    let height = CGFloat(presentation.frame.height)
-                    let shown = CGRect(
-                        x: image.extent.minX,
-                        y: image.extent.maxY - height,
-                        width: CGFloat(presentation.frame.width),
-                        height: height
-                    ).intersection(image.extent)
-                    guard let capturedImage = imageContext.createCGImage(image, from: shown) else {
+                    // The desktop, not a RemoteApp window's picture.
+                    guard presentation.frame.windowMapping == nil else {
+                        return
+                    }
+                    guard let capturedImage = RDPCommandLineImage.image(of: presentation, in: imageContext) else {
                         recorder.recordFailure("could not convert the decoded frame to an image")
                         return
                     }
@@ -88,7 +81,7 @@ private enum FirstFrameCapture {
                     settleSeconds: cancellation.isCancelled ? options.settleSeconds : nil
                 )
             }
-            try writePNG(selectedFrame.image, to: outputPath)
+            try RDPCommandLineImage.writePNG(selectedFrame.image, to: URL(fileURLWithPath: outputPath))
             let frame = selectedFrame.frame
             print("""
             wrote \(outputPath)
@@ -122,48 +115,13 @@ private enum FirstFrameCapture {
 
     private static func writeTranscript(_ transcript: RDPWireTranscript, to path: String) throws {
         let url = URL(fileURLWithPath: path)
-        try createOutputDirectory(for: url)
+        try RDPCommandLineImage.createDirectory(for: url)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(transcript.events)
         try data.write(to: url)
         let serverEvents = transcript.events.filter { $0.direction == .serverToClient }.count
         print("wrote transcript \(path): \(transcript.events.count) events (\(serverEvents) server\u{2192}client)")
-    }
-
-    private static func writePNG(_ image: CGImage, to path: String) throws {
-        let url = URL(fileURLWithPath: path)
-        try createOutputDirectory(for: url)
-
-        guard let destination = CGImageDestinationCreateWithURL(
-            url as CFURL,
-            UTType.png.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw FirstFrameCaptureError.imageDestinationFailed(path)
-        }
-
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else {
-            throw FirstFrameCaptureError.imageWriteFailed(path)
-        }
-    }
-
-    private static func createOutputDirectory(for url: URL) throws {
-        let directory = url.deletingLastPathComponent()
-        guard directory.path != "." else {
-            return
-        }
-
-        do {
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-        } catch {
-            throw FirstFrameCaptureError.outputDirectoryFailed(directory.path, String(describing: error))
-        }
     }
 
     private static func printUsage() {
