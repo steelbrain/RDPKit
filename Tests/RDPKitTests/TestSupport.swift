@@ -4,7 +4,7 @@ import Foundation
 import Testing
 
 // Helpers shared by the test files: byte parsing, the packets servers send,
-// the captured fixtures and state that callbacks share with a test.
+// the captured fixtures, a thread's CPU time and state that callbacks share with a test.
 
 // MARK: Bytes
 
@@ -354,6 +354,16 @@ struct ClientByteStream {
         bytes.removeFirst(length)
         return message
     }
+}
+
+// MARK: Time
+
+/// The CPU time the calling thread has used. A limit on it holds on a loaded machine, whose
+/// other work stretches wall time.
+func threadCPUTime() -> Duration {
+    var time = timespec()
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+    return .seconds(time.tv_sec) + .nanoseconds(time.tv_nsec)
 }
 
 // MARK: Shared state

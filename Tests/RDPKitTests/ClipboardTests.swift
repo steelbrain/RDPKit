@@ -694,10 +694,10 @@ import Testing
         count: 4_000
     ) + [fileDescriptor(flags: RDPClipboardFileDescriptorFlags.unicode, fileName: "a-2.txt")])
 
-    let started = Date()
+    let started = threadCPUTime()
     let names = try list.remoteFileTransferFiles().map(\.fileName)
 
-    #expect(Date().timeIntervalSince(started) < 2)
+    #expect(threadCPUTime() - started < .seconds(2))
     #expect(names.prefix(3) == ["a.txt", "a-2.txt", "a-3.txt"])
     #expect(names[3_999] == "a-4000.txt")
     #expect(names.last == "a-2-2.txt")
@@ -715,10 +715,10 @@ import Testing
         fileDescriptor(flags: RDPClipboardFileDescriptorFlags.unicode, fileName: $0)
     })
 
-    let started = Date()
+    let started = threadCPUTime()
     let names = try list.remoteFileTransferFiles().map(\.fileName)
 
-    #expect(Date().timeIntervalSince(started) < 2)
+    #expect(threadCPUTime() - started < .seconds(2))
     #expect(Array(names.prefix(1_000)) == rawNames)
     #expect(names[1_000] == start + "-2")
     #expect(names[1_098] == String(repeating: "\u{3042}", count: 83) + "-100")
@@ -742,10 +742,10 @@ import Testing
         fileDescriptor(flags: RDPClipboardFileDescriptorFlags.unicode, fileName: $0)
     })
 
-    let started = Date()
+    let started = threadCPUTime()
     let names = try list.remoteFileTransferFiles().map(\.fileName)
 
-    #expect(Date().timeIntervalSince(started) < 2)
+    #expect(threadCPUTime() - started < .seconds(2))
     #expect(Array(names.prefix(1_000)) == rawNames)
     #expect(names[1_000] == "a-2." + String(repeating: "x", count: 238))
     #expect(names.last == "a-1001." + String(repeating: "x", count: 238))
