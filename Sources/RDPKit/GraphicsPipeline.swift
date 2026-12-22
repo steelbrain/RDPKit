@@ -204,9 +204,15 @@ extension RDPClientConnection {
     /// Staged copies to or from it take their video now. The updates writing it that no
     /// later copy reads have nowhere to go; the others are mapped as the surface is now.
     private func settlePendingGraphicsUpdates(beforeDeleting surfaceID: UInt16, compositor: RDPGFXSurfaceCompositor) throws {
-        pendingGraphicsUpdates = try expandingStagedVideoCopies(pendingGraphicsUpdates) {
+        let updates = try expandingStagedVideoCopies(pendingGraphicsUpdates) {
             $0.sourceSurfaceID == surfaceID || $0.destinationSurfaceID == surfaceID
         }
+        pendingGraphicsUpdates = heldVideo(
+            ofSurfaces: [surfaceID],
+            before: updates,
+            frameID: graphicsFrameTracker.activeFrameID,
+            compositor: compositor
+        ) + updates
         var isReadLater = false
         for index in pendingGraphicsUpdates.indices.reversed() {
             let update = pendingGraphicsUpdates[index]
@@ -254,9 +260,11 @@ extension RDPClientConnection {
             evictedGraphicsCacheSlots = []
             frames.append(frame)
         }
+        let updates = try expandingStagedVideoCopies(pendingGraphicsUpdates)
+        let heldVideo = heldVideo(ofSurfaces: compositor.surfaceIDs, before: updates, frameID: frameID, compositor: compositor)
         // Alpha follows the video it is for; `makeFrames` hands out the rest with its colour.
         let alphaUpdates = compositor.takeAlphaFrames(frameID: frameID).map(RDPPendingGraphicsUpdate.frame)
-        for update in try expandingStagedVideoCopies(pendingGraphicsUpdates) + alphaUpdates {
+        for update in heldVideo + updates + alphaUpdates {
             switch mapped(update, compositor: compositor) {
             case let .resolved(frame)?:
                 append(frame)
@@ -280,8 +288,8 @@ extension RDPClientConnection {
         var completedSurfaceIDs: Set<UInt16> = []
         for index in frames.indices.reversed() {
             let frame = frames[index]
-            if frame.contentKind != .video || frame.windowMapping != nil {
-                frames[index].isCompletedLaterInFrame = completedSurfaceIDs.contains(frame.surfaceID)
+            if frame.contentKind != .video || frame.windowMapping != nil, completedSurfaceIDs.contains(frame.surfaceID) {
+                frames[index].isCompletedLaterInFrame = true
             }
             if frame.contentKind != .video, frame.surfaceCopy.map({ $0.destination == .surface(frame.surfaceID) }) ?? true {
                 completedSurfaceIDs.insert(frame.surfaceID)
@@ -292,13 +300,36 @@ extension RDPClientConnection {
         return frames
     }
 
+    /// The video from before the decoder held these surfaces that it gets now, ahead of
+    /// `updates`. Only the last picture of each surface's video shows.
+    private func heldVideo(
+        ofSurfaces surfaceIDs: [UInt16],
+        before updates: [RDPPendingGraphicsUpdate],
+        frameID: UInt32?,
+        compositor: RDPGFXSurfaceCompositor
+    ) -> [RDPPendingGraphicsUpdate] {
+        var heldVideo: [RDPPendingGraphicsUpdate] = []
+        for surfaceID in surfaceIDs {
+            var held = compositor.takeHeldVideo(surfaceID: surfaceID)
+            for index in held.indices {
+                held[index].frameID = frameID
+                held[index].isCompletedLaterInFrame = index < held.count - 1
+                    || updates.contains { $0.isVideo(surfaceID: surfaceID) }
+            }
+            heldVideo += held.map(RDPPendingGraphicsUpdate.frame)
+        }
+        return heldVideo
+    }
+
     /// A queued frame mapped to the output, or to a window, as the surfaces are now; nil for
-    /// video its surface's decoder does not take. Anything else stays as it is.
+    /// video its surface's decoder does not take, which waits until it does if it can. Anything
+    /// else stays as it is.
     private func mapped(_ update: RDPPendingGraphicsUpdate, compositor: RDPGFXSurfaceCompositor) -> RDPPendingGraphicsUpdate? {
         guard case let .frame(frame) = update else {
             return update
         }
         guard frame.contentKind != .video || compositor.decoderTakesVideo(frame) else {
+            compositor.holdVideo(frame)
             return nil
         }
         var mapped = frame
@@ -452,11 +483,8 @@ extension RDPClientConnection {
     /// Hands the frame's snapshots to the application, then sends the
     /// RDPGFX_FRAME_ACKNOWLEDGE_PDU ([MS-RDPEGFX] 3.2.5.4) for every EndFrame.
     private func finishGraphicsFrame(_ frameID: UInt32) throws {
-        let frames = try endedFrameSnapshots(frameID: frameID)
-        pendingGraphicsUpdates = []
-        stagedVideoExpansionCount = 0
         let countsFrame = countsFramesForCapture
-        let isShown = try deliver(frames)
+        let isShown = try deliverEndedFrame(frameID)
         // A capture run counts every frame, once there is something to capture; a live session's
         // first frame is one it shows.
         if targetFrameCount == nil ? isShown : countsFrame {
@@ -479,12 +507,20 @@ extension RDPClientConnection {
     /// when only its scale changes (rdprail.c:2941-2978 in microsoft/weston-mirror), and may not
     /// draw it for long after.
     private func showMappedSurfaces() throws {
-        let frames = try endedFrameSnapshots(frameID: nil)
-        pendingGraphicsUpdates = []
-        stagedVideoExpansionCount = 0
-        if try deliver(frames) {
+        if try deliverEndedFrame(nil) {
             startPhase(awaitingFrame: true)
         }
+    }
+
+    /// Hands the application the ended frame's snapshots and returns whether it showed any. Asks
+    /// for a keyframe for a surface that shows now without video too old to be held.
+    private func deliverEndedFrame(_ frameID: UInt32?) throws -> Bool {
+        let frames = try endedFrameSnapshots(frameID: frameID)
+        pendingGraphicsUpdates = []
+        stagedVideoExpansionCount = 0
+        let isShown = try deliver(frames)
+        graphicsCompositor?.takeSurfacesLackingVideo().forEach(videoFrameWasNotPresented)
+        return isShown
     }
 
     /// Records the snapshots, then calls the application; returns whether it

@@ -212,7 +212,7 @@ final class RDPDecodedVideoSurfaceCompositor {
         let canPresentDirectly = !isUnmapped && canPresentDirectly(frame, surfaceRect: surfaceRect)
         recordAVC444ChromaUpdate(frame)
         if canPresentDirectly,
-           let presentation = directPresentation(
+           var presentation = directPresentation(
             for: frame,
             decodedImageBuffer: decodedImageBuffer,
             surfaceRect: surfaceRect
@@ -220,13 +220,18 @@ final class RDPDecodedVideoSurfaceCompositor {
             let picture = DecodedPicture(width: surfaceWidth, height: surfaceHeight, imageBuffer: decodedImageBuffer)
             surfaces[frame.surfaceID] = nil
             directSurfaces[frame.surfaceID] = picture
-            unshownRegions[frame.surfaceID] = nil
             if windowMapping == nil {
                 graphicsOutput = .decoded(picture)
-            } else {
-                // The window shows the decoder's own picture now.
-                windowPictures[frame.surfaceID] = nil
             }
+            // The surface shows unscaled at the picture's top-left, so its coordinates are the same.
+            guard let regions = regionsToShow(presentation.frame.regionRects, of: frame) else {
+                return nil
+            }
+            presentation.frame.regionRects = regions.compactMap {
+                clippedOutputRect($0, outputRect: presentation.frame.destinationRect)
+            }
+            // A window shows the decoder's own picture now.
+            windowPictures[frame.surfaceID] = nil
             return presentation
         }
 
@@ -264,7 +269,7 @@ final class RDPDecodedVideoSurfaceCompositor {
         guard !isUnmapped else {
             return nil
         }
-        guard windowMapping != nil else {
+        guard frame.graphicsOutputRect != nil || windowMapping != nil else {
             return try presentation(from: frame, surface: surface, surfaceRect: surfaceRect)
         }
         return try presentation(of: surface, changedBy: frame, in: copyRegions.map {
@@ -415,12 +420,7 @@ final class RDPDecodedVideoSurfaceCompositor {
         changedBy frame: RDPGraphicsFrameSnapshot,
         in regions: [RDPFrameRect]
     ) throws -> RDPDecodedFramePresentation? {
-        var regions = (unshownRegions.removeValue(forKey: frame.surfaceID) ?? []) + regions
-        if regions.count > rdpMaximumVideoRegionCount, let bounds = regions.boundingRect {
-            regions = [bounds]
-        }
-        guard !frame.isCompletedLaterInFrame else {
-            unshownRegions[frame.surfaceID] = regions
+        guard let regions = regionsToShow(regions, of: frame) else {
             return nil
         }
         if let mapping = frame.windowMapping {
@@ -433,6 +433,20 @@ final class RDPDecodedVideoSurfaceCompositor {
         changed.destinationRect = RDPFrameRect(left: 0, top: 0, right: surfaceRect.width, bottom: surfaceRect.height)
         changed.regionRects = regions
         return try presentation(from: changed, surface: surface, surfaceRect: surfaceRect)
+    }
+
+    /// Where the surface changed since it last showed, with `regions`, which `frame` changed; nil
+    /// when a later update of its RDPGFX frame shows it.
+    private func regionsToShow(_ regions: [RDPFrameRect], of frame: RDPGraphicsFrameSnapshot) -> [RDPFrameRect]? {
+        var regions = (unshownRegions.removeValue(forKey: frame.surfaceID) ?? []) + regions
+        if regions.count > rdpMaximumVideoRegionCount, let bounds = regions.boundingRect {
+            regions = [bounds]
+        }
+        guard frame.isCompletedLaterInFrame else {
+            return regions
+        }
+        unshownRegions[frame.surfaceID] = regions
+        return nil
     }
 
     func forgetDeletedState(before frame: RDPGraphicsFrameSnapshot) {
@@ -692,7 +706,6 @@ final class RDPDecodedVideoSurfaceCompositor {
     ) -> RDPDecodedFramePresentation? {
         guard !mapping.hasAlpha,
               !mapping.isScaled,
-              !frame.isCompletedLaterInFrame,
               frame.destinationRect == surfaceRect,
               CVPixelBufferGetWidth(decodedImageBuffer) >= Int(surfaceRect.width),
               CVPixelBufferGetHeight(decodedImageBuffer) >= Int(surfaceRect.height)

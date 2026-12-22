@@ -271,6 +271,33 @@ func videoThatIsNotShownAsksForAKeyframe(displayControlOpensLate: Bool) throws {
     #expect(run.report.rdpKeyframeRequestCount == 1)
 }
 
+/// A surface that shows only after more video than the session holds for it needs a keyframe,
+/// with nothing of it for the handler to fail at.
+@Test func aSurfaceMappedAfterTooMuchVideoAsksForAKeyframe() throws {
+    let displayControl = try displayControlPackets()
+    let firstFrame = try KRdpCapture.events()[39...].map { try #require($0.bytes) }
+    let units = try greys(100, 120)
+    let surface = createSurface(7, width: 64, height: 64) + video(7, units[0])
+        + (0 ..< RDPGFXSurfaceCompositor.maximumHeldVideoCount).map { _ in video(7, units[1]) }.reduce(Data(), +)
+    let layoutData = try krdpKeyframeRequestLayout()
+    let run = try KRdpCapture.run(
+        prefix: 39,
+        appending: [displayControl.channel, displayControl.caps] + firstFrame
+            + graphicsPackets(KRdpCapture.startFrame(id: 900) + surface + KRdpCapture.endFrame(id: 900))
+            + graphicsPackets(KRdpCapture.startFrame(id: 901) + mapToOutput(7) + KRdpCapture.endFrame(id: 901)),
+        frameCaptureLimit: nil,
+        onTrailingClientPacket: { channel, packet in
+            if packet.range(of: layoutData) != nil {
+                KRdpCapture.endConnection(channel, .close)
+            }
+        },
+        onGraphicsFrame: { _ in }
+    )
+
+    #expect(run.clientPackets.contains { $0.range(of: layoutData) != nil })
+    #expect(run.report.rdpKeyframeRequestCount == 1)
+}
+
 /// A ResetGraphics may list no monitors ([MS-RDPEGFX] 2.2.2.14): the session then asks for a
 /// keyframe with one monitor of the graphics output's size.
 @Test func aServerWithNoMonitorsIsAskedForAKeyframeAtItsOutputSize() throws {

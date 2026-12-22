@@ -59,6 +59,70 @@ final class RDPGFXSurfaceCompositor {
         var isOnDecoder = false
         /// Whether the decoder has this surface's video stream from a keyframe on.
         var decoderHasVideoStream = false
+        /// Video from before the decoder held this surface, from a keyframe on to the last, and the
+        /// bytes it takes.
+        private(set) var heldVideo: [RDPGraphicsFrameSnapshot] = []
+        private(set) var heldVideoByteCount = 0
+        /// Whether some of what only video drew here is in neither `heldVideo` nor the decoder.
+        private(set) var lacksVideo = false
+
+        /// Holds `frame` for when the decoder gets this surface, unless there is no keyframe before
+        /// it or the surface's video would take more than `byteLimit`.
+        mutating func holdVideo(_ frame: RDPGraphicsFrameSnapshot, byteLimit: Int) {
+            let isKeyframe = frame.startsWithParameterSet && frame.isVideoResyncFrame
+            if isKeyframe, isAllVideo(in: frame) {
+                dropHeldVideo()
+                lacksVideo = false
+            }
+            guard isKeyframe || !heldVideo.isEmpty else {
+                lacksVideo = true
+                return
+            }
+            let byteCount = RDPPendingGraphicsUpdate.frame(frame).byteCount
+            if heldVideo.count >= RDPGFXSurfaceCompositor.maximumHeldVideoCount || heldVideoByteCount + byteCount > byteLimit {
+                dropHeldVideo()
+                lacksVideo = true
+                guard isKeyframe, byteCount <= byteLimit else {
+                    return
+                }
+            }
+            // The bytes are part of the server's message, which can hold much else.
+            var frame = frame
+            frame.encodedVideoData = frame.encodedVideoData.withUnsafeBytes { Data($0) }
+            frame.auxiliaryEncodedVideoData = frame.auxiliaryEncodedVideoData?.withUnsafeBytes { Data($0) }
+            heldVideo.append(frame)
+            heldVideoByteCount += byteCount
+        }
+
+        mutating func dropHeldVideo() {
+            heldVideo = []
+            heldVideoByteCount = 0
+        }
+
+        /// Whether `frame` writes all of what only video drew here.
+        private func isAllVideo(in frame: RDPGraphicsFrameSnapshot) -> Bool {
+            decodedRects.subtracting(frame.videoSurfaceRegions.map(RDPGFXRect16.init), limit: Self.maximumDirtyRectCount)?.isEmpty == true
+        }
+
+        /// Whether the surface shows without some of its video, which nothing but a keyframe
+        /// brings back; says so once.
+        mutating func takeLacksVideo() -> Bool {
+            guard lacksVideo, isShown, !decodedRects.isEmpty else {
+                return false
+            }
+            lacksVideo = false
+            return true
+        }
+
+        /// Notes that `frame`, video, wrote its regions last.
+        mutating func noteVideo(_ frame: RDPGraphicsFrameSnapshot) {
+            for region in frame.videoSurfaceRegions {
+                markWrittenByVideo(RDPGFXRect16(region))
+            }
+            if lacksVideo, frame.startsWithParameterSet, isAllVideo(in: frame), frame.isVideoResyncFrame {
+                lacksVideo = false
+            }
+        }
 
         var bytesPerRow: Int {
             width * 4
@@ -322,7 +386,7 @@ final class RDPGFXSurfaceCompositor {
 
         /// Records an area video wrote last. Only the decoder holds those pixels, so this
         /// surface's must not be painted over them.
-        mutating func markWrittenByVideo(_ rect: RDPGFXRect16) {
+        private mutating func markWrittenByVideo(_ rect: RDPGFXRect16) {
             setDecodedRects(decodedRects.subtracting(rect), adding: [rect], addedIsExact: true)
             dirtyRects = dirtyRects.subtracting(rect).collapsed(beyond: Self.maximumDirtyRectCount, excluding: exactDecodedRects)
         }
@@ -400,6 +464,11 @@ final class RDPGFXSurfaceCompositor {
     private(set) var monitorLayoutIssues: RDPRemoteMonitorLayoutIssues = []
     private let maximumCacheByteCount: Int
     static let maximumSurfaceByteCount = 1 << 30
+    /// The video updates held for one surface, and the bytes of those for all of them: enough for
+    /// a server that maps a surface a few frames after it draws there, and little for a staging
+    /// surface of gnome-remote-desktop's, which is never mapped.
+    static let maximumHeldVideoCount = 16
+    static let maximumHeldVideoByteCount = 1 << 24
     private let maximumCacheSlot: UInt16
     private let remoteFX: RDPRemoteFXDecoder
     /// The progressive tiles of each surface decoded in the current RDPGFX frame, by tile
@@ -503,9 +572,7 @@ final class RDPGFXSurfaceCompositor {
         if surfaces.values[index].isOnDecoder {
             surfaces.values[index].decoderHasVideoStream = true
         }
-        for region in frame.videoSurfaceRegions {
-            surfaces.values[index].markWrittenByVideo(RDPGFXRect16(region))
-        }
+        surfaces.values[index].noteVideo(frame)
     }
 
     /// Snapshots every mapped surface with dirty rectangles. Unmapped surfaces, and surfaces
@@ -665,6 +732,42 @@ final class RDPGFXSurfaceCompositor {
         return true
     }
 
+    /// Holds `frame`, a video update the decoder does not take, for when it gets the surface.
+    func holdVideo(_ frame: RDPGraphicsFrameSnapshot) {
+        guard let index = surfaces.index(forKey: frame.surfaceID), !surfaces.values[index].isOnDecoder else {
+            return
+        }
+        let otherByteCount = surfaces.values.reduce(0) { $0 + $1.heldVideoByteCount } - surfaces.values[index].heldVideoByteCount
+        surfaces.values[index].holdVideo(frame, byteLimit: Self.maximumHeldVideoByteCount - otherByteCount)
+    }
+
+    /// Returns and forgets the video held for a surface the decoder holds now, for it to decode
+    /// before anything else there.
+    func takeHeldVideo(surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
+        guard let index = surfaces.index(forKey: surfaceID),
+              surfaces.values[index].isOnDecoder,
+              !surfaces.values[index].heldVideo.isEmpty
+        else {
+            return []
+        }
+        defer {
+            surfaces.values[index].dropHeldVideo()
+        }
+        surfaces.values[index].decoderHasVideoStream = true
+        return surfaces.values[index].heldVideo
+    }
+
+    /// The surfaces that show without video they got earlier, each named once: it came while
+    /// they showed nowhere, and was too much to hold.
+    func takeSurfacesLackingVideo() -> [UInt16] {
+        surfaces.keys.sorted().filter { surfaceID in
+            guard let index = surfaces.index(forKey: surfaceID) else {
+                return false
+            }
+            return surfaces.values[index].takeLacksVideo()
+        }
+    }
+
     /// Whether the decoder drops `frame`, a video update, as it arrives: it holds the
     /// unmapped surface without its video stream, and the update is no keyframe to start
     /// one with. Nothing changes then, here or on the decoder.
@@ -677,7 +780,7 @@ final class RDPGFXSurfaceCompositor {
 
     private static func decoderCanDecode(_ frame: RDPGraphicsFrameSnapshot, on surface: Surface) -> Bool {
         surface.outputMapping != nil || surface.windowMapping != nil || surface.decoderHasVideoStream
-            || frame.isVideoResyncFrame
+            || !surface.heldVideo.isEmpty || frame.isVideoResyncFrame
     }
 
     /// Cache slots the decoder stored into, which it drops when the cache is.

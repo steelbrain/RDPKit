@@ -599,6 +599,64 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
     #expect(pixel(atX: 2, y: 0, data: try #require(bitmap.decodedBitmapData), bytesPerRow: 16) == [1, 2, 3, 0x40])
 }
 
+/// A surface's video before the decoder gets the surface is held from its last keyframe on,
+/// within bounds. Past them the surface misses it once it shows, which is said once.
+@Test func compositorHoldsVideoOfSurfacesTheDecoderLacksWithinBounds() throws {
+    let limit = RDPGFXSurfaceCompositor.maximumHeldVideoCount
+    func held(_ units: [RDPGraphicsFrameSnapshot], otherByteCount: Int = 0) throws -> (count: Int, lacking: [[UInt16]]) {
+        let compositor = RDPGFXSurfaceCompositor(outputWidth: 4, outputHeight: 4)
+        for surfaceID: UInt16 in [1, 2] {
+            try compositor.apply(createSurface(surfaceID, width: 4, height: 4))
+        }
+        if otherByteCount > 0 {
+            compositor.holdVideo(h264Video(surfaceID: 2, nalUnitTypes: [7, 8, 5], byteCount: otherByteCount))
+        }
+        for unit in units {
+            compositor.noteVideo(unit)
+            compositor.holdVideo(unit)
+        }
+        #expect(compositor.takeHeldVideo(surfaceID: 1).isEmpty)
+        #expect(compositor.takeSurfacesLackingVideo().isEmpty)
+        try compositor.apply(mapToOutput(1))
+        let count = compositor.takeHeldVideo(surfaceID: 1).count
+        #expect(compositor.takeHeldVideo(surfaceID: 1).isEmpty)
+        return (count, [compositor.takeSurfacesLackingVideo(), compositor.takeSurfacesLackingVideo()])
+    }
+    let keyframe = h264Video(surfaceID: 1, nalUnitTypes: [7, 8, 5])
+    let later = h264Video(surfaceID: 1, nalUnitTypes: [1])
+    // It brings back only a part of what the video before it drew.
+    var partialKeyframe = keyframe
+    partialKeyframe.regionRects = [RDPFrameRect(left: 0, top: 0, right: 2, bottom: 2)]
+
+    for (units, count) in [
+        ([keyframe] + Array(repeating: later, count: limit - 1), limit),
+        ([keyframe] + Array(repeating: later, count: 3 * limit) + [keyframe, later], 2),
+        ([later, keyframe], 1),
+        ([keyframe, later, partialKeyframe], 3),
+        ([], 0),
+    ] {
+        let result = try held(units)
+        #expect(result.count == count)
+        #expect(result.lacking == [[], []])
+    }
+    for (units, count) in [
+        ([keyframe] + Array(repeating: later, count: limit), 0),
+        ([keyframe] + Array(repeating: later, count: limit - 1) + [partialKeyframe, later], 2),
+        ([later], 0),
+    ] {
+        let result = try held(units)
+        #expect(result.count == count)
+        #expect(result.lacking == [[1], []])
+    }
+
+    // The bytes are bounded for all surfaces together.
+    let half = RDPGFXSurfaceCompositor.maximumHeldVideoByteCount / 2
+    let large = h264Video(surfaceID: 1, nalUnitTypes: [7, 8, 5], byteCount: half)
+    #expect(try held([large]).count == 1)
+    #expect(try held([large, h264Video(surfaceID: 1, nalUnitTypes: [1], byteCount: half)]).lacking == [[1], []])
+    #expect(try held([large], otherByteCount: half).lacking == [[1], []])
+}
+
 @Test func compositorCollapsesHeldBackDirtyRectsIntoBoundingBox() throws {
     let compositor = RDPGFXSurfaceCompositor()
     let clearCodec = RDPClearCodecDecoder()
@@ -2820,6 +2878,14 @@ func pendingCopiesStopAtAMemoryBound(width: UInt16, height: UInt16, byteCount: I
             clearCodec: clearCodec
         )
     }
+}
+
+/// An access unit of these NAL units for a 4x4 surface, of `byteCount` bytes.
+private func h264Video(surfaceID: UInt16, nalUnitTypes: [UInt8], byteCount: Int = 32) -> RDPGraphicsFrameSnapshot {
+    var frame = fullSurfaceVideo(surfaceID: surfaceID, width: 4, height: 4)
+    let nalUnits = Data(nalUnitTypes.flatMap { [0, 0, 0, 1, $0] })
+    frame.encodedVideoData = nalUnits + Data(repeating: 0xFF, count: byteCount - nalUnits.count)
+    return frame
 }
 
 private func fullSurfaceVideo(surfaceID: UInt16, width: UInt16, height: UInt16) -> RDPGraphicsFrameSnapshot {

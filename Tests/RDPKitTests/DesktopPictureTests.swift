@@ -147,6 +147,31 @@ func theDesktopsPictureIsOpaque(source: String) throws {
     #expect(pixel[3] == 0xFF)
 }
 
+/// Video that comes a frame or more before its surface is mapped shows once it is, and the
+/// video after it has a keyframe to go on from.
+@Test(arguments: [false, true])
+func videoSentBeforeItsSurfaceIsMappedShows(inWindow: Bool) throws {
+    let units = try greys(20, 60, 100, 140)
+    let map = inWindow ? mapToWindow(surface: 1, window: 5, width: 64, height: 64) : mapToOutput(1)
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)
+    let session = try show([
+        [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), video(1, units[0])],
+        [video(1, units[1]), fill(1, red, corner)],
+        [map],
+        [video(1, units[2], region: RDPGFXRect16(left: 0, top: 32, right: 64, bottom: 64))],
+        [video(1, units[3])],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.last.map { $0.isGrey(140, 0, 0) && $0.isGrey(140, 63, 63) } == true)
+    let mapped = try #require(session.pictures.last { $0.frame.frameID == 3 })
+    #expect(mapped.pixel(7, 7) == red)
+    #expect(mapped.isGrey(60, 8, 8) && mapped.isGrey(60, 63, 63))
+    let next = try #require(session.pictures.last { $0.frame.frameID == 4 })
+    #expect(next.pixel(7, 7) == red)
+    #expect(next.isGrey(60, 8, 8) && next.isGrey(100, 63, 63))
+}
+
 /// Each copy the decoder makes onto a scaled output composes the whole target, so a frame's
 /// copies make one picture, which names all they changed.
 @Test func aFramesCopiesOnAScaledOutputMakeOnePicture() throws {

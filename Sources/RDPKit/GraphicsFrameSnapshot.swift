@@ -552,6 +552,13 @@ extension RDPGraphicsFrameSnapshot {
         }
     }
 
+    /// Whether H.264 video has a sequence parameter set at its start, where a keyframe has its
+    /// own: a quick look that rules out most other video.
+    var startsWithParameterSet: Bool {
+        contentKind == .video && videoCodec == .h264
+            && RDPH264AnnexB.nalUnitTypes(from: encodedVideoData.prefix(256)).contains(7)
+    }
+
     /// The surface areas a video update writes: its region rectangles, or the whole
     /// destination when it lists none.
     var videoSurfaceRegions: [RDPFrameRect] {
