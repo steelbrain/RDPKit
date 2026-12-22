@@ -809,7 +809,9 @@ import Testing
     let completion = queue.submitAndWait(queuedBitmapFrame(id: 1), receivedAt: Date(), shouldContinue: { false })
     #expect(completion == .cancelled)
     decodeStarted.wait()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+    // A thread of its own: the tests running beside this one can hold every one of the global queue's.
+    Thread.detachNewThread {
+        Thread.sleep(forTimeInterval: 0.1)
         releaseDecode.signal()
     }
     queue.cancel()
