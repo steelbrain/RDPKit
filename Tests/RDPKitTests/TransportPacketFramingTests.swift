@@ -444,7 +444,9 @@ func startingTLSRejectsDataSentAfterTheConnectionConfirm(extra: Data) throws {
         transport.close()
         return
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+    // A thread of its own: the tests running beside this one can hold every one of the global queue's.
+    Thread.detachNewThread {
+        Thread.sleep(forTimeInterval: 0.1)
         releaseFirstReceive.signal()
     }
     transport.close()

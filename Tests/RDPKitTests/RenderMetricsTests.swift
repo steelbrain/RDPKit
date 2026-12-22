@@ -218,7 +218,9 @@ private func recordDecodedFrames(_ metrics: inout RDPRenderMetrics, at dates: [D
 
     coalescer.record(RDPWireReceiveSample(byteCount: 100, receivedAt: Date()))
     flushStarted.wait()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+    // A thread of its own: the tests running beside this one can hold every one of the global queue's.
+    Thread.detachNewThread {
+        Thread.sleep(forTimeInterval: 0.1)
         releaseFlush.signal()
     }
     coalescer.cancel()
