@@ -473,15 +473,13 @@ extension RDPClientConnection {
         var presented = false
         for frame in frames {
             framesHandedOver += 1
-            surfacesAwaitingKeyframe.subtract(frame.deletedSurfaceIDs)
+            keyframeRequests.surfacesDeleted(frame.deletedSurfaceIDs, at: Date())
             do {
                 try callbacks.onGraphicsFrame?(frame)
                 presented = true
                 report.presentedFrameCount = (report.presentedFrameCount ?? 0) + 1
                 report.runPresentedFrameCount = (report.runPresentedFrameCount ?? 0) + 1
-                if frame.contentKind == .video {
-                    videoFrameWasPresented(surfaceID: frame.surfaceID)
-                }
+                noteKeyframeRecovery(byPresenting: frame)
             } catch let notPresented as RDPGraphicsFrameNotPresented {
                 frameNotPresentedReason = notPresented.reason
                 if frame.contentKind == .video {

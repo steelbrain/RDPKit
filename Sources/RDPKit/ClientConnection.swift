@@ -117,9 +117,7 @@ final class RDPClientConnection {
     var frameNotPresentedReason: String?
     /// The frames handed to the `onGraphicsFrame` handler.
     var framesHandedOver = 0
-    var keyframeRequests = RDPKeyframeRequestThrottle()
-    /// The surfaces whose video last did not show.
-    var surfacesAwaitingKeyframe: Set<UInt16> = []
+    var keyframeRequests = RDPKeyframeRequests()
     /// A keyframe request is due and waits for a Display Control session that sends.
     var isKeyframeRequestHeld = false
     /// Created on first use at the current desktop size, again after a resize.

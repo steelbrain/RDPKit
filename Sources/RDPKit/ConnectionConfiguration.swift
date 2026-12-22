@@ -108,9 +108,9 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// `RDPGraphicsFrameNotPresented` for a video frame, as
     /// ``RDPFrameDecodeCompletion/requirePresented()`` does, the session sends
     /// ``RDPDisplayControlSession/requestKeyframe()``'s layout, which keeps the desktop as it
-    /// is, once Display Control is handed out. At most one every 3 seconds, and 3 until video
-    /// decodes again; ``RDPConnectionReport/rdpKeyframeRequestCount`` counts them. Turn it off
-    /// to ask in the app instead.
+    /// is, once Display Control is handed out. At most one every 3 seconds, and for each surface
+    /// 3 until its video decodes again; ``RDPConnectionReport/rdpKeyframeRequestCount`` counts
+    /// them all. Turn it off to ask in the app instead.
     public var recoversVideoWithLayoutResend: Bool
     /// Joins cliprdr. Joining sends the Format List [MS-RDPECLIP] 1.3.2.1 requires at startup, of
     /// what the client has published, empty until it publishes; Windows 11 takes that as the

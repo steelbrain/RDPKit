@@ -3,15 +3,70 @@ import Foundation
 import Testing
 
 @Test func keyframeRequestsArePacedAndStopUntilVideoDecodesAgain() {
-    var throttle = RDPKeyframeRequestThrottle()
+    var requests = RDPKeyframeRequests()
     let start = Date()
-    func requests(atIntervals intervals: [Double]) -> [Bool] {
-        intervals.map { throttle.shouldRequest(at: start.addingTimeInterval($0 * RDPKeyframeRequestThrottle.minimumInterval)) }
+    func fails(atIntervals intervals: [Double]) -> [Bool] {
+        intervals.map { requests.videoFailed(surfaceID: 1, at: start.addingTimeInterval($0 * RDPKeyframeRequests.minimumInterval)) }
     }
 
-    #expect(requests(atIntervals: [0, 0.5, 1, 2, 3]) == [true, false, true, true, false])
-    throttle.recordDecodedVideo()
-    #expect(requests(atIntervals: [4]) == [true])
+    #expect(fails(atIntervals: [0, 0.5, 1, 2, 3]) == [true, false, true, true, false])
+    // Other codecs drew over the surface, whose video still decodes nothing.
+    requests.surfaceRepainted(1)
+    #expect(!requests.isWaiting)
+    #expect(fails(atIntervals: [4]) == [false])
+    #expect(requests.isWaiting)
+    requests.videoShown(surfaceID: 1)
+    #expect(!requests.isWaiting)
+    #expect(fails(atIntervals: [5]) == [true])
+}
+
+/// A monitor whose video failed once and that the server then leaves alone takes nothing from
+/// the recovery of the others, however often they need one, and one whose video never decodes
+/// stops asking whatever the others show.
+@Test func keyframeRequestsAreCountedForEachSurface() {
+    var requests = RDPKeyframeRequests()
+    let start = Date()
+    func fails(_ surfaceID: UInt16, atInterval interval: Double) -> Bool {
+        requests.videoFailed(surfaceID: surfaceID, at: start.addingTimeInterval(interval * RDPKeyframeRequests.minimumInterval))
+    }
+
+    #expect(fails(1, atInterval: 0))
+    for round in 1 ... 7 {
+        #expect(fails(2, atInterval: Double(round) * 1.1))
+        requests.videoShown(surfaceID: 2)
+    }
+    #expect(requests.isWaiting)
+
+    let neverDecoding = (10 ..< 16).map { fails(3, atInterval: Double($0)) }
+    #expect(neverDecoding == [true, true, true, false, false, false])
+    requests.videoShown(surfaceID: 2)
+    #expect(!fails(3, atInterval: 16))
+    // Two that fail together share the requests, one an interval.
+    let together = [fails(4, atInterval: 20), fails(5, atInterval: 20), fails(5, atInterval: 21)]
+    #expect(together == [true, false, true])
+}
+
+/// Windows 11 answers a layout with new surfaces: video that never decodes stops asking on
+/// those too, while a surface made later, for another reason, starts afresh.
+@Test func keyframeRequestsGoOnWithTheSurfacesTheirAnswerMade() {
+    var requests = RDPKeyframeRequests()
+    let start = Date()
+    func date(_ interval: Double) -> Date {
+        start.addingTimeInterval(interval * RDPKeyframeRequests.minimumInterval)
+    }
+
+    var sent = 0
+    for round in 0 ..< 6 {
+        // Each request deletes the surface, whose successor fails too.
+        if requests.videoFailed(surfaceID: UInt16(round), at: date(Double(round))) {
+            sent += 1
+        }
+        requests.surfacesDeleted([UInt16(round)], at: date(Double(round) + 0.1))
+    }
+    #expect(sent == RDPKeyframeRequests.maximumUnansweredRequests)
+    #expect(!requests.isWaiting)
+    let laterAsks = requests.videoFailed(surfaceID: 9, at: date(60))
+    #expect(laterAsks)
 }
 
 /// A failed decode is not shown but goes on, a cancelled one ends the session.
