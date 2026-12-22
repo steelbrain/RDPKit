@@ -79,6 +79,10 @@ public enum RDPAVDConnection {
     ///   keeps `redirectionSessionID` as `nil`, records the broker's pinned certificate SHA-256,
     ///   and builds an `onServerRedirection` handler that re-brokers on Server Redirection PDUs.
     /// - For plain `.rdp` files: returns a direct TCP configuration to `full address`.
+    ///
+    /// With `startsRemoteApp`, a file for a RemoteApp (`RDPFileProperties.remoteApp`) sets the
+    /// configuration's `remoteApp`, so the session shows the program's windows and no desktop.
+    /// Pass it only in an app that shows them. Without it such a file connects as any other.
     public static func prepare(
         rdpFileText: String,
         username: String,
@@ -90,10 +94,12 @@ public enum RDPAVDConnection {
         clipboardEnabled: Bool = true,
         earlyUserAuthorizationEnabled: Bool = true,
         autoReconnectCookie: RDPAutoReconnectCookie? = nil,
+        startsRemoteApp: Bool = false,
         broker: RDPAVDBrokerClient = RDPAVDBrokerClient(),
         tokenProvider: @escaping RDPAVDTokenProvider
     ) async throws -> RDPAVDPreparedConnection {
         let properties = RDPFileProperties(parsing: rdpFileText)
+        let remoteApp = startsRemoteApp ? properties.remoteApp : nil
         let effectiveUsername = username.isEmpty ? (properties.username ?? "") : username
         let pinBox = PinnedCertificateBox(nil)
 
@@ -116,7 +122,8 @@ public enum RDPAVDConnection {
                 clipboardEnabled: clipboardEnabled,
                 earlyUserAuthorizationEnabled: earlyUserAuthorizationEnabled,
                 autoReconnectCookie: autoReconnectCookie,
-                clientName: clientName
+                clientName: clientName,
+                remoteApp: remoteApp
             )
             return RDPAVDPreparedConnection(
                 configuration: config,
@@ -166,7 +173,8 @@ public enum RDPAVDConnection {
                 url: initialResult.webSocketURL,
                 headers: initialResult.webSocketHeaders,
                 verifiesGatewayTLS: true
-            )
+            ),
+            remoteApp: remoteApp
         )
         config.redirectionSessionID = nil
         config.redirectionPasswordCookie = initialResult.redirectedPasswordCookie

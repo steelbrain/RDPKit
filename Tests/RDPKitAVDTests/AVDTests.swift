@@ -134,6 +134,78 @@ import Testing
     #expect(plain.serverAddress?.port == 3390)
 }
 
+// MARK: - RemoteApp properties
+
+/// The properties of a RemoteApp's file, as Remote Desktop Services writes them, make the program
+/// to start. The server expands environment variables unless the file says otherwise.
+@Test func rdpFileNamesItsRemoteApp() {
+    let file = """
+    full address:s:server.example.com
+    remoteapplicationmode:i:1
+    remoteapplicationname:s:WordPad (Contoso)
+    remoteapplicationprogram:s:||WordPad
+    remoteapplicationcmdline:s:"%TEMP%\\a b.rtf" /name:value
+    alternate shell:s:||WordPad
+    shell working directory:s:%USERPROFILE%\\Texts
+    """
+    let properties = RDPFileProperties(parsing: file)
+    #expect(properties.remoteApplicationName == "WordPad (Contoso)")
+    #expect(properties.remoteApp == RDPRemoteApp(
+        program: "||WordPad",
+        arguments: #""%TEMP%\a b.rtf" /name:value"#,
+        workingDirectory: #"%USERPROFILE%\Texts"#,
+        expandsArguments: true,
+        expandsWorkingDirectory: true
+    ))
+
+    let locallyExpanded = RDPFileProperties(parsing: file + """
+
+    remoteapplicationexpandcmdline:i:0
+    remoteapplicationexpandworkingdir:i:0
+    """)
+    #expect(locallyExpanded.remoteApp?.expandsArguments == false)
+    #expect(locallyExpanded.remoteApp?.expandsWorkingDirectory == false)
+
+    // With nothing but the program, what `RDPRemoteApp` sends by default.
+    let bare = RDPFileProperties(parsing: "remoteapplicationmode:i:1\nremoteapplicationprogram:s:||WordPad")
+    #expect(bare.remoteApp == RDPRemoteApp(program: "||WordPad"))
+}
+
+/// Azure Virtual Desktop names a published desktop as it does a program, so only the mode says
+/// which it is.
+@Test(arguments: [
+    "remoteapplicationprogram:s:||Desktop",
+    "remoteapplicationmode:i:0\nremoteapplicationprogram:s:||WordPad",
+    "remoteapplicationmode:i:1",
+    "remoteapplicationmode:i:1\nremoteapplicationprogram:s:",
+])
+func rdpFileOfADesktopNamesNoRemoteApp(file: String) {
+    #expect(RDPFileProperties(parsing: file).remoteApp == nil)
+}
+
+/// Only an app that says it shows a RemoteApp's windows gets a session without a desktop.
+@Test func plainRdpFileStartsItsRemoteAppOnRequest() async throws {
+    let file = """
+    full address:s:server.example.com
+    remoteapplicationmode:i:1
+    remoteapplicationprogram:s:||WordPad
+    """
+    func configuration(startsRemoteApp: Bool) async throws -> RDPConnectionConfiguration {
+        try await RDPAVDConnection.prepare(
+            rdpFileText: file,
+            username: "user",
+            password: "secret",
+            desktopWidth: 1280,
+            desktopHeight: 720,
+            startsRemoteApp: startsRemoteApp,
+            tokenProvider: { _ in "" }
+        ).configuration
+    }
+
+    #expect(try await configuration(startsRemoteApp: true).remoteApp == RDPRemoteApp(program: "||WordPad"))
+    #expect(try await configuration(startsRemoteApp: false).remoteApp == nil)
+}
+
 // MARK: - Broker request headers, body, and full orchestration fixture
 
 @Test func brokerSendsExpectedHeadersBodyAndBuildsAVDConfiguration() async throws {
@@ -302,12 +374,15 @@ import Testing
     gatewayusagemethod:i:1
     gatewaybrokeringtype:i:1
     loadbalanceinfo:s:initial-lbi
+    remoteapplicationmode:i:1
+    remoteapplicationprogram:s:||WordPad
     """
 
     final class State: @unchecked Sendable {
         let lock = NSLock()
         var urls: [String] = []
         var lbis: [String?] = []
+        var applications: [String?] = []
     }
     let state = State()
 
@@ -318,6 +393,7 @@ import Testing
                let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             {
                 state.lbis.append(obj["loadBalanceInfo"] as? String)
+                state.applications.append(obj["application"] as? String)
             }
             return state.urls.count
         }
@@ -344,10 +420,12 @@ import Testing
         password: "pw",
         desktopWidth: 1280,
         desktopHeight: 720,
+        startsRemoteApp: true,
         broker: RDPAVDBrokerClient(httpClient: httpClient),
         tokenProvider: { _ in "tok" }
     )
 
+    #expect(prepared.configuration.remoteApp == RDPRemoteApp(program: "||WordPad"))
     #expect(state.lock.withLock { state.urls.first } == "https://rdgateway.wvd.microsoft.com/api/v2/connections")
     #expect(prepared.expectedCertificateSHA256 == RDPAVDProtocol.certificateSHA256Fingerprint(of: cert1))
 
@@ -371,6 +449,8 @@ import Testing
     #expect(redirected.redirectionSessionID == 9)
     #expect(redirected.redirectionDepth == 1)
     #expect(redirected.tcpKeepalive == configuration.tcpKeepalive)
+    #expect(redirected.remoteApp == RDPRemoteApp(program: "||WordPad"))
+    #expect(state.lock.withLock { state.applications } == Array(repeating: "||WordPad", count: 4))
     #expect(!redirected.hideCertificateWarnings)
     #expect(prepared.expectedCertificateSHA256 == RDPAVDProtocol.certificateSHA256Fingerprint(of: cert2))
     #expect(state.lock.withLock { state.lbis.last ?? nil } == "Cookie: msts=redirected-lbi")

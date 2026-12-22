@@ -1,4 +1,5 @@
 import Foundation
+import RDPKit
 
 /// Subset of `.rdp` / `.rdpw` file properties used for direct and Azure Virtual Desktop connections.
 /// Lines follow the `name:type:value` format.
@@ -9,7 +10,24 @@ public struct RDPFileProperties: Equatable, Sendable {
     public var aadTenantID: String?
     public var armPath: String?
     public var wvdEndpointPool: String?
+    /// The published program's alias, such as `||WordPad`, or its path. Azure Virtual Desktop names
+    /// its published desktops here too.
     public var remoteApplicationProgram: String?
+    /// Whether the file is for a RemoteApp session (`remoteapplicationmode:i:1`). Microsoft
+    /// documents 1 as the default, but a file for a desktop can leave the property out, so
+    /// without it this is false.
+    public var remoteApplicationMode: Bool
+    /// The program's name to show, such as while it starts.
+    public var remoteApplicationName: String?
+    /// The arguments to start the program with (`remoteapplicationcmdline`).
+    public var remoteApplicationCommandLine: String?
+    /// Whether the server expands environment variables in the arguments, as it does without the
+    /// property; otherwise this device would, and has none of Windows' variables.
+    public var remoteApplicationExpandsCommandLine: Bool
+    /// The same for the working directory.
+    public var remoteApplicationExpandsWorkingDirectory: Bool
+    /// The program's working directory on the server (`shell working directory`).
+    public var shellWorkingDirectory: String?
     public var gatewayBrokeringType: Int?
     public var gatewayUsageMethod: Int?
     public var username: String?
@@ -39,9 +57,30 @@ public struct RDPFileProperties: Equatable, Sendable {
         self.armPath = Self.nonEmpty(parsed["armpath"])
         self.wvdEndpointPool = Self.nonEmpty(parsed["wvd endpoint pool"])
         self.remoteApplicationProgram = Self.nonEmpty(parsed["remoteapplicationprogram"])
+        self.remoteApplicationMode = parsed["remoteapplicationmode"].flatMap(Int.init) == 1
+        self.remoteApplicationName = Self.nonEmpty(parsed["remoteapplicationname"])
+        self.remoteApplicationCommandLine = Self.nonEmpty(parsed["remoteapplicationcmdline"])
+        self.remoteApplicationExpandsCommandLine = parsed["remoteapplicationexpandcmdline"].flatMap(Int.init) != 0
+        self.remoteApplicationExpandsWorkingDirectory = parsed["remoteapplicationexpandworkingdir"].flatMap(Int.init) != 0
+        self.shellWorkingDirectory = Self.nonEmpty(parsed["shell working directory"])
         self.gatewayBrokeringType = parsed["gatewaybrokeringtype"].flatMap(Int.init)
         self.gatewayUsageMethod = parsed["gatewayusagemethod"].flatMap(Int.init)
         self.username = Self.nonEmpty(parsed["username"])
+    }
+
+    /// The program the file starts as a RemoteApp, for `RDPConnectionConfiguration.remoteApp`; nil
+    /// for a desktop's file.
+    public var remoteApp: RDPRemoteApp? {
+        guard remoteApplicationMode, let remoteApplicationProgram else {
+            return nil
+        }
+        return RDPRemoteApp(
+            program: remoteApplicationProgram,
+            arguments: remoteApplicationCommandLine ?? "",
+            workingDirectory: shellWorkingDirectory ?? "",
+            expandsArguments: remoteApplicationExpandsCommandLine,
+            expandsWorkingDirectory: shellWorkingDirectory != nil && remoteApplicationExpandsWorkingDirectory
+        )
     }
 
     /// Decodes `.rdp` / `.rdpw` file bytes (UTF-16 with BOM, or UTF-8 with optional BOM).
