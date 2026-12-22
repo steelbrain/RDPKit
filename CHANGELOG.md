@@ -69,6 +69,9 @@
   the server's close, so a live session ended with success.
 - A server that closes the connection halfway through a message ends a live
   session with `RDPConnectionFailure.connectionClosed`, not with success.
+- A network that went away between the CredSSP credentials and the server's
+  answer is reported as `connectionLost`. It was
+  `credSSPClosedAfterCredentials`, which says they may be wrong.
 
 ### Additions
 

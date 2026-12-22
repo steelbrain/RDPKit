@@ -484,6 +484,11 @@ final class RDPClientConnection {
         } catch {
             try callbacks.throwIfCancelled()
             guard isConnectionClose(error) else {
+                // Not the server's answer to the credentials. A gateway's error can be: it may
+                // report that the server dropped its connection.
+                if error is IOError, isNetworkLoss(error) {
+                    awaitsCredentialVerdict = false
+                }
                 throw RDPConnectionError.receive(
                     "connection lost before receiving \(description): \(connectionErrorDescription(error))"
                 )

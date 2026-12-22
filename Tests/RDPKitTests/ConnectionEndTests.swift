@@ -336,3 +336,22 @@ func aWebSocketCloseFrameWithAnErrorCodeIsReportedLost(code: UInt16?, reason: St
     #expect(run.report.failure == .connectionClosed)
     #expect(run.report.error == "receive failed: connection closed before receiving RDP Graphics Update")
 }
+
+/// A network that goes away after the credentials went out says nothing about them, while a
+/// reset can be the server's answer: some reject a sign-in only by dropping the connection.
+@Test(arguments: [
+    (ETIMEDOUT, RDPConnectionFailure.connectionLost),
+    (ENETDOWN, .connectionLost),
+    (ECONNRESET, .credSSPClosedAfterCredentials),
+])
+func aNetworkLostAfterTheCredentialsLeavesThemAlone(errno: Int32, failure: RDPConnectionFailure) throws {
+    let connection = try EstablishedConnection(route: .direct)
+    defer { connection.shutDown() }
+    connection.client.awaitsCredentialVerdict = true
+    connection.transport.channel.pipeline.fireErrorCaught(IOError(errnoCode: errno, reason: "read"))
+
+    let error = #expect(throws: (any Error).self) {
+        try connection.client.receive("Early User Authorization Result")
+    }
+    #expect(error.map(connection.client.connectionError)?.failure == failure)
+}

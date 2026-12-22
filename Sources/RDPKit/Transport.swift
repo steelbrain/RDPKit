@@ -118,6 +118,18 @@ func isConnectionClose(_ error: Error) -> Bool {
     }
 }
 
+/// Whether an error says that the network went away, or that a WebSocket gateway failed, rather
+/// than what the server did: of the socket errors a server can cause only a reset, which a
+/// write that comes after it can meet as EPIPE.
+func isNetworkLoss(_ error: Error) -> Bool {
+    switch error {
+    case let error as IOError:
+        error.errnoCode != ECONNRESET && error.errnoCode != EPIPE
+    default:
+        error is RDPWebSocketCloseError
+    }
+}
+
 /// A short reason for a network error, such as "Connection reset by peer".
 func connectionErrorDescription(_ error: Error) -> String {
     switch error {
