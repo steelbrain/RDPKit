@@ -275,12 +275,26 @@ extension RDPRemoteAppWindowModel {
     var model = RDPRemoteAppWindowModel()
     _ = try model.apply(newWindowCapture)
     _ = try model.apply(windowOrder(0x0012_0158, flags: 0x4000_0000, pixelIcon(blue: 0xFF)))
+    _ = try model.apply(windowOrder(0x0012_0158, flags: 0x4000_2000, pixelIcon(blue: 0xFE)))
+    _ = try model.apply(windowOrder(0x0012_0158, flags: 0x4010_0000, pixelIcon(blue: 0xFD)))
     _ = model.setApplication("App", processID: 7, processImageName: "app.exe", ofWindow: 0x0012_0158)
+    _ = model.setCloaked(true, window: 0x0012_0158)
+    let limits = RDPRemoteAppWindow.SizeLimits(
+        maximizedOrigin: .init(x: 0, y: 0),
+        maximizedSize: .init(width: 1, height: 2),
+        minimumSize: .init(width: 3, height: 4),
+        maximumSize: .init(width: 5, height: 6)
+    )
+    _ = model.setSizeLimits(limits, ofWindow: 0x0012_0158)
 
     let events = try model.apply(windowOrder(0x0012_0158, flags: 0x1000_0004, unicodeString("Again")))
     var window = RDPRemoteAppWindow(id: 0x0012_0158)
     window.title = "Again"
     window.smallIcon = RDPRemoteAppIcon(width: 1, height: 1, pixels: Data([0, 0, 0xFF, 0xFF]))
+    window.largeIcon = RDPRemoteAppIcon(width: 1, height: 1, pixels: Data([0, 0, 0xFE, 0xFF]))
+    window.overlayIcon = RDPRemoteAppIcon(width: 1, height: 1, pixels: Data([0, 0, 0xFD, 0xFF]))
+    window.isCloaked = true
+    window.sizeLimits = limits
     window.applicationID = "App"
     window.processID = 7
     window.processImageName = "app.exe"
@@ -622,6 +636,21 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     #expect(try model.apply(order(0x0400_0004)) == [.synchronizationCompleted])
     #expect(!model.isSynchronizing)
     #expect(Array(model.windows.keys) == [2])
+}
+
+@Test func desktopChangesEndASynchronizationAndTheOrderOfItsWindows() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(order(0x0400_000A))
+    _ = try model.apply(order(0x0400_0001))
+    #expect(!model.isSynchronizing)
+
+    // Window 1 is behind the marker, until the server starts over.
+    _ = model.setMarkerWindow(3)
+    _ = try model.apply(newWindow(1))
+    #expect(try model.apply(order(0x0400_0030, uint32(1) + [2] + uint32(3, 1))).last == .activeWindowChanged(id: nil))
+    _ = try model.apply(order(0x0400_000A))
+    _ = try model.apply(newWindow(1))
+    #expect(try model.apply(order(0x0400_0020, uint32(1))) == [.activeWindowChanged(id: 1)])
 }
 
 @Test func activeWindowIsNamedOnceTheAppKnowsIt() throws {

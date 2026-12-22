@@ -119,7 +119,8 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     ///
     /// Of more than 256 rectangles, the one around them all takes their place.
     public var visibleRegion: [RDPRemoteAppRect] = []
-    /// The top-left corner of the window's client area on the desktop.
+    /// The top-left corner of the window's client area on the desktop, from Windows; Weston and
+    /// xrdp send 0,0 for every window.
     public var clientAreaOrigin = RDPRemoteAppPoint(x: 0, y: 0)
     /// Windows never sends it ([MS-RDPERP] note 3).
     public var clientAreaSize: RDPRemoteAppSize?
@@ -319,8 +320,8 @@ public enum RDPRemoteAppEvent: Equatable, Sendable {
     case moveSizeEnded(RDPRemoteAppMoveSize)
     /// Whether a remote program, such as a video player, needs the display to stay on.
     case displayRequiredChanged(Bool)
-    /// Whether the server's screen saver is on.
+    /// Whether the server's screen saver is enabled, not whether it is running.
     case screenSaverChanged(isEnabled: Bool)
-    /// Whether the server's screen saver locks the session.
+    /// Whether the server's screen saver is set to lock the session.
     case screenSaverLockChanged(isEnabled: Bool)
 }

@@ -689,6 +689,30 @@ private func earlyLaunchHarness() throws -> RemoteAppHarness {
     ])
 }
 
+/// Each HandshakeEx flag ([MS-RDPERP] 2.2.2.2.3) allows its own PDUs alone.
+@Test func handshakeFlagsAllowEachTheirOwn() throws {
+    let allowed: [(flag: String, sent: [String])] = [
+        ("02", ["caretWidth"]),
+        ("08", ["textScale"]),
+        ("10", ["caretBlink"]),
+        ("20", ["animations"]),
+        ("40", ["lightTheme"]),
+    ]
+    for (flag, sent) in allowed {
+        let harness = try RemoteAppHarness()
+        try harness.receive("13 00 0c 00 f4 65 00 00 \(flag) 00 00 00")
+        let session = try #require(harness.session)
+        let results = [
+            ("caretWidth", session.send(.caretWidth(2))),
+            ("textScale", session.sendTextScale(percent: 150)),
+            ("caretBlink", session.sendCaretBlink(milliseconds: 500)),
+            ("animations", session.send(.showsAnimations(true))),
+            ("lightTheme", session.send(.appsUseLightTheme(true))),
+        ]
+        #expect(results.filter(\.1).map(\.0) == sent, "0x\(flag)")
+    }
+}
+
 @Test func sessionSendsNothingAnOlderServerDoesNotKnow() throws {
     let harness = try RemoteAppHarness()
     harness.connection.remoteApp?.serverCapabilities?.supportLevel = 0x03
