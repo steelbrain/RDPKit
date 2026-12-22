@@ -127,6 +127,8 @@ final class MockKRDPServer: LoopbackTestServer {
         var credSSPCloseSendsNonTLSBytes = false
         /// Runs RemoteApps, with no graphics.
         var remoteApp: MockRemoteAppBehavior?
+        /// Answers the client's Disconnect Provider Ultimatum with one of its own, as xrdp 0.10.1 does.
+        var answersDisconnectUltimatum = false
         /// How the server answers the X.224 Connection Request, when not as an RDP server.
         var connectionRequestAnswer: MockKRDPForeignAnswer?
     }
@@ -984,6 +986,9 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     private func handle(_ packet: Data, context: ChannelHandlerContext) throws {
         if let ultimatum = try? MCSDisconnectProviderUltimatumPDU.parseIfPresent(fromTPKT: packet) {
             transcript.withLock { $0.disconnectUltimatumReasons.append(ultimatum.reason) }
+            if options.answersDisconnectUltimatum {
+                write(MockKRDPFixtures.disconnectProviderUltimatum(), context: context)
+            }
             return
         }
         if let request = try? mcsSendDataRequest(fromTPKT: packet),

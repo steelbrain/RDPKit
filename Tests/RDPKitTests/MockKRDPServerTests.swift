@@ -2552,6 +2552,27 @@ struct MockKRDPServerTests {
         #expect(cancelled.transcript.disconnectUltimatumReasons == [3])
     }
 
+    /// The answer comes while the connection closes. It ended the run as a success, as if the
+    /// server had ended the session.
+    @Test func cancelledSessionIsCancelledWhateverTheServerAnswers() throws {
+        let cancellation = RDPConnectionCancellation()
+        let run = try runMock(.init(answersDisconnectUltimatum: true), { $0.graphicsFrameCaptureLimit = nil }, client: {
+            RDPSessionClient().run(
+                configuration: $0,
+                onGraphicsFrame: { _ in
+                    Thread.detachNewThread {
+                        // Once the session loop waits again.
+                        Thread.sleep(forTimeInterval: 0.2)
+                        cancellation.cancel()
+                    }
+                },
+                cancellation: cancellation
+            )
+        })
+        #expect(run.report.failure == .cancelled)
+        #expect(run.transcript.disconnectUltimatumReasons == [3])
+    }
+
     /// A cancelled session stops a CAPROGRESSIVE upgrade pass between tiles. Its tiles decode
     /// one after another, so a debug build took seconds over Windows 11's upgrade of a
     /// 5560x720 desktop before the cancelled session ended (observed live, 2026-10-29).

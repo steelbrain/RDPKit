@@ -524,8 +524,10 @@ extension RDPClientConnection {
     /// Ends the session for a termination. Once the graphics pipeline opened,
     /// one that `isNormalEnd` (the user, an administrator, a time limit or
     /// another connection ended the session) ends it normally; anything else
-    /// is a failure.
+    /// is a failure. In a cancelled session it is only the server's answer: xrdp 0.10.1 sends a
+    /// Disconnect Provider Ultimatum back.
     func endSession(by termination: RDPRemoteTermination) throws {
+        try callbacks.throwIfCancelled()
         if termination.isNormalEnd, graphicsOpened {
             sessionEnded = true
             return
