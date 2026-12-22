@@ -465,6 +465,9 @@ extension RDPClientConnection {
             connectionContext: connectionContext,
             keyboardIndicators: keyboardIndicators
         )
+        if let earlier = inputSession {
+            session.replace(earlier)
+        }
         inputSession = session
         transport.noteInputSession(session)
         callbacks.onInputReady?(session)
@@ -475,7 +478,6 @@ extension RDPClientConnection {
     private func handleDeactivateAll() throws {
         isDeactivated = true
         inputSession?.deactivate()
-        inputSession = nil
         startPhase()
         if let termination, termination.errorInfo != nil {
             if termination.isNormalEnd, graphicsOpened {

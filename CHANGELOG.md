@@ -36,6 +36,11 @@
   still closes without it.
 - An `RDPInputSession` sends nothing more once a Demand Active starts a new
   activation without a Deactivate All before it, as it already did after one.
+- A key or button the client lets go of while the server reactivates the
+  session, such as for a resize, no longer stays down on the server: the next
+  `RDPInputSession` sends the release that the deactivated one could not. This
+  includes a release `RDPRemoteInputView` sends through the earlier session
+  when it is given the next.
 
 ### Additions
 

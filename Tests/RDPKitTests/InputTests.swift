@@ -145,7 +145,8 @@ private func up(_ scancode: RDPKeyboardScancode) -> RDPSlowPathInputEvent {
     .keyboard(scancode: scancode, isReleased: true)
 }
 
-/// An input session on an embedded channel, and what it wrote as the events of each PDU.
+/// An input session on an embedded channel, and what it and those that replace it wrote as the
+/// events of each PDU.
 private struct SentInput {
     let channel = EmbeddedChannel()
     let session: RDPInputSession
@@ -155,13 +156,19 @@ private struct SentInput {
     init(serverInputFlags: UInt16) throws {
         try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 3389)).wait()
         self.serverInputFlags = serverInputFlags
-        session = RDPInputSession(
-            shareID: 1,
-            userChannelID: 1001,
-            ioChannelID: 1003,
-            channel: channel,
-            serverInputFlags: serverInputFlags
-        )
+        session = Self.makeSession(channel: channel, serverInputFlags: serverInputFlags)
+    }
+
+    private static func makeSession(channel: EmbeddedChannel, serverInputFlags: UInt16) -> RDPInputSession {
+        RDPInputSession(shareID: 1, userChannelID: 1001, ioChannelID: 1003, channel: channel, serverInputFlags: serverInputFlags)
+    }
+
+    /// The session a reactivation hands out in place of `earlier`, which it has deactivated.
+    func session(replacing earlier: RDPInputSession) -> RDPInputSession {
+        earlier.deactivate()
+        let session = Self.makeSession(channel: channel, serverInputFlags: serverInputFlags)
+        session.replace(earlier)
+        return session
     }
 
     /// Whether exactly these PDUs, one for each element, were written since the last call, once
@@ -273,6 +280,73 @@ func inputSessionDropsInputWaitingBehindAltOnceDeactivatedOrClosed(serverInputFl
     #expect(try closed.wrote([[down(leftAlt)]]))
     closed.channel.close(promise: nil)
     #expect(try closed.wrote([], after: 100))
+}
+
+private let leftControl = RDPKeyboardScancode(code: 0x1D)
+
+/// A chord cut off by a Deactivate All in its pause leaves Ctrl and Alt down on the server, and an
+/// application that sends whole chords holds nothing it could release. The next session releases
+/// them before anything else, but not the F4 the server never saw go down.
+@Test(arguments: fastAndSlowPath)
+func inputSessionReleasesWhatAnEarlierOneCouldNot(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    input.session.send([down(leftControl), down(leftAlt), down(f4), up(f4), up(leftAlt), up(leftControl)])
+    #expect(try input.wrote([[down(leftControl), down(leftAlt)]]))
+
+    let next = input.session(replacing: input.session)
+    next.send(down(f4))
+
+    #expect(try input.wrote([[up(leftAlt), up(leftControl)], [down(f4)]]))
+    #expect(try input.wrote([], after: 100))
+}
+
+/// A key still held through a reactivation is not released, nor anything else sent for it: not
+/// when only presses were lost, nor when it was let go and pressed again meanwhile.
+@Test(arguments: fastAndSlowPath)
+func inputSessionSendsNothingNewWhenNoReleaseWasLost(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    input.session.send([down(leftControl), .pointerButton(button: .left, isDown: true, x: 3, y: 4), down(leftAlt), down(f4)])
+    #expect(try input.wrote([[down(leftControl), .pointerButton(button: .left, isDown: true, x: 3, y: 4), down(leftAlt)]]))
+    input.session.deactivate()
+    input.session.send([up(leftControl), down(leftControl), .pointerMove(x: 5, y: 6)])
+
+    let next = input.session(replacing: input.session)
+    #expect(try input.wrote([], after: 100))
+
+    // They are let go through the next session then, as they would be anyway.
+    next.send([up(leftAlt), up(leftControl)])
+    #expect(try input.wrote([[up(leftAlt), up(leftControl)]]))
+}
+
+/// A release that comes through the earlier session once it is deactivated goes through the next
+/// one, also after that one exists: a view lets go of everything through the session it had before
+/// it switches, and never sends the release again. It goes once, and not for what the next session
+/// has itself pressed or a Synchronize has set up since.
+@Test(arguments: fastAndSlowPath)
+func inputSessionPassesOnReleasesThatComeThroughAnEarlierOne(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    let release = RDPSlowPathInputEvent.pointerButton(button: .left, isDown: false, x: 5, y: 6)
+    let pressed: [RDPSlowPathInputEvent] = [
+        .pointerButton(button: .left, isDown: true, x: 3, y: 4), .unicode(codeUnit: 0x40, isReleased: false), down(leftControl), down(f4),
+    ]
+    input.session.send(pressed)
+    #expect(try input.wrote([pressed]))
+    input.session.deactivate()
+    input.session.send(.unicode(codeUnit: 0x40, isReleased: true))
+
+    // Through two reactivations, the second as the first session still holds the button.
+    let second = input.session(replacing: input.session)
+    #expect(try input.wrote([[.unicode(codeUnit: 0x40, isReleased: true)]]))
+    let third = input.session(replacing: second)
+    third.send(down(f4))
+    #expect(try input.wrote([[down(f4)]]))
+
+    input.session.send([release, up(f4), .pointerMove(x: 5, y: 6)])
+    input.session.send(release)
+    #expect(try input.wrote([[release]]))
+    third.send(.synchronize(toggleFlags: .numLock))
+    input.session.send(up(leftControl))
+    #expect(try input.wrote([[.synchronize(toggleFlags: .numLock)]]))
 }
 
 /// A client that disconnects during the pause still sends what it had sent before, without it.

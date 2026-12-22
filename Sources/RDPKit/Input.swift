@@ -508,24 +508,79 @@ final class RDPKeyboardIndicatorRecord: @unchecked Sendable {
     }
 }
 
-/// Keeps whatever follows a newly pressed Alt key at least `pause` behind it.
-///
-/// Microsoft's `mstsc`, full screen inside the session, takes the keyboard with a low-level hook
-/// that loses an Alt arriving in the same instant as the next key: AltGr-Q typed "q" in the
-/// session it showed and Alt-F4 did nothing there, while the outer session, a windowed `mstsc`
-/// and one with `keyboardhook:i:0` got both. A 50 ms pause after Alt fixed it in the field
-/// (issue #21), where Ctrl came through without one. The smallest pause that works is not known,
-/// nor whether the hook loses the Windows key too, which gets no pause.
-struct RDPAltPressPacing {
-    static let pause = TimeAmount.milliseconds(50)
+/// A key, character or button that an input event presses or releases.
+enum RDPPressedInput: Hashable {
+    /// `prefix` holds KBDFLAGS_EXTENDED and KBDFLAGS_EXTENDED1, which tell keys of one code apart.
+    case key(code: UInt16, prefix: UInt16)
+    case character(UInt16)
+    case button(RDPPointerButton)
 
-    /// The Alt keys down on the server.
-    private var pressedAltKeys: Set<RDPKeyboardScancode> = []
+    var isAlt: Bool {
+        if case .key(code: 0x38, prefix: _) = self {
+            return true
+        }
+        return false
+    }
+
+    var isButton: Bool {
+        if case .button = self {
+            return true
+        }
+        return false
+    }
+}
+
+extension RDPSlowPathInputEvent {
+    /// What the event presses or releases; nil for one that does neither.
+    var press: (input: RDPPressedInput, isDown: Bool)? {
+        switch self {
+        case let .scancode(code, flags):
+            (.key(code: code, prefix: flags & 0x0300), flags & 0x8000 == 0)
+        case let .unicode(codeUnit, isReleased):
+            (.character(codeUnit), !isReleased)
+        case let .pointerButton(button, isDown, _, _):
+            (.button(button), isDown)
+        case .synchronize, .pointerMove, .verticalWheel, .horizontalWheel:
+            nil
+        }
+    }
+
+    /// A press flagged KBDFLAGS_DOWN: the key was down before it.
+    var isRepeatedKey: Bool {
+        if case let .scancode(_, flags) = self {
+            return flags & 0x4000 != 0
+        }
+        return false
+    }
+}
+
+/// What an input session has to send and holds down on the server; used on the event loop.
+struct RDPInputQueue {
+    /// How long whatever follows a newly pressed Alt key stays behind it.
+    ///
+    /// Microsoft's `mstsc`, full screen inside the session, takes the keyboard with a low-level hook
+    /// that loses an Alt arriving in the same instant as the next key: AltGr-Q typed "q" in the
+    /// session it showed and Alt-F4 did nothing there, while the outer session, a windowed `mstsc`
+    /// and one with `keyboardhook:i:0` got both. A 50 ms pause after Alt fixed it in the field
+    /// (issue #21), where Ctrl came through without one. The smallest pause that works is not known,
+    /// nor whether the hook loses the Windows key too, which gets no pause.
+    static let pauseAfterAlt = TimeAmount.milliseconds(50)
+
     /// What was sent and has not gone out, one element per `send`, except that a `send` with a
     /// newly pressed Alt is split after it.
     private var waiting = CircularBuffer<[RDPSlowPathInputEvent]>()
-    /// Whether an Alt went out less than `pause` ago.
+    /// Whether an Alt went out less than `pauseAfterAlt` ago.
     private(set) var isPausing = false
+    /// What this session's events pressed on the server and have not released.
+    private var held: Set<RDPPressedInput> = []
+    /// What earlier sessions of the connection left down there, and this one's events have not
+    /// pressed or released since.
+    private var inherited: Set<RDPPressedInput> = []
+    /// The releases of what is down there that came once the server had deactivated the session,
+    /// for the next one to send.
+    private var droppedReleases: [RDPSlowPathInputEvent] = []
+    /// The session that replaced this one.
+    private(set) var successor: RDPInputSession?
 
     mutating func append(_ events: [RDPSlowPathInputEvent]) {
         waiting.append(events)
@@ -537,7 +592,7 @@ struct RDPAltPressPacing {
         guard !isPausing, let events = waiting.popFirst() else {
             return nil
         }
-        for (index, event) in events.enumerated() where pressesAlt(event) {
+        for (index, event) in events.enumerated() where noteSending(event) {
             isPausing = true
             if index + 1 < events.count {
                 waiting.prepend(Array(events[(index + 1)...]))
@@ -551,28 +606,82 @@ struct RDPAltPressPacing {
         isPausing = false
     }
 
-    mutating func removeAll() {
-        waiting.removeAll()
-    }
-
-    /// Notes what `event` does to the Alt keys, and returns whether it presses one that was up.
-    private mutating func pressesAlt(_ event: RDPSlowPathInputEvent) -> Bool {
-        switch event {
-        case .synchronize:
+    /// Notes what `event` does to the keys and buttons down on the server, and returns whether it
+    /// presses an Alt that was up.
+    private mutating func noteSending(_ event: RDPSlowPathInputEvent) -> Bool {
+        if case .synchronize = event {
             // It sets every key up ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5).
-            pressedAltKeys.removeAll()
-            return false
-        case let .scancode(code, flags) where code == 0x38:
-            let key = RDPKeyboardScancode(code: code, isExtended: flags & 0x0100 != 0)
-            guard flags & 0x8000 == 0 else {
-                pressedAltKeys.remove(key)
-                return false
-            }
-            let wasUp = pressedAltKeys.insert(key).inserted
-            return wasUp && flags & 0x4000 == 0
-        default:
+            held = held.filter(\.isButton)
+            inherited = inherited.filter(\.isButton)
             return false
         }
+        guard let (input, isDown) = event.press else {
+            return false
+        }
+        inherited.remove(input)
+        guard isDown else {
+            held.remove(input)
+            return false
+        }
+        let isNew = held.insert(input).inserted
+        return isNew && input.isAlt && !event.isRepeatedKey
+    }
+
+    /// Takes everything waiting, which will not go out.
+    mutating func takeWaiting() -> [RDPSlowPathInputEvent] {
+        defer {
+            waiting.removeAll()
+        }
+        return waiting.flatMap { $0 }
+    }
+
+    /// Keeps the releases among `events`, which the deactivated session cannot send.
+    mutating func noteDropped(_ events: [RDPSlowPathInputEvent]) {
+        droppedReleases = Self.releases(in: droppedReleases + events, of: held.union(inherited))
+    }
+
+    /// Ends this queue in favour of `successor`'s: what it leaves down on the server, and the
+    /// releases of that it could not send.
+    mutating func handOver(to successor: RDPInputSession) -> (inputs: Set<RDPPressedInput>, releases: [RDPSlowPathInputEvent]) {
+        self.successor = successor
+        defer {
+            droppedReleases = []
+        }
+        return (held.union(inherited), droppedReleases)
+    }
+
+    mutating func inherit(_ inputs: Set<RDPPressedInput>) {
+        inherited = inputs
+    }
+
+    /// The releases among `events`, which an earlier session could not send, of what it left down
+    /// and this one has not pressed or released since.
+    mutating func takeReleases(droppedIn events: [RDPSlowPathInputEvent]) -> [RDPSlowPathInputEvent] {
+        let releases = Self.releases(in: events, of: inherited)
+        for case let (input, _)? in releases.map(\.press) {
+            // This session's own from now on, so that it is released only once.
+            inherited.remove(input)
+            held.insert(input)
+        }
+        return releases
+    }
+
+    /// The last release among `events` of each of `inputs` that they leave up.
+    private static func releases(
+        in events: [RDPSlowPathInputEvent],
+        of inputs: Set<RDPPressedInput>
+    ) -> [RDPSlowPathInputEvent] {
+        var releases: [RDPSlowPathInputEvent] = []
+        for event in events {
+            guard let (input, isDown) = event.press, inputs.contains(input) else {
+                continue
+            }
+            releases.removeAll { $0.press?.input == input }
+            if !isDown {
+                releases.append(event)
+            }
+        }
+        return releases
     }
 }
 
@@ -585,7 +694,7 @@ public final class RDPInputSession: Sendable {
     private let channel: Channel
     private let serverInputFlags: UInt16
     private let deactivation = RDPSendCutoff()
-    private let altPressPacing: NIOLoopBoundBox<RDPAltPressPacing>
+    private let queue: NIOLoopBoundBox<RDPInputQueue>
     private let keyboardIndicators: RDPKeyboardIndicatorRecord
 
     init(
@@ -603,7 +712,7 @@ public final class RDPInputSession: Sendable {
         self.ioChannelID = ioChannelID
         self.channel = channel
         self.serverInputFlags = serverInputFlags ?? 0
-        altPressPacing = NIOLoopBoundBox.makeBoxSendingValue(RDPAltPressPacing(), eventLoop: channel.eventLoop)
+        queue = NIOLoopBoundBox.makeBoxSendingValue(RDPInputQueue(), eventLoop: channel.eventLoop)
         self.keyboardIndicators = keyboardIndicators
     }
 
@@ -630,59 +739,86 @@ public final class RDPInputSession: Sendable {
 
     /// Drops events the server's Input Capability Set does not allow and uses fast-path input when advertised
     /// (MS-RDPBCGR 2.2.7.1.6, INPUT_FLAG_FASTPATH_INPUT/INPUT_FLAG_FASTPATH_INPUT2). Sends nothing once the
-    /// server has deactivated the session.
+    /// server has deactivated the session; the releases among it of keys and buttons this session left down on
+    /// the server go through the connection's next one.
     ///
     /// Events go out in the order they were sent, at once, except after a newly pressed left or right
     /// Alt: what follows it, in the same call or a later one, goes 50 ms after it, since an `mstsc`
     /// running full screen in the session loses an Alt that comes together with the next key. A key
     /// sent later than that does not wait.
     public func send(_ events: [RDPSlowPathInputEvent]) {
-        guard !deactivation.isCutOff else {
-            return
-        }
         let supportedEvents = Self.supportedEvents(events.flatMap(\.wheelEventsSplit), serverInputFlags: serverInputFlags)
         guard !supportedEvents.isEmpty else {
             return
         }
         channel.eventLoop.execute {
-            self.altPressPacing.value.append(supportedEvents)
+            self.queue.value.append(supportedEvents)
             self.sendWaitingEvents()
         }
     }
 
     /// After Deactivate All the client MUST stop sending input ([MS-RDPBCGR] 3.2.5.5.1); the
-    /// reactivation hands out a new session.
+    /// reactivation hands out a new session, which `replace` connects to this one.
     func deactivate() {
         deactivation.cut()
+    }
+
+    /// Takes over from the connection's `earlier` session, which is deactivated: releases what that
+    /// one left down on the server and could not release, now and whenever a release still comes
+    /// through it, as when an application lets go of everything before it switches to this one.
+    /// Without that, a key or button would stay down there. Sends nothing when no release was lost.
+    func replace(_ earlier: RDPInputSession) {
+        channel.eventLoop.execute {
+            earlier.sendWaitingEvents()
+            let (inputs, releases) = earlier.queue.value.handOver(to: self)
+            self.queue.value.inherit(inputs)
+            self.sendReleases(droppedIn: releases)
+        }
+    }
+
+    private func sendReleases(droppedIn events: [RDPSlowPathInputEvent]) {
+        let releases = queue.value.takeReleases(
+            droppedIn: Self.supportedEvents(events, serverInputFlags: serverInputFlags)
+        )
+        guard !releases.isEmpty else {
+            return
+        }
+        queue.value.append(releases)
+        sendWaitingEvents()
     }
 
     /// Sends the events still waiting behind an Alt without their pause, on the event loop: the
     /// client is disconnecting, and what it sent before that still reaches the server.
     func sendWaitingEventsBeforeDisconnect() {
-        altPressPacing.value.endPause()
+        queue.value.endPause()
         sendWaitingEvents(pausing: false)
     }
 
-    /// Checks the cutoff again on the event loop: a send that passed it as Deactivate All
-    /// arrived, or one waiting behind an Alt, would otherwise go out after the reactivation's
-    /// Confirm Active, which the session's thread queues on the same loop once the cutoff is set.
+    /// Checks the cutoff on the event loop: events sent as Deactivate All arrived, or waiting
+    /// behind an Alt, would otherwise go out after the reactivation's Confirm Active, which the
+    /// session's thread queues on the same loop once the cutoff is set.
     private func sendWaitingEvents(pausing: Bool = true) {
         guard channel.isActive, !deactivation.isCutOff else {
-            altPressPacing.value.removeAll()
+            let dropped = queue.value.takeWaiting()
+            if let successor = queue.value.successor {
+                successor.sendReleases(droppedIn: dropped)
+            } else {
+                queue.value.noteDropped(dropped)
+            }
             return
         }
-        while let events = altPressPacing.value.next() {
+        while let events = queue.value.next() {
             sendNow(events)
-            guard altPressPacing.value.isPausing else {
+            guard queue.value.isPausing else {
                 continue
             }
             if pausing {
-                channel.eventLoop.scheduleTask(in: RDPAltPressPacing.pause) {
-                    self.altPressPacing.value.endPause()
+                channel.eventLoop.scheduleTask(in: RDPInputQueue.pauseAfterAlt) {
+                    self.queue.value.endPause()
                     self.sendWaitingEvents()
                 }
             } else {
-                altPressPacing.value.endPause()
+                queue.value.endPause()
             }
         }
     }

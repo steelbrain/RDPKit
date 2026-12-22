@@ -1580,6 +1580,54 @@ struct MockKRDPServerTests {
         #expect(run.transcript.disconnectUltimatumReasons == [3])
     }
 
+    /// A Deactivate All while a chord waits behind its Alt drops the Alt's release, which the
+    /// reactivated session sends before the app gets it.
+    @Test func reactivationReleasesTheAltAChordLeftDown() throws {
+        let hasSentChords = Locked(false)
+        let marker = RDPSlowPathInputEvent.pointerMove(x: 2, y: 2)
+        let run = try runMock(.init(finalizationBehavior: .deactivateThenReactivateAfterFontMap), client: {
+            RDPSessionClient().run(configuration: $0, onInputReady: { session in
+                let isFirst = hasSentChords.withLock { hasSent in
+                    defer { hasSent = true }
+                    return !hasSent
+                }
+                session.send(isFirst ? waitingAltChords : [marker])
+            })
+        })
+
+        #expect(run.report.status == "success")
+        // How far the chords got depends on when the Deactivate All came; Alt is down after each PDU.
+        let chordEvents = run.transcript.inputEvents.dropLast(2)
+        #expect(chordEvents.count < waitingAltChords.count)
+        #expect(Array(chordEvents) == Array(waitingAltChords.prefix(chordEvents.count)))
+        #expect(chordEvents.last == waitingAltChords.first)
+        #expect(run.transcript.inputEvents.suffix(2) == [waitingAltChords[3], marker])
+    }
+
+    /// The session a reactivation handed out is the one whose waiting input goes out when the
+    /// client disconnects.
+    @Test func cancellingAfterAReactivationSendsTheNewSessionsWaitingInput() throws {
+        let sessionCount = Locked(0)
+        let cancellation = RDPConnectionCancellation()
+        let run = try runMock(.init(finalizationBehavior: .deactivateThenReactivateAfterFontMap), client: {
+            RDPSessionClient().run(
+                configuration: $0,
+                onInputReady: { session in
+                    guard sessionCount.withLock({ $0 += 1; return $0 }) == 2 else {
+                        return
+                    }
+                    session.send(waitingAltChords)
+                    cancellation.cancel()
+                },
+                cancellation: cancellation
+            )
+        })
+
+        #expect(run.report.failure == .cancelled)
+        #expect(run.transcript.inputEvents == waitingAltChords)
+        #expect(run.transcript.disconnectUltimatumReasons == [3])
+    }
+
     // MARK: Session end before graphics
 
     /// A Deactivate All that no Demand Active follows; the client gives up at
