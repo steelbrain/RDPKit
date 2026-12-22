@@ -95,6 +95,20 @@
   desktop is one monitor then. `isLastSentLayoutPending` no longer stays true
   for good in such a session either; the server's next activation answers the
   layout.
+- `RDPRemoteDisplayViewport` maps a point on a remote pixel's edge to that
+  pixel. On a desktop shown one to one, where every whole point is on such an
+  edge, some went to the pixel before it: 83 of the 1,440 columns of a
+  1440-pixel-wide desktop.
+- A run that `RDPConnectionCancellation` cancels reports `cancelled` also when
+  the server answers the client's Disconnect Provider Ultimatum with one of its
+  own, as xrdp does. It reported a session that ended normally.
+- Video shown for one surface, such as a monitor's, no longer takes back the
+  keyframe request another surface waits on, and the limit on unanswered
+  requests counts for each surface.
+- The desktop no longer goes black around an update when the server deletes the
+  surface whose video filled it, or shows video on a smaller surface above it.
+- A part of a video copied onto a full-screen surface shows as that part. The
+  whole picture it was copied from showed.
 
 ### Additions
 
@@ -148,6 +162,41 @@
   less, for data the server does not acknowledge. It applies to direct
   connections and through a WebSocket gateway. Thanks to @BrooklynBanana for
   the report and the design (#20).
+- `RDPConnectionConfiguration.remoteApp` runs a program as a RemoteApp
+  ([MS-RDPERP]): the server sends the program's windows in place of a desktop.
+  `RDPSessionClient.run` and `connect` describe them to `onRemoteAppEvent`,
+  with their titles, places, sizes, visible parts, icons and order, along with
+  notification icons and the result of each launch, and hand
+  `onRemoteAppReady` an `RDPRemoteAppSession`, which launches more programs and
+  activates, closes, moves and otherwise commands windows. `remoteAppFeatures`
+  announces what the app does itself, such as moving windows. A server without
+  RemoteApp, or one that cannot start the program, ends the run with
+  `RDPConnectionFailure.remoteAppNotSupported` or `.remoteAppLaunch(result:)`:
+  a `switch` over `RDPConnectionFailure` needs a case for each. Checked live
+  against xrdp 0.10.1 and the version of Weston in WSL, not against Windows.
+- `RDPGraphicsFrameSnapshot.windowMapping` names the RemoteApp window a surface
+  shows in (MS-RDPEGFX MapSurfaceToWindow and MapSurfaceToScaledWindow), and a
+  decoded presentation of such a frame is the window's own picture, with
+  premultiplied alpha. Only a RemoteApp session in Enhanced mode has them.
+- `RDPKitAppKit` shows and controls one RemoteApp window in a view.
+  `RDPRemoteAppWindowViewport`, in RDPKit for every platform, maps points to the
+  desktop's coordinates for `RDPRemoteInputView.pointMapping` and finds the
+  window's part of the desktop's picture, and
+  `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that part or the
+  window's own pictures. Without it the view shows the desktop's pictures only.
+  What it sets can be set alone too: `remoteAppWindowID`, `drawsBackground` for
+  the black behind the video, and `RDPRemoteDesktopVideoLayout.visibleRects` to
+  show only parts of it.
+  `RDPFramePresenter.present(_:)` returns a new `.ignored` for a frame its view
+  does not show, which a `switch` over `Outcome` needs a case for.
+  `RDPRemoteInputView.tracksPointerWithoutKeyWindow` follows the pointer over a
+  remote menu in a panel that is not key.
+- `RDPFileProperties.remoteApp` in `RDPKitAVD` is the program a `.rdp` file for a
+  RemoteApp starts, with its arguments and working directory, and
+  `RDPAVDConnection.prepare` runs it with `startsRemoteApp`. Azure Virtual
+  Desktop's RemoteApps are not checked live.
+- `Examples/RDPRemoteAppCapture` starts a program as a RemoteApp, prints what
+  the server says of its windows, saves each window's picture and closes them.
 
 ## 0.10.0
 

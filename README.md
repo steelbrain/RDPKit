@@ -14,6 +14,7 @@ and networking primitives instead of FreeRDP.
   socket and tunnels through a WebSocket gateway
 - Keyboard, pointer, display control, clipboard, remote file transfer, drive
   redirection, audio, certificate trust, and live render metrics
+- RemoteApp sessions: a published program's windows in place of a desktop
 - Pure Swift protocol implementation with no FreeRDP, no C/C++/Rust RDP core,
   and no non-Apple package dependencies
 - Swift 6 package for macOS, iOS, tvOS, Mac Catalyst, and visionOS clients
@@ -233,6 +234,74 @@ let report = client.run(
 )
 ```
 
+### RemoteApp
+
+With `remoteApp` set, the server starts one program and sends its windows in
+place of a desktop ([MS-RDPERP]). `onRemoteAppEvent` tells what windows there
+are, with their titles, places, sizes and icons, and `RDPRemoteAppSession`
+closes, moves and activates them and starts more programs. Showing them, each
+in a window of its own, is up to the app:
+
+```swift
+var configuration = RDPConnectionConfiguration(
+    host: "rdp.example.com",
+    credentials: credentials,
+    graphicsFrameCaptureLimit: nil
+)
+// The alias a program is published under, or its path on a server that allows any.
+configuration.remoteApp = RDPRemoteApp(program: "||WordPad")
+
+let report = client.run(
+    configuration: configuration,
+    onRemoteAppReady: { session in print("windows have their own pictures: \(session.isEnhanced)") },
+    onRemoteAppEvent: { event in
+        switch event {
+        case let .windowCreated(window), let .windowUpdated(window):
+            print("\(window.title): \(window.showState) at \(window.origin), \(window.size)")
+        case let .windowDeleted(id):
+            print("window \(id) closed")
+        default:
+            break
+        }
+    }
+)
+```
+
+The pixels come in one of two ways. In Enhanced RemoteApp mode
+(`RDPRemoteAppSession.isEnhanced`) each window has pictures of its own, with
+its shadow and transparency: `windowMapping` on the frame names the window.
+Otherwise the windows are parts of the desktop's picture. On macOS,
+`RDPKitAppKit`'s views show and control one window either way. Give each
+window a video view, a presenter and an input view, hand every presenter every
+frame, and call this whenever `onRemoteAppEvent`, `onServerLayout` or a new
+size of the views brings a change:
+
+```swift
+// In an NSWindow with isOpaque off and a clear background color.
+func update(
+    _ window: RDPRemoteAppWindow,
+    isEnhanced: Bool,
+    layout: RDPServerLayout,
+    videoView: RDPRemoteDesktopVideoView,
+    inputView: RDPRemoteInputView
+) {
+    guard let viewport = RDPRemoteAppWindowViewport(window: window, layout: layout, view: videoView) else {
+        return
+    }
+    videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced)
+    inputView.pointMapping = viewport
+}
+```
+
+While `desktopMonitoringChanged(isMonitored: false)` was the last word, such as
+at a logon screen or a User Account Control prompt, there are no windows, and
+the user needs to see the desktop's picture to go on.
+
+RemoteApp was checked live against xrdp 0.10.1, which sends parts of the
+desktop's picture, and against the version of Weston in WSL (WSLg), which sends
+pictures for each window. It has not been checked against Windows, where only
+programs an administrator published start by default.
+
 ## Features
 
 ### Graphics
@@ -253,6 +322,8 @@ let report = client.run(
 - ClearCodec, NSCodec, RDP 6.0 bitmap compression, and Interleaved RLE decoding
 - Zero-copy CoreVideo presentation for directly presentable decoded video frames
 - H.264 and HEVC/H.265 Annex B sample preparation and NAL unit metadata
+- RemoteApp windows' surfaces, scaled or not, as pictures of their own with
+  premultiplied alpha
 - A shared VideoToolbox decoder with hardware-acceleration reporting
 - In-order background decode that lets a client acknowledge each frame only
   after it is presented
@@ -278,6 +349,12 @@ let report = client.run(
   `onServerRedirection` handler returns, such as a broker's
 - A WebSocket gateway transport (`webSocketTransport`, `ws://` or `wss://`)
   with the RDP TLS end to end inside the tunnel
+- RemoteApp sessions (`remoteApp`): windows with their titles, icons, owners,
+  order and visible parts, notification icons and their messages, and launch
+  results; `RDPRemoteAppSession` launches programs, activates, closes and
+  moves windows, opens system menus, answers notification icons, and passes on
+  settings such as colors and the work area. `RDPKitAVD` reads the program a
+  `.rdp` file names (`RDPFileProperties.remoteApp`).
 - Azure Virtual Desktop through `RDPKitAVD`: `.rdp` file properties, the AVD
   broker with a Microsoft Entra token from the application, and an
   `onCertificate` handler (`makeCertificateHandler`) that pins the session
@@ -348,6 +425,12 @@ let report = client.run(
   macOS on a whole screen pixel and recovers a failed display layer, and
   `RDPFramePresenter`, which paces them to the display's refresh without
   waking an idle main thread
+- Showing and controlling one RemoteApp window: `RDPRemoteAppWindowViewport`
+  maps input to the desktop's coordinates and finds the window's part of the
+  desktop's picture, `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that
+  or the window's own pictures on a clear background, and `RDPRemoteInputView`
+  can follow the pointer over a menu whose panel is not key
+  (`tracksPointerWithoutKeyWindow`)
 - Showing one monitor of a multi-monitor desktop: `RDPRemoteDisplayViewport`
   maps input within a `sourceRect` such as an `RDPRemoteMonitor`'s, and
   `RDPFrameSampleBufferFactory.sourceRect` crops the picture to it
@@ -445,6 +528,8 @@ let report = client.run(
   probes
 - Frame benchmark tooling for live capture measurements and pixel-buffer or
   Core Graphics decode strategies
+- A RemoteApp tool that prints a program's window events and saves a picture
+  of each window
 - Captured negotiation fixtures and offline transcript replay tests
 - Stats for Nerds window in the macOS example app
 
@@ -473,11 +558,15 @@ swift run RDPPreflight --host <host> --username <name> --password-env RDP_PASSWO
 swift run RDPFirstFrameCapture --host <host> --username <name> --password-env RDP_PASSWORD --output frame.png
 swift run RDPFrameBenchmark --host <host> --username <name> --password-env RDP_PASSWORD --frames 60
 swift run RDPAVDProbe <file.rdp> <windows-username> <refresh-token-file> frame.png
+swift run RDPRemoteAppCapture --host <host> --username <name> --password-env RDP_PASSWORD --program '||WordPad' --output-directory windows
 ```
 
 `RDPAVDProbe` connects to Azure Virtual Desktop with a `.rdp` file and a file
 holding a Microsoft Entra refresh token, asks for the Windows password, and
 saves a frame.
+
+`RDPRemoteAppCapture` starts a program as a RemoteApp, prints what the server
+says of its windows, saves a picture of each as a PNG, and closes them.
 
 The included app lets you save connections, store credentials and issued RDP
 client licenses in Keychain, review certificate warnings, control a remote
@@ -499,11 +588,12 @@ swift build --package-path Examples --product RDPPreflight
 swift build --package-path Examples --product RDPFirstFrameCapture
 swift build --package-path Examples --product RDPFrameBenchmark
 swift build --package-path Examples --product RDPAVDProbe
+swift build --package-path Examples --product RDPRemoteAppCapture
 ```
 
-The `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark`, and
-`RDPAVDProbe` products are lower-level diagnostic tools, but the native
-`RDPClient` app is the recommended starting point.
+The `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark`,
+`RDPAVDProbe`, and `RDPRemoteAppCapture` products are lower-level diagnostic
+tools, but the native `RDPClient` app is the recommended starting point.
 
 ## Architecture
 
@@ -528,7 +618,9 @@ Examples/RDPPreflight/                Connection and protocol inspection tool
 Examples/RDPFirstFrameCapture/        Live graphics capture and decode tool
 Examples/RDPFrameBenchmark/           Live capture and decode benchmark tool
 Examples/RDPAVDProbe/                 Azure Virtual Desktop connection probe
-Examples/RDPCommandLineSupport/       Argument parsing shared by the tools
+Examples/RDPRemoteAppCapture/         RemoteApp window event and picture tool
+Examples/RDPCommandLineSupport/       Argument parsing and PNG writing shared by
+                                      the tools
 ```
 
 Keep reusable behavior in `Sources/RDPKit`, and reusable AppKit views, Mac
