@@ -384,7 +384,10 @@ func videoThatIsNotShownAsksForAKeyframe(displayControlOpensLate: Bool) throws {
         prefix: 39,
         appending: firstFrame + [firstChannel.channel, firstChannel.caps, secondChannel.channel, secondChannel.caps],
         frameCaptureLimit: nil,
-        onEnd: { channel in
+        onTrailingClientPacket: { channel, packet in
+            guard packet.range(of: firstLayoutData) != nil else {
+                return
+            }
             // Time for a second request, which would go out as the second session is handed out.
             channel.eventLoop.scheduleTask(in: .milliseconds(500)) {
                 KRdpCapture.endConnection(channel, .close)
