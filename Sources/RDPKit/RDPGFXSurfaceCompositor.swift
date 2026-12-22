@@ -946,12 +946,16 @@ final class RDPGFXSurfaceCompositor {
     /// old one (rdprail.c in microsoft/weston-mirror). A window of no size shows nothing, as a
     /// scaled output of none does.
     private func mapSurfaceToWindow(_ pdu: RDPGFXMapSurfaceToWindowPDU) throws {
-        let maximumDimension = RDPGFXResetGraphicsPDU.maximumDimension
-        guard let index = surfaces.index(forKey: pdu.surfaceID),
-              // The mapped region is a part of the surface.
-              pdu.mappedWidth <= surfaces.values[index].width,
-              pdu.mappedHeight <= surfaces.values[index].height,
-              pdu.targetSize.map({ $0.width <= maximumDimension && $0.height <= maximumDimension }) ?? true
+        guard let index = surfaces.index(forKey: pdu.surfaceID) else {
+            throw RDPDecodeError.invalidRDPGFXPDU
+        }
+        let width = surfaces.values[index].width
+        let height = surfaces.values[index].height
+        // No surface is scaled to more than a desktop can be; its own size is always fine.
+        let maximumDimension = Int(RDPGFXResetGraphicsPDU.maximumDimension)
+        guard pdu.mappedWidth <= width,
+              pdu.mappedHeight <= height,
+              pdu.targetSize.map({ $0.width <= max(maximumDimension, width) && $0.height <= max(maximumDimension, height) }) ?? true
         else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
@@ -959,6 +963,8 @@ final class RDPGFXSurfaceCompositor {
             windowID: pdu.windowID,
             width: UInt16(pdu.mappedWidth),
             height: UInt16(pdu.mappedHeight),
+            surfaceWidth: UInt16(width),
+            surfaceHeight: UInt16(height),
             targetWidth: pdu.targetSize.map { UInt16($0.width) },
             targetHeight: pdu.targetSize.map { UInt16($0.height) }
         )

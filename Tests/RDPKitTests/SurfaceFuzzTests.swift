@@ -80,7 +80,7 @@ private struct SurfaceFuzz {
     private enum Mapping: Equatable {
         case nowhere
         case output
-        case window(UInt64, width: Int, height: Int, targetWidth: Int, targetHeight: Int)
+        case window(UInt64, width: Int, height: Int, pictureWidth: Int, pictureHeight: Int)
     }
 
     private struct Surface {
@@ -200,7 +200,9 @@ private struct SurfaceFuzz {
         let isPart = number(3) == 0
         let width = isPart ? number(picture.width + 1) : picture.width
         let height = isPart ? number(picture.height + 1) : picture.height
-        let target = number(3) == 0 ? (1 + number(40), 1 + number(40)) : nil
+        // The surface's own size, as Windows sends it, scales nothing.
+        let targets: [(Int, Int)?] = [nil, nil, (picture.width, picture.height), (1 + number(40), 1 + number(40))]
+        let target = targets[number(targets.count)]
         for (id, surface) in surfaces {
             if case .window(window, _, _, _, _) = surface.mapping {
                 surfaces[id]?.mapping = .nowhere
@@ -208,7 +210,13 @@ private struct SurfaceFuzz {
         }
         surfaces[surfaceID]?.mapping = width == 0 || height == 0
             ? .nowhere
-            : .window(window, width: width, height: height, targetWidth: target?.0 ?? width, targetHeight: target?.1 ?? height)
+            : .window(
+                window,
+                width: width,
+                height: height,
+                pictureWidth: target.map { Self.scaled(width, by: Double($0.0) / Double(picture.width)) } ?? width,
+                pictureHeight: target.map { Self.scaled(height, by: Double($0.1) / Double(picture.height)) } ?? height
+            )
         sent.append("map \(surfaceID) to window \(window) \(width)x\(height)" + (target.map { " as \($0.0)x\($0.1)" } ?? ""))
         return RDPKitTests.mapToWindow(
             surface: surfaceID,
@@ -217,6 +225,10 @@ private struct SurfaceFuzz {
             height: UInt32(height),
             target: target.map { (UInt32($0.0), UInt32($0.1)) }
         )
+    }
+
+    private static func scaled(_ length: Int, by scale: Double) -> Int {
+        max(1, Int((Double(length) * scale).rounded()))
     }
 
     private mutating func mapToOutput(_ surfaceID: UInt16) -> Data? {
@@ -377,12 +389,12 @@ private struct SurfaceFuzz {
                     let (row, column) = index.quotientAndRemainder(dividingBy: surface.picture.width)
                     shownDesktop[(origin.y + row) * desktopSize.width + origin.x + column] = pixel | 0xFF00_0000
                 }
-            case let .window(id, width, height, targetWidth, targetHeight):
-                var picture = Picture(width: targetWidth, height: targetHeight)
-                for row in 0 ..< targetHeight {
-                    for column in 0 ..< targetWidth {
-                        picture.pixels[row * targetWidth + column] = surface.picture.pixels[
-                            row * height / targetHeight * surface.picture.width + column * width / targetWidth
+            case let .window(id, width, height, pictureWidth, pictureHeight):
+                var picture = Picture(width: pictureWidth, height: pictureHeight)
+                for row in 0 ..< pictureHeight {
+                    for column in 0 ..< pictureWidth {
+                        picture.pixels[row * pictureWidth + column] = surface.picture.pixels[
+                            row * height / pictureHeight * surface.picture.width + column * width / pictureWidth
                         ]
                     }
                 }

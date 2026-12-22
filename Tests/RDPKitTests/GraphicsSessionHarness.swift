@@ -17,14 +17,16 @@ struct ShownPicture: @unchecked Sendable {
         [Int(frame.width), Int(frame.height)]
     }
 
-    init(_ presentation: RDPDecodedFramePresentation) throws {
+    init(_ presentation: RDPDecodedFramePresentation, readsPixels: Bool = true) throws {
         self.presentation = presentation
         frame = presentation.frame
-        pixels = try Self.pixels(
-            of: presentation.imageBuffer,
-            width: Int(presentation.frame.width),
-            height: Int(presentation.frame.height)
-        )
+        pixels = readsPixels
+            ? try Self.pixels(
+                of: presentation.imageBuffer,
+                width: Int(presentation.frame.width),
+                height: Int(presentation.frame.height)
+            )
+            : []
         let mode = CVBufferCopyAttachment(presentation.imageBuffer, kCVImageBufferAlphaChannelModeKey, nil) as? String
         isMarkedPremultiplied = mode == kCVImageBufferAlphaChannelMode_PremultipliedAlpha as String
     }
@@ -54,6 +56,11 @@ struct ShownPicture: @unchecked Sendable {
         return pixels
     }
 
+    /// Whether RDPKit made the picture, rather than the video decoder.
+    var isComposed: Bool {
+        CVPixelBufferGetPixelFormatType(presentation.imageBuffer) == kCVPixelFormatType_32BGRA
+    }
+
     func pixel(_ x: Int, _ y: Int) -> [UInt8] {
         pixels[y * Int(frame.width) + x]
     }
@@ -73,14 +80,15 @@ struct ShownSession {
 
 /// Runs a session whose server sends `frames`, RDPGFX frames 1 and on of these PDUs each, and
 /// returns what its decode queue presents. The PDUs at the indices `outsideFrames` go without a
-/// StartFrame and EndFrame; the last ones need theirs.
-func show(_ frames: [[Data]], outsideFrames: Set<Int> = []) throws -> ShownSession {
+/// StartFrame and EndFrame; the last ones need theirs. Reading the pixels of pictures as large as a
+/// desktop takes seconds.
+func show(_ frames: [[Data]], outsideFrames: Set<Int> = [], readsPixels: Bool = true) throws -> ShownSession {
     let shown = Locked(ShownSession())
     let queue = RDPFrameDecodeQueue(
         shouldCancel: { false },
         onDecoded: { presentation, _, _, _ in
             do {
-                let picture = try ShownPicture(presentation)
+                let picture = try ShownPicture(presentation, readsPixels: readsPixels)
                 shown.withLock { $0.pictures.append(picture) }
             } catch {
                 Issue.record(error)

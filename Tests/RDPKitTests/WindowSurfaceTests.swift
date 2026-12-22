@@ -60,7 +60,8 @@ func rejectsSurfaceToWindowMappingsOfAnotherSize(commandID: UInt16, byteCount: I
     }
 }
 
-/// The mapped size is a part of the surface, and a target is no larger than a desktop can be.
+/// The mapped size is a part of the surface, and a target other than the surface's own size is no
+/// larger than a desktop can be.
 @Test(arguments: [
     (surface: UInt16(1), width: UInt32(9), height: UInt32(8), target: (UInt32, UInt32)?.none),
     (surface: 1, width: 8, height: 9, target: nil),
@@ -317,8 +318,88 @@ func aSurfaceWithoutItsWindowShowsWhereItIsMappedNext(onOutput: Bool) throws {
 
 // MARK: Scaling
 
-/// The mapped part, not the surface, is what the target size holds.
-@Test func aWindowShowsItsPartOfTheSurfaceAtTheTargetSize() throws {
+/// What Windows Server 2025 (26100.1) maps for windows at 100, 150 and 200 %: a surface padded to
+/// a multiple of 64 pixels, the window's part of it, and the surface's own size as the target,
+/// which scales nothing. Video shows as the decoder's own picture, cropped.
+@Test(arguments: [
+    (surface: (UInt16(960), UInt16(512)), window: (UInt16(946), UInt16(512))),
+    (surface: (1_472, 832), window: (1_422, 770)),
+    (surface: (2_560, 1_472), window: (2_560, 1_440)),
+    (surface: (64, 64), window: (1, 1)),
+    (surface: (1_280, 64), window: (1_265, 4)),
+])
+func aPaddedSurfaceShowsItsWindowUnscaled(surface: (UInt16, UInt16), window: (UInt16, UInt16)) throws {
+    let accessUnit = try encodeH264AnnexB(
+        frames: [(luma: 100, chroma: 128)],
+        width: Int(surface.0),
+        height: Int(surface.1),
+        usingSoftwareEncoder: true
+    )[0]
+    let whole = RDPGFXRect16(left: 0, top: 0, right: surface.0, bottom: surface.1)
+    let lastPixel = RDPGFXRect16(left: window.0 - 1, top: window.1 - 1, right: window.0, bottom: window.1)
+    let session = try show([
+        [
+            resetGraphics(width: 1_280, height: 720),
+            createSurface(1, width: surface.0, height: surface.1, format: RDPGFXPixelFormat.xrgb8888),
+            mapToWindow(
+                surface: 1,
+                window: 5,
+                width: UInt32(window.0),
+                height: UInt32(window.1),
+                target: (UInt32(surface.0), UInt32(surface.1))
+            ),
+            video(1, accessUnit, whole),
+        ],
+        [fill(1, red, lastPixel)],
+    ], readsPixels: false)
+
+    #expect(session.failures == [])
+    #expect(session.pictures.map(\.size) == [[Int(window.0), Int(window.1)], [Int(window.0), Int(window.1)]])
+    #expect(session.pictures.map(\.isComposed) == [false, true])
+    let drawn = try #require(session.pictures.last)
+    #expect(drawn.frame.regionRects == [RDPFrameRect(lastPixel)])
+    #expect(CVPixelBufferGetWidth(drawn.presentation.imageBuffer) == Int(window.0))
+    #expect(CVPixelBufferGetHeight(drawn.presentation.imageBuffer) == Int(window.1))
+}
+
+/// The window's part is scaled as the whole surface is, to the nearest pixel but to one at least.
+@Test func aWindowsPictureHasTheScaleOfItsSurface() {
+    func pictureWidth(_ width: UInt16, of surfaceWidth: UInt16, target: UInt16?) -> UInt16 {
+        let mapping = RDPGraphicsWindowMapping(
+            windowID: 1,
+            width: width,
+            height: width,
+            surfaceWidth: surfaceWidth,
+            surfaceHeight: surfaceWidth,
+            targetWidth: target,
+            targetHeight: target
+        )
+        #expect(mapping.pictureHeight == mapping.pictureWidth)
+        return mapping.pictureWidth
+    }
+
+    #expect(pictureWidth(946, of: 960, target: nil) == 946)
+    #expect(pictureWidth(946, of: 960, target: 960) == 946)
+    #expect(pictureWidth(946, of: 960, target: 1_440) == 1_419)
+    #expect(pictureWidth(946, of: 960, target: 720) == 710)
+    #expect(pictureWidth(1, of: 64, target: 8) == 1)
+    #expect(pictureWidth(8, of: 8, target: 16_384) == 16_384)
+    #expect(pictureWidth(8, of: 8, target: 0) == 0)
+    #expect(pictureWidth(0, of: 8, target: 16) == 0)
+}
+
+/// A window as wide as no desktop can be is fine when nothing scales it.
+@Test func compositorTakesATargetOfTheSurfacesOwnSize() throws {
+    let compositor = RDPGFXSurfaceCompositor()
+    try compositor.apply(createSurface(1, width: 40_000, height: 64))
+    try compositor.apply(mapToWindow(surface: 1, window: 5, width: 39_990, height: 60, target: (40_000, 64)))
+
+    let mapping = try #require(compositor.windowMapping(surfaceID: 1))
+    #expect(mapping.pictureWidth == 39_990 && mapping.pictureHeight == 60)
+}
+
+/// The server has the whole surface scaled to the target size, of which the window shows its part.
+@Test func aWindowShowsItsPartOfTheScaledSurface() throws {
     let quadrants: [[UInt8]] = [
         red, green, blue, blue,
         white, blue, blue, blue,
@@ -331,10 +412,10 @@ func aSurfaceWithoutItsWindowShowsWhereItIsMappedNext(onOutput: Bool) throws {
             createSurface(1, width: 4, height: 4),
             alpha(1, width: 4, height: 4, [0x10, 0x20, 0, 0, 0x30, 0x40] + Array(repeating: 0, count: 10)),
             uncompressed(1, width: 4, height: 4, quadrants),
-            mapToWindow(surface: 1, window: 5, width: 2, height: 2, target: (4, 6)),
+            mapToWindow(surface: 1, window: 5, width: 2, height: 2, target: (8, 12)),
         ],
         // Only the scale changes, and nothing is drawn.
-        [mapToWindow(surface: 1, window: 5, width: 2, height: 2, target: (1, 2))],
+        [mapToWindow(surface: 1, window: 5, width: 2, height: 2, target: (2, 4))],
         [fill(1, red, RDPGFXRect16(left: 1, top: 0, right: 4, bottom: 1)), mapToWindow(surface: 1, window: 5, width: 2, height: 2)],
     ])
 
@@ -570,7 +651,13 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
     #expect(session.failures == [])
     let direct = session.pictures[1]
     #expect(direct.frame.contentKind == .video)
-    #expect(direct.frame.windowMapping == RDPGraphicsWindowMapping(windowID: 5, width: 60, height: 50))
+    #expect(direct.frame.windowMapping == RDPGraphicsWindowMapping(
+        windowID: 5,
+        width: 60,
+        height: 50,
+        surfaceWidth: 64,
+        surfaceHeight: 64
+    ))
     #expect(direct.frame.destinationRect == RDPFrameRect(left: 0, top: 0, right: 60, bottom: 50))
     // AVC444's two views each name a region.
     #expect(!direct.frame.regionRects.isEmpty)
@@ -596,7 +683,7 @@ private func anOpaqueWindowScalesItsVideo(video: WindowVideo) throws {
         [
             resetGraphics(width: 8, height: 8),
             createSurface(1, width: 64, height: 64),
-            mapToWindow(surface: 1, window: 5, width: 60, height: 40, target: (30, 80)),
+            mapToWindow(surface: 1, window: 5, width: 60, height: 40, target: (32, 128)),
             updates[0],
         ],
         [fill(1, red, RDPGFXRect16(left: 56, top: 0, right: 64, bottom: 4)), updates[1]],

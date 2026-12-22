@@ -236,7 +236,14 @@ public struct RDPGraphicsWindowMapping: Encodable, Equatable, Sendable {
     /// The part of the surface the window shows, from the surface's top-left.
     public var width: UInt16
     public var height: UInt16
-    /// The size that part is scaled to; nil when it is shown as it is.
+    /// The size of the whole surface, which can be larger: Windows makes a window's surface a
+    /// multiple of 64 pixels wide and high.
+    public var surfaceWidth: UInt16
+    public var surfaceHeight: UInt16
+    /// The size the server has the whole surface scaled to ([MS-RDPEGFX] 3.3.5.23), nil when it
+    /// sent none. The window shows its part of that: its picture is ``pictureWidth`` x
+    /// ``pictureHeight``. Windows Server 2025 sends the surface's own size with every window, such
+    /// as 960x512 for a 946x512 window, which is no scaling.
     public var targetWidth: UInt16?
     public var targetHeight: UInt16?
     /// Whether some of the window's pixels may not be opaque, such as a shadow's or a rounded
@@ -248,6 +255,8 @@ public struct RDPGraphicsWindowMapping: Encodable, Equatable, Sendable {
         windowID: UInt64,
         width: UInt16,
         height: UInt16,
+        surfaceWidth: UInt16? = nil,
+        surfaceHeight: UInt16? = nil,
         targetWidth: UInt16? = nil,
         targetHeight: UInt16? = nil,
         hasAlpha: Bool = false
@@ -255,18 +264,35 @@ public struct RDPGraphicsWindowMapping: Encodable, Equatable, Sendable {
         self.windowID = windowID
         self.width = width
         self.height = height
+        self.surfaceWidth = surfaceWidth ?? width
+        self.surfaceHeight = surfaceHeight ?? height
         self.targetWidth = targetWidth
         self.targetHeight = targetHeight
         self.hasAlpha = hasAlpha
     }
 
-    /// The size of the window's picture: the target size, or the mapped one without scaling.
+    /// The size of the window's picture: the mapped part at the scale of the target to the whole
+    /// surface, to the nearest pixel.
     public var pictureWidth: UInt16 {
-        targetWidth ?? width
+        Self.pictureLength(width, surface: surfaceWidth, target: targetWidth)
     }
 
     public var pictureHeight: UInt16 {
-        targetHeight ?? height
+        Self.pictureLength(height, surface: surfaceHeight, target: targetHeight)
+    }
+
+    /// FreeRDP scales the mapped part itself to the target (`gdi_MapSurfaceToScaledWindow` in
+    /// libfreerdp/gdi/gfx.c), which stretches Windows' windows. The two are the same for
+    /// microsoft/weston-mirror, which maps the whole surface (rdprail.c).
+    private static func pictureLength(_ length: UInt16, surface: UInt16, target: UInt16?) -> UInt16 {
+        guard let target, target != surface else {
+            return length
+        }
+        guard length > 0, target > 0, surface > 0 else {
+            return 0
+        }
+        let scaled = (2 * Int(length) * Int(target) + Int(surface)) / (2 * Int(surface))
+        return UInt16(clamping: max(1, scaled))
     }
 
     var isScaled: Bool {
