@@ -370,6 +370,48 @@ func inputSessionPassesOnReleasesThatComeThroughAnEarlierOne(serverInputFlags: U
     #expect(try input.wrote([[.synchronize(toggleFlags: .numLock)]], after: 100))
 }
 
+/// What waits behind an Alt in the next session counts as sent there: a release through the earlier
+/// one of a key that the next is about to press, release or synchronize is not passed on.
+@Test(arguments: fastAndSlowPath, [
+    [down(leftControl)],
+    [up(leftControl)],
+    [.synchronize(toggleFlags: .numLock), down(leftControl)],
+    [.synchronize(toggleFlags: .numLock)],
+])
+func inputSessionPassesOnNoReleaseOfWhatWaitsInTheNextOne(
+    serverInputFlags: UInt16,
+    waiting: [RDPSlowPathInputEvent]
+) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    input.session.send(down(leftControl))
+    #expect(try input.wrote([[down(leftControl)]]))
+    let next = input.session(replacing: input.session)
+    next.send([down(leftAlt)] + waiting)
+    #expect(try input.wrote([[down(leftAlt)]]))
+
+    input.session.send(up(leftControl))
+
+    #expect(try input.wrote([waiting], after: 50))
+}
+
+/// A key pressed again in the next session stays down also when that press is lost, as the server
+/// deactivated that session too: a release through the first one is of the earlier press.
+@Test(arguments: fastAndSlowPath)
+func inputSessionPassesOnNoReleaseOfWhatTheNextOnePressedInVain(serverInputFlags: UInt16) throws {
+    let input = try SentInput(serverInputFlags: serverInputFlags)
+    input.session.send(down(leftControl))
+    #expect(try input.wrote([[down(leftControl)]]))
+    let second = input.session(replacing: input.session)
+    second.deactivate()
+    second.send(down(leftControl))
+    input.session.send(up(leftControl))
+
+    let third = input.session(replacing: second)
+    #expect(try input.wrote([]))
+    third.send(up(leftControl))
+    #expect(try input.wrote([[up(leftControl)]]))
+}
+
 /// A client that disconnects during the pause still sends what it had sent before, without it.
 @Test(arguments: fastAndSlowPath)
 func inputSessionSendsInputWaitingBehindAltBeforeDisconnecting(serverInputFlags: UInt16) throws {

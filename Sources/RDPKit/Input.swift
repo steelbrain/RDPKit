@@ -638,6 +638,11 @@ struct RDPInputQueue {
     /// Keeps the releases among `events`, which the deactivated session cannot send.
     mutating func noteDropped(_ events: [RDPSlowPathInputEvent]) {
         droppedReleases = Self.releases(in: droppedReleases + events, of: held.union(inherited))
+        // A key pressed again here is this session's, not for a late release through an earlier one.
+        for case let (input, true)? in events.map(\.press) where inherited.contains(input) {
+            inherited.remove(input)
+            held.insert(input)
+        }
     }
 
     /// Ends this queue in favour of `successor`'s: what it leaves down on the server, and the
@@ -655,15 +660,17 @@ struct RDPInputQueue {
     }
 
     /// The releases among `events`, which an earlier session could not send, of what it left down
-    /// and this one has not pressed or released since.
-    mutating func takeReleases(droppedIn events: [RDPSlowPathInputEvent]) -> [RDPSlowPathInputEvent] {
-        let releases = Self.releases(in: events, of: inherited)
-        for case let (input, _)? in releases.map(\.press) {
-            // This session's own from now on, so that it is released only once.
-            inherited.remove(input)
-            held.insert(input)
+    /// and this one has not been given a press, release or Synchronize for since, sent or waiting.
+    func releases(droppedIn events: [RDPSlowPathInputEvent]) -> [RDPSlowPathInputEvent] {
+        var inputs = inherited
+        for event in waiting.joined() {
+            if case .synchronize = event {
+                inputs = inputs.filter(\.isButton)
+            } else if let (input, _) = event.press {
+                inputs.remove(input)
+            }
         }
-        return releases
+        return Self.releases(in: events, of: inputs)
     }
 
     /// The last release among `events` of each of `inputs` that they leave up.
@@ -779,7 +786,7 @@ public final class RDPInputSession: Sendable {
     }
 
     private func sendReleases(droppedIn events: [RDPSlowPathInputEvent]) {
-        let releases = queue.value.takeReleases(
+        let releases = queue.value.releases(
             droppedIn: Self.supportedEvents(events, serverInputFlags: serverInputFlags)
         )
         guard !releases.isEmpty else {
