@@ -225,6 +225,47 @@ func theDesktopKeepsVideoWhoseSurfaceLeaves(how: String) throws {
     #expect(desktop.pixels.dropFirst().allSatisfy { abs(Int($0[0]) - 100) <= 4 })
 }
 
+/// A surface another took the window of shows again where it is mapped next, with nothing drawn.
+@Test(arguments: [false, true])
+func aSurfaceWithoutItsWindowShowsWhereItIsMappedNext(onOutput: Bool) throws {
+    let session = try show([
+        [
+            resetGraphics(width: 8, height: 8),
+            createSurface(1, width: 4, height: 4),
+            fill(1, red),
+            mapToWindow(surface: 1, window: 5, width: 4, height: 4),
+        ],
+        [createSurface(2, width: 4, height: 4), fill(2, green), mapToWindow(surface: 2, window: 5, width: 4, height: 4)],
+        [onOutput ? mapToOutput(1, x: 2) : mapToWindow(surface: 1, window: 6, width: 4, height: 4)],
+    ])
+
+    #expect(session.pictures.map(\.frame.windowMapping?.windowID) == [5, 5, onOutput ? nil : 6])
+    #expect(session.pictures.last?.pixel(2, 0) == red)
+}
+
+/// However often a frame maps a surface, it shows once, as mapped last.
+@Test func aSurfaceMappedManyTimesInAFrameShowsOnce() throws {
+    let units = try greys(100, 200)
+    let maps = (1 ... 20).map { mapToWindow(surface: 1, window: 5, width: 64, height: 64, target: (UInt32($0), 4)) }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToWindow(surface: 1, window: 5, width: 64, height: 64),
+            video(1, units[0]),
+        ],
+        maps,
+        maps + [mapToOutput(1)],
+        maps + [video(1, units[1])],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.map(\.frame.frameID) == [1, 2, 3, 4])
+    #expect(session.pictures.map(\.size) == [[64, 64], [20, 4], [64, 64], [20, 4]])
+    #expect(zip(session.pictures, [100, 100, 100, 200]).allSatisfy { $0.isGrey($1, 0, 0) })
+    #expect(session.pictures.allSatisfy { $0.frame.regionRects == [$0.frame.destinationRect] })
+}
+
 /// The PDUs microsoft/weston-mirror's rdprail.c sends when a window changes size: a new surface
 /// drawn, then mapped to the window, before the old one is deleted.
 @Test func aNewSurfaceTakesAWindowOver() throws {
@@ -435,14 +476,13 @@ private func aWindowsVideoShowsWithItsAlpha(video: WindowVideo) throws {
 
     #expect(session.failures == [])
     #expect(session.pictures.allSatisfy { $0.frame.windowMapping?.hasAlpha == true && $0.isMarkedPremultiplied })
-    // The remap redraws the window ahead of the video.
-    #expect(session.pictures.map(\.frame.frameID) == [1, 2, 3, 4, 4])
+    #expect(session.pictures.map(\.frame.frameID) == [1, 2, 3, 4])
     #expect(session.pictures.prefix(3).map { $0.pixels.map { $0[3] } } == [
         values,
         values,
         Array(repeating: 1, count: 64) + values.dropFirst(64),
     ])
-    for (picture, luma) in zip(session.pictures, [20, 120, 120, 120, 220]) {
+    for (picture, luma) in zip(session.pictures, [20, 120, 120, 220]) {
         #expect(picture.pixels.allSatisfy { pixel in pixel.prefix(3).allSatisfy { abs(Int($0) - luma) <= 4 } })
     }
     let scaled = try #require(session.pictures.last)
@@ -537,6 +577,25 @@ private func anOpaqueWindowShowsItsVideoAsDecoded(video: WindowVideo) throws {
     let picture = try #require(session.pictures.last)
     #expect(picture.pixels.map { $0[3] } == Array(repeating: 9, count: 64) + values.dropFirst(64))
     #expect(picture.isGrey(20, 0, 0) && picture.isGrey(20, 63, 63))
+}
+
+/// A window mapped again shows its later video as decoded, as before.
+@Test func aWindowMappedAgainStillShowsItsVideoAsDecoded() throws {
+    let units = try greys(20, 60, 120)
+    let half = RDPGFXRect16(left: 0, top: 0, right: 64, bottom: 32)
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToWindow(surface: 1, window: 5, width: 64, height: 64),
+            video(1, units[0]),
+        ],
+        [video(1, units[1], region: half)],
+        [mapToWindow(surface: 1, window: 5, width: 60, height: 64)],
+        [video(1, units[2], region: half)],
+    ])
+
+    #expect(session.pictures.map(\.frame.contentKind) == [.video, .video, .bitmap, .video])
 }
 
 /// Pixels keep their alpha, or are opaque without, when they are copied to a window, from a

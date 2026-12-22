@@ -108,6 +108,62 @@ func aPartOfStagedVideoShowsOnlyWhereItIsCopied(inWindow: Bool, changed: RDPGFXR
     }
 }
 
+/// Each copy the decoder makes onto a scaled output composes the whole target, so a frame's
+/// copies make one picture, which names all they changed.
+@Test func aFramesCopiesOnAScaledOutputMakeOnePicture() throws {
+    let cell = RDPGFXRect16(left: 0, top: 0, right: 2, bottom: 2)
+    let session = try show([
+        [
+            resetGraphics(width: 128, height: 128),
+            createSurface(1, width: 64, height: 64),
+            mapToScaledOutput(1, target: (128, 128)),
+            video(1, try greys(100)[0]),
+            fill(1, red, cell),
+        ],
+        (0 ..< 8).map { copySurface(1, to: 1, RDPGFXRect16(left: 0, top: 0, right: 4, bottom: 4), at: [($0 * 8, 32)]) },
+    ])
+
+    let copies = session.pictures.filter { $0.frame.frameID == 2 }
+    #expect(copies.count == 1)
+    let picture = try #require(copies.last)
+    for index in 0 ..< 8 {
+        #expect(picture.pixel(index * 16, 64) == red)
+        #expect(picture.isGrey(100, index * 16 + 4, 64))
+    }
+    let changed = try #require(picture.frame.regionRects.boundingRect)
+    #expect(changed == RDPFrameRect(left: 0, top: 64, right: 120, bottom: 72))
+}
+
+/// A copy the decoder cannot make, as its source's video did not decode, leaves the frame's
+/// earlier ones to show.
+@Test func aFramesCopiesShowThoughItsLastCannotBeMade() throws {
+    let cell = RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            video(1, try greys(100)[0]),
+            fill(1, red, cell),
+            createSurface(2, width: 64, height: 64),
+            mapToWindow(surface: 2, window: 5, width: 64, height: 64),
+            video(2, try greys(200, 220)[1]),
+        ],
+        [
+            copySurface(1, to: 1, RDPGFXRect16(left: 0, top: 0, right: 16, bottom: 8), at: [(32, 32)]),
+            copySurface(2, to: 1, cell, at: [(0, 32)]),
+        ],
+    ])
+
+    #expect(session.failures.count == 1)
+    let pictures = session.pictures.filter { $0.frame.frameID == 2 }
+    #expect(pictures.count == 1)
+    let desktop = try #require(pictures.last)
+    #expect(desktop.pixel(32, 32) == red)
+    #expect(desktop.isGrey(100, 40, 32) && desktop.isGrey(100, 0, 32))
+    #expect(desktop.frame.regionRects == [RDPFrameRect(left: 32, top: 32, right: 48, bottom: 40)])
+}
+
 /// A few bytes of video for a corner of a large surface, copied to small ones, do not make the
 /// decoder hold pictures of the large one's size.
 @Test func surfacesTakeNoMoreMemoryThanTheirSize() throws {

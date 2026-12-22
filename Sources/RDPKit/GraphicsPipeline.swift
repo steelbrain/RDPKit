@@ -266,13 +266,25 @@ extension RDPClientConnection {
             }
         }
         compositor.makeFrames(frameID: frameID).forEach(append)
-        // Only a window's last bitmap or alpha update shows it: video may fail to decode.
-        var completedSurfaceIDs: Set<UInt16> = []
-        for index in frames.indices.reversed() where frames[index].windowMapping != nil {
-            frames[index].isCompletedLaterInFrame = completedSurfaceIDs.contains(frames[index].surfaceID)
-            if frames[index].contentKind == .bitmap || frames[index].contentKind == .alpha {
-                completedSurfaceIDs.insert(frames[index].surfaceID)
+        for redraw in compositor.takeRedrawFrames(frameID: frameID) {
+            if case let .resolved(frame)? = mapped(.frame(redraw), compositor: compositor) {
+                append(frame)
             }
+        }
+        // A surface shows once with all the frame drew on it ([MS-RDPEGFX] 3.3.5.12), as each of
+        // up to thousands of copies would else compose a picture. Video completes none, as it may
+        // fail to decode, and the desktop's shows by itself, as the decoder's own picture.
+        var completedSurfaceIDs: Set<UInt16> = []
+        for index in frames.indices.reversed() {
+            let frame = frames[index]
+            if frame.contentKind != .video || frame.windowMapping != nil {
+                frames[index].isCompletedLaterInFrame = completedSurfaceIDs.contains(frame.surfaceID)
+            }
+            if frame.contentKind != .video, frame.surfaceCopy.map({ $0.destination == .surface(frame.surfaceID) }) ?? true {
+                completedSurfaceIDs.insert(frame.surfaceID)
+            }
+            // What came before it was drawn on another surface.
+            completedSurfaceIDs.subtract(frame.deletedSurfaceIDs)
         }
         return frames
     }

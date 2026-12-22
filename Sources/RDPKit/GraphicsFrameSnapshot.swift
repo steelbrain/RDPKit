@@ -354,8 +354,8 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// decoded picture is then not what this surface shows.
     var isPartOfVideo = false
     /// Whether a later update of the same RDPGFX frame, one that always applies, completes the
-    /// window's picture: this one's alone would show for an instant, such as video without its
-    /// alpha.
+    /// surface's picture: this one's alone would show for an instant, such as video without its
+    /// alpha, and cost a picture.
     var isCompletedLaterInFrame = false
 
     public init(

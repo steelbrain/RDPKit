@@ -1,7 +1,7 @@
 import Foundation
 
 final class RDPGFXSurfaceCompositor {
-    private struct OutputMapping {
+    private struct OutputMapping: Equatable {
         var x: UInt32
         var y: UInt32
         var targetWidth: UInt32? = nil
@@ -51,6 +51,8 @@ final class RDPGFXSurfaceCompositor {
         /// Whether `decodedRects` holds only areas the decoder alone holds: false once it, or a
         /// list copied into it, collapsed into a box, until a write covers all it holds.
         var decodedRectsAreExact = true
+        /// Whether anything was drawn here.
+        private(set) var isDrawn = false
         /// Whether the decoder holds this surface: it gets the updates of a mapped surface,
         /// and of an unmapped one its copies wrote to.
         var isOnDecoder = false
@@ -79,6 +81,19 @@ final class RDPGFXSurfaceCompositor {
             }
             mapping.hasAlpha = hasAlpha
             return mapping
+        }
+
+        /// Whether the surface is in a window or in the 16-bit output space.
+        var isShown: Bool {
+            guard windowMapping == nil else {
+                return true
+            }
+            do {
+                _ = try outputMapping?.scaledRect()
+                return outputRect != nil
+            } catch {
+                return false
+            }
         }
 
         var wholeRect: RDPGFXRect16 {
@@ -333,9 +348,10 @@ final class RDPGFXSurfaceCompositor {
             decodedRectsAreExact ? decodedRects : []
         }
 
-        /// Sets `decodedRects` to what is left of it after a write, and `added`, the areas the
+        /// Notes a write: sets `decodedRects` to what is left of it, and `added`, the areas the
         /// write left only the decoder holding. Left pieces of a collapsed list stay inexact.
         private mutating func setDecodedRects(_ left: [RDPGFXRect16], adding added: [RDPGFXRect16], addedIsExact: Bool) {
+            isDrawn = true
             let rects = left + added
             guard rects.count <= Self.maximumDirtyRectCount else {
                 decodedRects = rects.collapsed(beyond: Self.maximumDirtyRectCount)
@@ -365,6 +381,8 @@ final class RDPGFXSurfaceCompositor {
     }
 
     private var surfaces: [UInt16: Surface] = [:]
+    /// Surfaces the decoder holds that are mapped elsewhere than they last showed.
+    private var redrawnSurfaceIDs: Set<UInt16> = []
     private var cacheSlots: [UInt16: CacheEntry] = [:]
     /// What each ClearCodec glyph holds beside its pixels, which the ClearCodec decoder keeps:
     /// as for a cache entry, in glyph coordinates.
@@ -424,8 +442,8 @@ final class RDPGFXSurfaceCompositor {
     }
 
     /// Applies one RDPGFX PDU. Returns the update the decoder must make itself when the PDU
-    /// copies pixels only the decoder holds, sets their alpha, or moves a surface the decoder
-    /// holds to or off a window; its frame ID is the caller's to set.
+    /// copies pixels only the decoder holds, or sets their alpha; its frame ID is the caller's to
+    /// set.
     @discardableResult
     func process(_ message: RDPGFXHeader, clearCodec: RDPClearCodecDecoder) throws -> RDPGraphicsFrameSnapshot? {
         switch message.commandID {
@@ -438,14 +456,11 @@ final class RDPGFXSurfaceCompositor {
         case RDPGFXCommandID.deleteEncodingContext:
             try deleteEncodingContext(RDPGFXDeleteEncodingContextPDU.parse(from: message))
         case RDPGFXCommandID.mapSurfaceToOutput:
-            return try mapSurfaceToOutput(RDPGFXMapSurfaceToOutputPDU.parse(from: message))
-                .map { decoderCopyFrame($0, codecName: message.typeName) }
+            try mapSurfaceToOutput(RDPGFXMapSurfaceToOutputPDU.parse(from: message))
         case RDPGFXCommandID.mapSurfaceToScaledOutput:
-            return try mapSurfaceToScaledOutput(RDPGFXMapSurfaceToScaledOutputPDU.parse(from: message))
-                .map { decoderCopyFrame($0, codecName: message.typeName) }
+            try mapSurfaceToScaledOutput(RDPGFXMapSurfaceToScaledOutputPDU.parse(from: message))
         case RDPGFXCommandID.mapSurfaceToWindow, RDPGFXCommandID.mapSurfaceToScaledWindow:
-            return try mapSurfaceToWindow(RDPGFXMapSurfaceToWindowPDU.parse(from: message))
-                .map { decoderCopyFrame($0, codecName: message.typeName) }
+            try mapSurfaceToWindow(RDPGFXMapSurfaceToWindowPDU.parse(from: message))
         case RDPGFXCommandID.wireToSurface1:
             return try wireToSurface(RDPGFXWireToSurface1PDU.parse(from: message), clearCodec: clearCodec)
         case RDPGFXCommandID.wireToSurface2:
@@ -545,6 +560,23 @@ final class RDPGFXSurfaceCompositor {
                 decodedBitmapData: surface.data,
                 decodedBitmapBytesPerRow: surface.bytesPerRow
             )
+        }
+    }
+
+    /// A redraw of each surface the decoder holds that was mapped elsewhere since the last call,
+    /// however often, as its pixels may not change with the mapping: a new target size for its
+    /// window is one. The caller maps them.
+    func takeRedrawFrames(frameID: UInt32?) -> [RDPGraphicsFrameSnapshot] {
+        defer {
+            redrawnSurfaceIDs = []
+        }
+        return redrawnSurfaceIDs.sorted().filter { surfaces[$0].map { $0.isShown && $0.isDrawn } == true }.map { surfaceID in
+            var frame = decoderCopyFrame(
+                RDPGraphicsSurfaceCopy(source: .surface(surfaceID), destination: .surface(surfaceID), blocks: []),
+                codecName: "surface-redraw"
+            )
+            frame.frameID = frameID
+            return frame
         }
     }
 
@@ -735,6 +767,7 @@ final class RDPGFXSurfaceCompositor {
         guard surfaces.removeValue(forKey: pdu.surfaceID) != nil else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
+        redrawnSurfaceIDs.remove(pdu.surfaceID)
         remoteFX.removeProgressiveState(surfaceID: pdu.surfaceID)
         progressiveFrameTiles[pdu.surfaceID] = nil
     }
@@ -747,11 +780,11 @@ final class RDPGFXSurfaceCompositor {
         )
     }
 
-    private func mapSurfaceToOutput(_ pdu: RDPGFXMapSurfaceToOutputPDU) throws -> RDPGraphicsSurfaceCopy? {
+    private func mapSurfaceToOutput(_ pdu: RDPGFXMapSurfaceToOutputPDU) throws {
         try map(pdu.surfaceID, to: OutputMapping(x: pdu.outputOriginX, y: pdu.outputOriginY))
     }
 
-    private func mapSurfaceToScaledOutput(_ pdu: RDPGFXMapSurfaceToScaledOutputPDU) throws -> RDPGraphicsSurfaceCopy? {
+    private func mapSurfaceToScaledOutput(_ pdu: RDPGFXMapSurfaceToScaledOutputPDU) throws {
         // The decoder allocates the scaled target for every frame; bound it like a surface.
         guard pdu.targetWidth <= RDPGFXResetGraphicsPDU.maximumDimension,
               pdu.targetHeight <= RDPGFXResetGraphicsPDU.maximumDimension,
@@ -759,7 +792,7 @@ final class RDPGFXSurfaceCompositor {
         else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
-        return try map(pdu.surfaceID, to: OutputMapping(
+        try map(pdu.surfaceID, to: OutputMapping(
             x: pdu.outputOriginX,
             y: pdu.outputOriginY,
             targetWidth: pdu.targetWidth,
@@ -767,24 +800,26 @@ final class RDPGFXSurfaceCompositor {
         ))
     }
 
-    /// Returns a redraw for the decoder when the surface showed in a window until now.
-    private func map(_ surfaceID: UInt16, to mapping: OutputMapping) throws -> RDPGraphicsSurfaceCopy? {
+    private func map(_ surfaceID: UInt16, to mapping: OutputMapping) throws {
         try modifySurface(surfaceID) { surface in
-            let wasWindow = surface.windowMapping != nil
+            guard surface.outputMapping != mapping else {
+                return
+            }
+            if surface.isOnDecoder {
+                redrawnSurfaceIDs.insert(surfaceID)
+            }
             surface.windowMapping = nil
             surface.stopAlpha()
             surface.outputMapping = mapping
             surface.isOnDecoder = true
-            return wasWindow ? Self.redraw(of: surfaceID) : nil
         }
     }
 
     /// Maps a surface to a window in place of where it showed before, and of the surface that
     /// window showed: a server that resizes a window maps a new surface to it, then deletes the
-    /// old one (rdprail.c in microsoft/weston-mirror). Returns a redraw when the decoder already
-    /// holds the surface, as its pixels may not change with the mapping, such as when only the
-    /// target size does. A window of no size shows nothing, as a scaled output of none does.
-    private func mapSurfaceToWindow(_ pdu: RDPGFXMapSurfaceToWindowPDU) throws -> RDPGraphicsSurfaceCopy? {
+    /// old one (rdprail.c in microsoft/weston-mirror). A window of no size shows nothing, as a
+    /// scaled output of none does.
+    private func mapSurfaceToWindow(_ pdu: RDPGFXMapSurfaceToWindowPDU) throws {
         let maximumDimension = RDPGFXResetGraphicsPDU.maximumDimension
         guard let index = surfaces.index(forKey: pdu.surfaceID),
               // The mapped region is a part of the surface.
@@ -819,19 +854,19 @@ final class RDPGFXSurfaceCompositor {
         guard mapping.width > 0, mapping.height > 0, mapping.pictureWidth > 0, mapping.pictureHeight > 0 else {
             surfaces.values[index].outputMapping = nil
             surfaces.values[index].unmapWindow()
-            return nil
+            return
         }
-        return try modifySurface(pdu.surfaceID) { surface in
-            let wasOnDecoder = surface.isOnDecoder
+        try modifySurface(pdu.surfaceID) { surface in
+            guard surface.windowMapping != mapping else {
+                return
+            }
+            if surface.isOnDecoder {
+                redrawnSurfaceIDs.insert(pdu.surfaceID)
+            }
             surface.outputMapping = nil
             surface.windowMapping = mapping
             surface.isOnDecoder = true
-            return wasOnDecoder ? Self.redraw(of: pdu.surfaceID) : nil
         }
-    }
-
-    private static func redraw(of surfaceID: UInt16) -> RDPGraphicsSurfaceCopy {
-        RDPGraphicsSurfaceCopy(source: .surface(surfaceID), destination: .surface(surfaceID), blocks: [])
     }
 
     private func wireToSurface(

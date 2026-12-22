@@ -149,50 +149,37 @@ final class RDPDecodedVideoSurfaceCompositor {
     /// Cache entries and ClearCodec glyphs the session's surface copies stored here.
     private var storedBlocks: [RDPGraphicsSurfaceCopy.Location: Surface] = [:]
     private var graphicsOutput: GraphicsOutput?
+    /// Where surfaces changed since they last showed, in surface coordinates.
+    private var unshownRegions: [UInt16: [RDPFrameRect]] = [:]
     private var windowPictures: [UInt16: WindowPicture] = [:]
     private let imageConverter = RDPDecodedImageBufferConverter()
     private let pixelBufferPool = RDPBGRAPixelBufferPool()
 
     /// Composes `frame` and returns what the graphics output shows, or, for a surface mapped to
     /// a window, that window's picture; nil for video of a surface mapped to neither, which
-    /// only later copies out of the surface bring there, and for a window's update that a later
-    /// one completes.
+    /// only later copies out of the surface bring there, and for an update that a later one
+    /// completes.
     func presentation(
         for frame: RDPGraphicsFrameSnapshot,
         decodedImageBuffer: CVImageBuffer
     ) throws -> RDPDecodedFramePresentation? {
         forgetDeletedState(before: frame)
         guard frame.contentKind == .video else {
-            if let mapping = frame.windowMapping {
-                guard let bitmap = bitmapSurface(from: frame) else {
-                    return nil
-                }
-                try materializeDirectSurface(surfaceID: frame.surfaceID)
-                let surface = merge(bitmap, regionRects: frame.regionRects, surfaceRect: frame.destinationRect, into: frame.surfaceID)
-                surfacesApartFromVideo.insert(frame.surfaceID)
-                return try windowPresentation(from: frame, mapping: mapping, surface: surface, regionRects: frame.regionRects)
-            }
             let bitmap = bitmapSurface(from: frame)
-            if frame.graphicsOutputRect != nil, let bitmap, let surfaceRect = frame.surfaceRect {
+            // The rectangles are where the surface is in the output, or in a window its own.
+            let surfaceRect = frame.windowMapping != nil ? frame.destinationRect : frame.surfaceRect
+            if frame.windowMapping != nil || frame.graphicsOutputRect != nil, let bitmap, let surfaceRect {
                 try materializeDirectSurface(surfaceID: frame.surfaceID)
                 let surface = merge(bitmap, regionRects: frame.regionRects, surfaceRect: surfaceRect, into: frame.surfaceID)
                 surfacesApartFromVideo.insert(frame.surfaceID)
-                guard let mappedOutputRect = frame.mappedOutputRect else {
-                    return try graphicsOutputPresentation(from: frame, displayedSurface: surface)
-                }
-                var scaledFrame = frame
-                scaledFrame.destinationRect = mappedOutputRect
-                scaledFrame.regionRects = frame.regionRects.map {
-                    scaledOutputRegionRect($0, sourceRect: surfaceRect, targetRect: mappedOutputRect)
-                }
-                return try graphicsOutputPresentation(
-                    from: scaledFrame,
-                    displayedSurface: scaledSurface(
-                        surface,
-                        width: Int(mappedOutputRect.width),
-                        height: Int(mappedOutputRect.height)
-                    )
+                return try presentation(
+                    of: surface,
+                    changedBy: frame,
+                    in: frame.regionRects.compactMap { $0.relative(to: surfaceRect) }
                 )
+            }
+            guard frame.windowMapping == nil else {
+                return nil
             }
             directSurfaces[frame.surfaceID] = nil
             surfaces[frame.surfaceID] = frame.mappedOutputRect == nil ? bitmap : nil
@@ -233,6 +220,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             let picture = DecodedPicture(width: surfaceWidth, height: surfaceHeight, imageBuffer: decodedImageBuffer)
             surfaces[frame.surfaceID] = nil
             directSurfaces[frame.surfaceID] = picture
+            unshownRegions[frame.surfaceID] = nil
             if windowMapping == nil {
                 graphicsOutput = .decoded(picture)
             } else {
@@ -276,22 +264,17 @@ final class RDPDecodedVideoSurfaceCompositor {
         guard !isUnmapped else {
             return nil
         }
-        if let windowMapping {
-            return try windowPresentation(
-                from: frame,
-                mapping: windowMapping,
-                surface: surface,
-                regionRects: copyRegions.map {
-                    RDPFrameRect(
-                        left: UInt16($0.destinationX),
-                        top: UInt16($0.destinationY),
-                        right: UInt16($0.destinationX + $0.width),
-                        bottom: UInt16($0.destinationY + $0.height)
-                    )
-                }
-            )
+        guard windowMapping != nil else {
+            return try presentation(from: frame, surface: surface, surfaceRect: surfaceRect)
         }
-        return try presentation(from: frame, surface: surface, surfaceRect: surfaceRect)
+        return try presentation(of: surface, changedBy: frame, in: copyRegions.map {
+            RDPFrameRect(
+                left: UInt16($0.destinationX),
+                top: UInt16($0.destinationY),
+                right: UInt16($0.destinationX + $0.width),
+                bottom: UInt16($0.destinationY + $0.height)
+            )
+        })
     }
 
     /// Applies an update the session made of this compositor's own pixels: a
@@ -314,22 +297,21 @@ final class RDPDecodedVideoSurfaceCompositor {
         guard let surfaceCopy = frame.surfaceCopy else {
             return nil
         }
-        // With no blocks, the surface only moved to or off a window, and shows again if it holds
-        // anything.
-        if surfaceCopy.blocks.isEmpty, case let .surface(surfaceID) = surfaceCopy.destination, !holdsColor(surfaceID) {
-            return nil
-        }
         // Every block copies the source as it was before the copy.
         var blocks: [(pixels: Surface, destination: RDPFrameRect)] = []
         for block in surfaceCopy.blocks {
             guard let pixels = try pixels(of: surfaceCopy.source, in: block.source) else {
-                return nil
+                blocks = []
+                break
             }
             blocks.append((pixels, block.destination))
         }
         guard case let .surface(surfaceID) = surfaceCopy.destination else {
             storedBlocks[surfaceCopy.destination] = blocks.last?.pixels
             return nil
+        }
+        guard !blocks.isEmpty else {
+            return try redraw(surfaceID, for: frame, isWhole: surfaceCopy.blocks.isEmpty)
         }
         surfacesWithoutColor.remove(surfaceID)
         return try presentation(of: frame, changing: surfaceID, in: blocks.map(\.destination)) { surface in
@@ -348,6 +330,24 @@ final class RDPDecodedVideoSurfaceCompositor {
                 )
             }
         }
+    }
+
+    /// Shows a surface that did not change if it holds anything: the whole of it once it is
+    /// mapped elsewhere, or what earlier updates of the frame left to a copy that could not be made.
+    private func redraw(_ surfaceID: UInt16, for frame: RDPGraphicsFrameSnapshot, isWhole: Bool) throws -> RDPDecodedFramePresentation? {
+        guard holdsColor(surfaceID), isWhole || unshownRegions[surfaceID] != nil else {
+            return nil
+        }
+        try materializeDirectSurface(surfaceID: surfaceID)
+        guard let surface = surfaces[surfaceID] else {
+            return nil
+        }
+        if isWhole {
+            unshownRegions[surfaceID] = nil
+        }
+        return try presentation(of: surface, changedBy: frame, in: isWhole
+            ? [RDPFrameRect(left: 0, top: 0, right: UInt16(surface.width), bottom: UInt16(surface.height))]
+            : [])
     }
 
     private func setAlpha(_ frame: RDPGraphicsFrameSnapshot) throws -> RDPDecodedFramePresentation? {
@@ -405,6 +405,24 @@ final class RDPDecodedVideoSurfaceCompositor {
         guard !surfacesWithoutColor.contains(surfaceID) else {
             return nil
         }
+        return try presentation(of: surface, changedBy: frame, in: regions)
+    }
+
+    /// Shows a surface where `frame` maps it, with what it and earlier updates changed there; nil
+    /// when a later one of its RDPGFX frame will, or when it is mapped nowhere.
+    private func presentation(
+        of surface: Surface,
+        changedBy frame: RDPGraphicsFrameSnapshot,
+        in regions: [RDPFrameRect]
+    ) throws -> RDPDecodedFramePresentation? {
+        var regions = (unshownRegions.removeValue(forKey: frame.surfaceID) ?? []) + regions
+        if regions.count > rdpMaximumVideoRegionCount, let bounds = regions.boundingRect {
+            regions = [bounds]
+        }
+        guard !frame.isCompletedLaterInFrame else {
+            unshownRegions[frame.surfaceID] = regions
+            return nil
+        }
         if let mapping = frame.windowMapping {
             return try windowPresentation(from: frame, mapping: mapping, surface: surface, regionRects: regions)
         }
@@ -433,6 +451,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             chromaEnhancedAVC444Surfaces.remove(surfaceID)
             surfacesApartFromVideo.remove(surfaceID)
             surfacesWithoutColor.remove(surfaceID)
+            unshownRegions[surfaceID] = nil
             videoSources[surfaceID] = nil
             for (id, source) in videoSources where source.stagingSurfaceID == surfaceID {
                 videoSources[id]?.isDeleted = true
@@ -691,18 +710,14 @@ final class RDPDecodedVideoSurfaceCompositor {
         return RDPDecodedFramePresentation(frame: windowFrame, imageBuffer: decodedImageBuffer)
     }
 
-    /// `surface`'s part in its window as that window's picture, scaled to its target size, or
-    /// nil when a later update completes it; `regionRects` are where the frame changed the
-    /// surface.
+    /// `surface`'s part in its window as that window's picture, scaled to its target size;
+    /// `regionRects` are where the surface changed since the last one.
     private func windowPresentation(
         from frame: RDPGraphicsFrameSnapshot,
         mapping: RDPGraphicsWindowMapping,
         surface: Surface,
         regionRects: [RDPFrameRect]
-    ) throws -> RDPDecodedFramePresentation? {
-        guard !frame.isCompletedLaterInFrame else {
-            return nil
-        }
+    ) throws -> RDPDecodedFramePresentation {
         let width = Int(mapping.width)
         let height = Int(mapping.height)
         guard width > 0, height > 0, width <= surface.width, height <= surface.height else {
@@ -1063,6 +1078,20 @@ final class RDPDecodedVideoSurfaceCompositor {
             bytesPerRow: surface.bytesPerRow,
             pool: pixelBufferPool
         )
+    }
+}
+
+private extension RDPFrameRect {
+    /// The part of this rectangle inside `rect`, in its coordinates.
+    func relative(to rect: RDPFrameRect) -> RDPFrameRect? {
+        clippedOutputRect(self, outputRect: rect).map {
+            RDPFrameRect(
+                left: $0.left - rect.left,
+                top: $0.top - rect.top,
+                right: $0.right - rect.left,
+                bottom: $0.bottom - rect.top
+            )
+        }
     }
 }
 
