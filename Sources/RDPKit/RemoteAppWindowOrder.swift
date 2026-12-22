@@ -180,7 +180,9 @@ extension RDPRemoteAppWindow {
             overlayIcon = nil
         }
         if fields.contains(.taskbarButton) {
-            hasTaskbarButton = try cursor.readUInt8() != 0
+            // 1 has the client remove the window's tab. Weston sends it for a dialog, and 0 for a
+            // main window.
+            hasTaskbarButton = try cursor.readUInt8() == 0
         }
         if fields.contains(.enforceServerZOrder) {
             enforcesServerOrder = try cursor.readUInt8() != 0

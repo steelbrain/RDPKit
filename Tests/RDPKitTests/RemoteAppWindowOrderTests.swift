@@ -133,7 +133,7 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     body += uint32(16, 17) // VISOFFSET
     body += hexData("01 00 01 00 02 00 03 00 04 00") // VISIBILITY
     body += unicodeString("Badge") // OVERLAY_DESCRIPTION
-    body += Data([0x00]) // TASKBAR_BUTTON
+    body += Data([0x01]) // TASKBAR_BUTTON
     body += Data([0x01]) // ENFORCE_SERVER_ZORDER
     body += Data([0x01]) // APPBAR_STATE
     body += Data([0x03]) // APPBAR_EDGE
@@ -243,6 +243,18 @@ private func windowID(created event: RDPRemoteAppEvent) -> UInt32? {
     // SW_SHOWNORMAL, and an edge there is not.
     let body = Data([0x01]) + unicodeString("App") + Data([0x04])
     #expect(try model.apply(windowOrder(6, flags: 0x1000_0015, body)) == [.windowCreated(window)])
+}
+
+/// TaskbarButton 1 has the client remove the tab ([MS-RDPERP] 2.2.1.3.1.2.1). Weston sends 0 for a
+/// main window and 1 for its dialog.
+@Test func taskbarButtonIsTheServersToRemove() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(newWindow(1))
+    #expect(model.windows[1]?.hasTaskbarButton == true)
+    _ = try model.apply(windowOrder(1, flags: 0x0080_0000, Data([1])))
+    #expect(model.windows[1]?.hasTaskbarButton == false)
+    _ = try model.apply(windowOrder(1, flags: 0x0080_0000, Data([0])))
+    #expect(model.windows[1]?.hasTaskbarButton == true)
 }
 
 @Test func deletedWindowOrderMatchesTheSpecCapture() throws {

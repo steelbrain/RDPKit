@@ -132,7 +132,8 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     /// Whether a render plug-in on this device draws the window. Windows never sends it
     /// ([MS-RDPERP] note 4).
     public var isDrawnByPlugIn = false
-    /// Whether the window has a taskbar button of its own; false makes it a tab in its group.
+    /// Whether the window is to have a button in the taskbar, or a tab in its application's; false
+    /// for one such as a dialog.
     public var hasTaskbarButton = true
     /// Whether the window keeps the server's place among the others that say so: do not
     /// reorder them, or put another window between them.
