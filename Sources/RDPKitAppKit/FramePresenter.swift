@@ -7,7 +7,8 @@ import RDPKit
 /// shows at once; each later one waits for the next refresh of the window's display, and a
 /// frame that comes while one waits replaces it. It owns the clock, whose `clockView` the app
 /// adds anywhere in the window the video shows in, and the frame waiting for it, which turning
-/// pacing off or `flush()` shows and `clear()` drops.
+/// pacing off or `flush()` shows and `clear()` drops. In a RemoteApp session each window's view has
+/// a presenter of its own, and every presenter can be handed every frame.
 @available(macOS 14, *)
 @MainActor
 public final class RDPFramePresenter {
@@ -19,6 +20,9 @@ public final class RDPFramePresenter {
         case waiting
         /// Waiting in place of a frame that waited, which is never shown: a skipped presentation.
         case replaced
+        /// Not a frame the video view shows, but one of a RemoteApp window, or of another one than
+        /// its `remoteAppWindowID`.
+        case ignored
     }
 
     /// The clock, to add to the window the video shows in; it is hidden and draws nothing.
@@ -60,9 +64,13 @@ public final class RDPFramePresenter {
         }
     }
 
-    /// Shows `presentation` at once, or holds it for the display's next refresh.
+    /// Shows `presentation` at once, or holds it for the display's next refresh; ignores one the
+    /// video view does not show (`RDPRemoteDesktopVideoView.shows(_:)`).
     @discardableResult
     public func present(_ presentation: RDPDecodedFramePresentation) -> Outcome {
+        guard videoView.shows(presentation.frame) else {
+            return .ignored
+        }
         // The clock runs once a frame has shown, so the first one shows at once.
         guard clockView.requestFrame() else {
             show(presentation)
@@ -92,6 +100,10 @@ public final class RDPFramePresenter {
     }
 
     private func show(_ presentation: RDPDecodedFramePresentation) {
+        // The view may have been given another window while the frame waited.
+        guard videoView.shows(presentation.frame) else {
+            return
+        }
         lastPresentationID += 1
         videoView.present(presentation, id: lastPresentationID)
         if !hasShownFrame {

@@ -1683,6 +1683,71 @@ private let rightOptionFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierF
     #expect(input.events == [.pointerMove(x: 100, y: 50), .pointerMove(x: 200, y: 100), .pointerMove(x: 100, y: 50)])
 }
 
+/// A view of one RemoteApp window sends the desktop's coordinates, and a drag goes on past the
+/// window's edge, as moving it by the title bar its server draws does.
+@MainActor
+@Test func aRemoteAppWindowsInputGoesInTheDesktopsCoordinates() throws {
+    let view = RDPRemoteInputView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let input = RecordedInput()
+    view.inputSession = input
+    var window = RDPRemoteAppWindow(id: 7)
+    window.origin = RDPRemoteAppPoint(x: 300, y: 200)
+    window.size = RDPRemoteAppSize(width: 200, height: 100)
+    let layout = RDPServerLayout(
+        monitors: [],
+        graphicsResetCount: 0,
+        graphicsOutputRect: RDPFrameRect(left: 0, top: 0, right: 640, bottom: 480)
+    )
+    let viewport = try #require(RDPRemoteAppWindowViewport(window: window, layout: layout, view: view))
+    view.pointMapping = viewport
+    func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type,
+            location: CGPoint(x: x, y: y),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+    }
+
+    try view.mouseMoved(with: mouse(.mouseMoved, x: 10, y: 90))
+    try view.mouseMoved(with: mouse(.mouseMoved, x: 250, y: 90))
+    try view.mouseDown(with: mouse(.leftMouseDown, x: 10, y: 90))
+    try view.mouseDragged(with: mouse(.leftMouseDragged, x: 250, y: 130))
+    try view.mouseUp(with: mouse(.leftMouseUp, x: -400, y: -400))
+
+    #expect(input.events == [
+        .pointerMove(x: 310, y: 210),
+        .pointerButton(button: .left, isDown: true, x: 310, y: 210),
+        .pointerMove(x: 550, y: 170),
+        .pointerButton(button: .left, isDown: false, x: 0, y: 479),
+    ])
+    // Without the graphics channel the layout does not say how large the desktop is.
+    let unknownDesktop = RDPServerLayout(monitors: [], graphicsResetCount: 0)
+    #expect(RDPRemoteAppWindowViewport(window: window, layout: unknownDesktop, view: view) == nil)
+}
+
+/// A remote menu shows in a panel that is never key, so its view follows the pointer without it.
+@MainActor
+@Test func theInputViewCanFollowThePointerWithoutAKeyWindow() throws {
+    let view = RDPRemoteInputView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    view.updateTrackingAreas()
+    func options() throws -> NSTrackingArea.Options {
+        #expect(view.trackingAreas.count == 1)
+        return try #require(view.trackingAreas.first).options
+    }
+    #expect(try options() == [.activeInKeyWindow, .inVisibleRect, .mouseMoved])
+
+    view.tracksPointerWithoutKeyWindow = true
+    #expect(try options() == [.activeInActiveApp, .inVisibleRect, .mouseMoved])
+    view.tracksPointerWithoutKeyWindow = false
+    #expect(try options() == [.activeInKeyWindow, .inVisibleRect, .mouseMoved])
+}
+
 /// Command or right Option pressed while Shift, Control, left Option or a mouse button is down
 /// on the server is a chord: released after it, it sends no Win or Alt tap, which would open the
 /// Start menu or the menu bar.

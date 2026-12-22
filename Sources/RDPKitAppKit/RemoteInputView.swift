@@ -48,7 +48,8 @@ public final class RDPRemoteInputView: NSView {
     /// is set. No point maps without either.
     public var rdpFrame: RDPFrameMetadata?
     /// Maps the view's points onto the desktop in place of `rdpFrame`, for a view that shows
-    /// part of it, such as chosen monitors, so pointer events land where the video shows them.
+    /// part of it, such as chosen monitors, or an `RDPRemoteAppWindowViewport` for a view of one
+    /// RemoteApp window, so pointer events land where the video shows them.
     /// A change releases nothing: keys and buttons are still down on the Mac, and the next event
     /// maps through the new mapping.
     public var pointMapping: (any RDPRemotePointMapping)?
@@ -71,6 +72,16 @@ public final class RDPRemoteInputView: NSView {
     /// key equivalents can take them, while the view is first responder with a session. Off,
     /// the menus get them first and the server gets those they leave.
     public var claimsCommandShortcuts = false
+    /// Whether the pointer's moves over the view go to the server also while the view's window is
+    /// not key but the app is active, as over a RemoteApp's menu, which its app shows in a panel
+    /// that leaves the keyboard with the window it belongs to. Off by default.
+    public var tracksPointerWithoutKeyWindow = false {
+        didSet {
+            if tracksPointerWithoutKeyWindow != oldValue {
+                updateTrackingAreas()
+            }
+        }
+    }
     /// Whether the Mac's layout makes a key a dead key with these modifiers; tests replace it.
     var isDeadKey: @MainActor (UInt16, NSEvent.ModifierFlags) -> Bool = RDPMacDeadKeys.isDeadKey(keyCode:modifierFlags:)
     /// What the Mac's layout types for a key with no dead key pending; tests replace it.
@@ -139,7 +150,7 @@ public final class RDPRemoteInputView: NSView {
         }
         let trackingArea = NSTrackingArea(
             rect: bounds,
-            options: [.activeInKeyWindow, .inVisibleRect, .mouseMoved],
+            options: [tracksPointerWithoutKeyWindow ? .activeInActiveApp : .activeInKeyWindow, .inVisibleRect, .mouseMoved],
             owner: self,
             userInfo: nil
         )
