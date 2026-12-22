@@ -132,3 +132,36 @@ func connectionSetsItsConfigurationsKeepaliveOptions(route: TransportRoute, valu
 
     #expect(configuration.redirected(by: redirection)?.tcpKeepalive == configuration.tcpKeepalive)
 }
+
+/// A dropped connection is reported lost, not closed by the server, whether the event loop reads
+/// the socket error or a write finds the connection gone first: SwiftNIO then closes the channel
+/// without passing an error on.
+@Test(arguments: TransportRoute.allCases, [true, false])
+func aDroppedConnectionIsReportedLost(route: TransportRoute, isFoundByAWrite: Bool) throws {
+    // Not the client's event loop, which the test holds.
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    defer { group.shutdownGracefully { _ in } }
+    let (client, server) = try route.negotiate(serverGroup: group)
+    let transport = try #require(client.transport)
+    _ = try transport.startTLS(serverHostname: nil)
+
+    let isHolding = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let channel = transport.channel
+    channel.eventLoop.execute {
+        isHolding.signal()
+        release.wait()
+        if isFoundByAWrite {
+            channel.writeAndFlush(ByteBuffer(bytes: [0x00, 0x05, 0x05, 0x00, 0x00]), promise: nil)
+        }
+    }
+    isHolding.wait()
+    try server.eventLoop.submit { KRdpCapture.endConnection(server, .reset) }.wait()
+    try server.closeFuture.wait()
+    usleep(50_000)
+    release.signal()
+
+    #expect(throws: IOError.self) {
+        try transport.receive(timeout: .seconds(10))
+    }
+}

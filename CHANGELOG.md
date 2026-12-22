@@ -46,6 +46,10 @@
   `RDPInputSession` sends the release that the deactivated one could not. This
   includes a release `RDPRemoteInputView` sends through the earlier session
   when it is given the next, and keys that only a Synchronize lets go of.
+- A connection that broke as RDPKit was sending is a lost connection
+  (`RDPConnectionFailure.connectionLost`). When the send met the broken
+  socket before the event loop had read its error, a live session ended as if
+  the server had closed it: with success, so an app would not reconnect.
 
 ### Additions
 

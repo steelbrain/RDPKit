@@ -167,6 +167,9 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// The first bytes the server sent, at most `firstReceivedByteLimit`.
     private(set) var firstReceivedBytes = Data()
     private static let firstReceivedByteLimit = 16
+    /// The socket error that failed a write. SwiftNIO then closes the channel and tells the
+    /// handlers only that it is inactive, as when the server closes it.
+    private var writeFailure: IOError?
     private var readPending = false
     /// Whether `wake` came while nothing waited, so the next wait ends at once.
     private var isWoken = false
@@ -254,6 +257,16 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         } else {
             context.read()
         }
+    }
+
+    /// Keeps the socket error of a write that found the connection already dropped, by a reset
+    /// or a timeout, before the event loop read that error.
+    func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {
+        let promise = promise ?? context.eventLoop.makePromise()
+        promise.futureResult.assumeIsolated().whenFailure { error in
+            self.writeFailure = self.writeFailure ?? error as? IOError
+        }
+        context.write(data, promise: promise)
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
@@ -371,6 +384,9 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         guard failure == nil else {
             return
         }
+        // A write fails with a socket error only on a connection that is gone; one the server
+        // closed fails it with a ChannelError.
+        let error = isConnectionClose(error) ? writeFailure ?? error : error
         failure = error
         received = nil
         waiter?.fail(error)
