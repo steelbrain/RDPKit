@@ -266,6 +266,27 @@ func aSurfaceWithoutItsWindowShowsWhereItIsMappedNext(onOutput: Bool) throws {
     #expect(session.pictures.allSatisfy { $0.frame.regionRects == [$0.frame.destinationRect] })
 }
 
+/// microsoft/weston-mirror maps a window again outside any frame when only its scale changes
+/// (rdprail.c): it shows then, not with the next frame, which may be another window's.
+@Test func aWindowMappedOutsideAFrameShowsAtOnce() throws {
+    let session = try show([
+        [
+            resetGraphics(width: 8, height: 8),
+            createSurface(1, width: 4, height: 4),
+            fill(1, red),
+            mapToWindow(surface: 1, window: 5, width: 4, height: 4, target: (4, 4)),
+        ],
+        [mapToWindow(surface: 1, window: 5, width: 4, height: 4, target: (8, 8))],
+        [createSurface(2, width: 2, height: 2), fill(2, green)],
+        [mapToWindow(surface: 2, window: 6, width: 2, height: 2), mapToWindow(surface: 1, window: 5, width: 4, height: 4)],
+        [],
+    ], outsideFrames: [1, 3])
+
+    #expect(session.pictures.map(\.frame.frameID) == [1, nil, nil, nil])
+    #expect(session.pictures.map(\.frame.windowMapping?.windowID) == [5, 5, 6, 5])
+    #expect(session.pictures.map(\.size) == [[4, 4], [8, 8], [2, 2], [4, 4]])
+}
+
 /// The PDUs microsoft/weston-mirror's rdprail.c sends when a window changes size: a new surface
 /// drawn, then mapped to the window, before the old one is deleted.
 @Test func aNewSurfaceTakesAWindowOver() throws {

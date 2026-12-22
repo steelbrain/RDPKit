@@ -69,8 +69,10 @@ extension RDPClientConnection {
                 continue
             }
             var endedFrameID: UInt32?
+            var isMappedOutsideFrame = false
             do {
                 endedFrameID = try processGraphicsMessage(message, compositor: compositor)
+                isMappedOutsideFrame = message.mapsSurface && graphicsFrameTracker.activeFrameID == nil
             } catch {
                 // A decode cancelling stopped is no decode error.
                 try callbacks.throwIfCancelledWithoutPolling()
@@ -85,6 +87,8 @@ extension RDPClientConnection {
             }
             if let endedFrameID {
                 try finishGraphicsFrame(endedFrameID)
+            } else if isMappedOutsideFrame {
+                try showMappedSurfaces()
             }
         }
     }
@@ -238,7 +242,7 @@ extension RDPClientConnection {
     /// The ended frame's snapshots: the decoder's updates in wire order, then the bitmap
     /// snapshots, as other codecs' updates follow the video they were drawn over. Each one
     /// names the surfaces deleted and the decoder's cache entries evicted before it.
-    private func endedFrameSnapshots(frameID: UInt32) throws -> [RDPGraphicsFrameSnapshot] {
+    private func endedFrameSnapshots(frameID: UInt32?) throws -> [RDPGraphicsFrameSnapshot] {
         guard let compositor = graphicsCompositor else {
             return []
         }
@@ -472,6 +476,18 @@ extension RDPClientConnection {
         }
     }
 
+    /// Shows a surface mapped between frames where it is now. Weston maps a window's surface so
+    /// when only its scale changes (rdprail.c:2941-2978 in microsoft/weston-mirror), and may not
+    /// draw it for long after.
+    private func showMappedSurfaces() throws {
+        let frames = try endedFrameSnapshots(frameID: nil)
+        pendingGraphicsUpdates = []
+        stagedVideoExpansionCount = 0
+        if try deliver(frames) {
+            startPhase(awaitingFrame: true)
+        }
+    }
+
     /// Records the snapshots, then calls the application; returns whether it
     /// showed any. A throwing handler ends the session and the frame is not
     /// acknowledged, unless it throws `RDPGraphicsFrameNotPresented`.
@@ -651,6 +667,18 @@ extension RDPClientConnection {
             callbacks.onRemotePointer?(try pointerState.apply(update))
         } catch {
             appendWarning(code: "pointer-error", message: String(describing: error))
+        }
+    }
+}
+
+private extension RDPGFXHeader {
+    var mapsSurface: Bool {
+        switch commandID {
+        case RDPGFXCommandID.mapSurfaceToOutput, RDPGFXCommandID.mapSurfaceToScaledOutput,
+             RDPGFXCommandID.mapSurfaceToWindow, RDPGFXCommandID.mapSurfaceToScaledWindow:
+            true
+        default:
+            false
         }
     }
 }
