@@ -188,12 +188,13 @@ public struct RDPRemoteDisplayViewport: Equatable, Sendable {
 }
 
 // Keeps the coordinate on a remote pixel of the shown part, should rounding take a point by
-// its far edge to `end` itself.
+// its far edge to `end` itself. A point on a pixel's own edge, as whole points on a 1x or 2x
+// screen are, can come out a hair below it: 13 / 1440 * 1440 is 12.999999999999998.
 private func clampedRemoteCoordinate(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> UInt16 {
     let firstPixel = min(CGFloat(UInt16.max), max(0, start.rounded(.down)))
     let lastPixel = min(CGFloat(UInt16.max), max(firstPixel, end.rounded(.up) - 1))
     guard value.isFinite else {
         return UInt16(firstPixel)
     }
-    return UInt16(min(lastPixel, max(firstPixel, value.rounded(.down))))
+    return UInt16(min(lastPixel, max(firstPixel, (value + 0.000_001).rounded(.down))))
 }

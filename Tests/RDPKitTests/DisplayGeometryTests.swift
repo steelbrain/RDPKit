@@ -53,6 +53,32 @@ import Testing
     #expect(viewport.remotePoint(from: CGPoint(x: 0, y: 150)) == nil)
 }
 
+/// AppKit reports the mouse in whole points, or half ones on a 2x screen, so a desktop shown one
+/// to one gets points on its pixels' own edges, each of which belongs to that pixel.
+@Test(arguments: [(1_440, 900), (1_920, 1_080), (1_512, 982), (3_440, 1_440), (98, 49)], [1.0, 2.0])
+func remoteDisplayViewportMapsAPointOnAPixelsEdgeToThatPixel(desktop: (width: Int, height: Int), scale: Double) {
+    let pointSize = CGSize(width: Double(desktop.width) / scale, height: Double(desktop.height) / scale)
+    for coordinateOrigin in [RDPLocalCoordinateOrigin.topLeft, .bottomLeft] {
+        let viewport = RDPRemoteDisplayViewport(
+            remotePixelSize: CGSize(width: desktop.width, height: desktop.height),
+            bounds: CGRect(origin: .zero, size: pointSize),
+            coordinateOrigin: coordinateOrigin,
+            backingScaleFactor: scale
+        )
+        let wrong = (0 ..< max(desktop.width, desktop.height)).filter { pixel in
+            let x = min(pixel, desktop.width - 1)
+            let y = min(pixel, desktop.height - 1)
+            let fromTop = Double(y) / scale
+            let point = CGPoint(
+                x: Double(x) / scale,
+                y: coordinateOrigin == .topLeft ? fromTop : pointSize.height - fromTop
+            )
+            return viewport.remotePoint(from: point) != RDPRemotePoint(x: UInt16(x), y: UInt16(y))
+        }
+        #expect(wrong.isEmpty)
+    }
+}
+
 @Test func remoteDisplayViewportMapsTopLeftCoordinatesToRemotePoint() {
     let viewport = RDPRemoteDisplayViewport(
         remotePixelSize: CGSize(width: 100, height: 50),
