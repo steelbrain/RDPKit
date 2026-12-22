@@ -113,12 +113,18 @@ final class RDPDecodedVideoSurfaceCompositor {
         var isDeleted = false
     }
 
-    private struct DirectSurface {
+    /// The top-left `width` x `height` of a decoded picture, whole and shown as it is.
+    private struct DecodedPicture {
         var width: Int
         var height: Int
-        /// Where the surface is in the graphics output; nil for one in a window.
-        var outputRect: RDPFrameRect?
         var imageBuffer: CVImageBuffer
+    }
+
+    /// What the graphics output shows. It stays there when the surface it came from is deleted,
+    /// moves or changes, until another update draws over it.
+    private enum GraphicsOutput {
+        case composed(Surface)
+        case decoded(DecodedPicture)
     }
 
     /// The window picture a surface was last composed into: the pixel buffers of the window's
@@ -130,7 +136,7 @@ final class RDPDecodedVideoSurfaceCompositor {
     }
 
     private var surfaces: [UInt16: Surface] = [:]
-    private var directSurfaces: [UInt16: DirectSurface] = [:]
+    private var directSurfaces: [UInt16: DecodedPicture] = [:]
     private var chromaEnhancedAVC444Surfaces = Set<UInt16>()
     /// Surfaces that show something else than their last decoded picture beside its regions:
     /// what other codecs drew, as in Windows mixed mode, or what was there before when copies
@@ -139,7 +145,7 @@ final class RDPDecodedVideoSurfaceCompositor {
     private var videoSources: [UInt16: VideoSource] = [:]
     /// Cache entries and ClearCodec glyphs the session's surface copies stored here.
     private var storedBlocks: [RDPGraphicsSurfaceCopy.Location: Surface] = [:]
-    private var graphicsOutput: Surface?
+    private var graphicsOutput: GraphicsOutput?
     private var windowPictures: [UInt16: WindowPicture] = [:]
     private let imageConverter = RDPDecodedImageBufferConverter()
     private let pixelBufferPool = RDPBGRAPixelBufferPool()
@@ -153,7 +159,6 @@ final class RDPDecodedVideoSurfaceCompositor {
         decodedImageBuffer: CVImageBuffer
     ) throws -> RDPDecodedFramePresentation? {
         forgetDeletedState(before: frame)
-        try keepGraphicsOutput(before: frame)
         guard frame.contentKind == .video else {
             if let mapping = frame.windowMapping {
                 guard let bitmap = bitmapSurface(from: frame) else {
@@ -163,12 +168,6 @@ final class RDPDecodedVideoSurfaceCompositor {
                 let surface = merge(bitmap, regionRects: frame.regionRects, surfaceRect: frame.destinationRect, into: frame.surfaceID)
                 surfacesApartFromVideo.insert(frame.surfaceID)
                 return try windowPresentation(from: frame, mapping: mapping, surface: surface, regionRects: frame.regionRects)
-            }
-            if let outputRect = frame.graphicsOutputRect {
-                try materializeDirectGraphicsOutputIfNeeded(
-                    outputRect: outputRect,
-                    excludingSurfaceID: frame.surfaceID
-                )
             }
             let bitmap = bitmapSurface(from: frame)
             if frame.graphicsOutputRect != nil, let bitmap, let surfaceRect = frame.surfaceRect {
@@ -227,15 +226,11 @@ final class RDPDecodedVideoSurfaceCompositor {
             decodedImageBuffer: decodedImageBuffer,
             surfaceRect: surfaceRect
         ) {
+            let picture = DecodedPicture(width: surfaceWidth, height: surfaceHeight, imageBuffer: decodedImageBuffer)
             surfaces[frame.surfaceID] = nil
-            directSurfaces[frame.surfaceID] = DirectSurface(
-                width: surfaceWidth,
-                height: surfaceHeight,
-                outputRect: windowMapping == nil ? surfaceRect : nil,
-                imageBuffer: decodedImageBuffer
-            )
+            directSurfaces[frame.surfaceID] = picture
             if windowMapping == nil {
-                graphicsOutput = nil
+                graphicsOutput = .decoded(picture)
             } else {
                 // The window shows the decoder's own picture now.
                 windowPictures[frame.surfaceID] = nil
@@ -301,7 +296,6 @@ final class RDPDecodedVideoSurfaceCompositor {
     /// this compositor never got.
     func presentation(applying frame: RDPGraphicsFrameSnapshot) throws -> RDPDecodedFramePresentation? {
         forgetDeletedState(before: frame)
-        try keepGraphicsOutput(before: frame)
         switch frame.contentKind {
         case .surfaceCopy:
             return try makeCopy(frame)
@@ -391,9 +385,6 @@ final class RDPDecodedVideoSurfaceCompositor {
         in regions: [RDPFrameRect],
         _ change: (inout Surface) -> Void
     ) throws -> RDPDecodedFramePresentation? {
-        if let outputRect = frame.graphicsOutputRect, frame.surfaceRect != nil {
-            try materializeDirectGraphicsOutputIfNeeded(outputRect: outputRect, excludingSurfaceID: surfaceID)
-        }
         try materializeDirectSurface(surfaceID: surfaceID)
         let shownRect = frame.wholeSurfaceRect ?? frame.windowMapping?.mappedRect ?? frame.surfaceRect
         var surface = takeSurface(
@@ -439,18 +430,6 @@ final class RDPDecodedVideoSurfaceCompositor {
         for slot in frame.evictedCacheSlots {
             storedBlocks[.cacheSlot(slot)] = nil
         }
-    }
-
-    /// A surface that filled the output and is now in a window leaves there what it last showed.
-    private func keepGraphicsOutput(before frame: RDPGraphicsFrameSnapshot) throws {
-        guard frame.windowMapping != nil,
-              graphicsOutput == nil,
-              directSurfaces[frame.surfaceID]?.outputRect != nil
-        else {
-            return
-        }
-        try materializeDirectSurface(surfaceID: frame.surfaceID)
-        graphicsOutput = surfaces[frame.surfaceID]
     }
 
     private func holdsSurface(_ surfaceID: UInt16) -> Bool {
@@ -794,14 +773,26 @@ final class RDPDecodedVideoSurfaceCompositor {
     }
 
     private func materializeDirectSurface(surfaceID: UInt16) throws {
-        guard let directSurface = directSurfaces.removeValue(forKey: surfaceID) else {
+        guard let picture = directSurfaces.removeValue(forKey: surfaceID) else {
             return
         }
-        let source = try imageConverter.bgraData(from: directSurface.imageBuffer)
-        var surface = takeSurface(
-            for: surfaceID,
-            width: directSurface.width,
-            height: directSurface.height
+        surfaces[surfaceID] = try converted(picture)
+    }
+
+    private func converted(_ picture: DecodedPicture) throws -> Surface {
+        let bounds = CGRect(
+            x: 0,
+            y: 0,
+            width: min(picture.width, CVPixelBufferGetWidth(picture.imageBuffer)),
+            height: min(picture.height, CVPixelBufferGetHeight(picture.imageBuffer))
+        )
+        let source = try imageConverter.bgraData(from: picture.imageBuffer, in: bounds)
+        let bytesPerRow = picture.width * 4
+        var surface = Surface(
+            width: picture.width,
+            height: picture.height,
+            bytesPerRow: bytesPerRow,
+            data: Data(count: bytesPerRow * picture.height)
         )
         copy(
             source: source.data,
@@ -812,25 +803,10 @@ final class RDPDecodedVideoSurfaceCompositor {
             sourceY: 0,
             destinationX: 0,
             destinationY: 0,
-            width: min(source.width, surface.width),
-            height: min(source.height, surface.height)
+            width: source.width,
+            height: source.height
         )
-        surfaces[surfaceID] = surface
-    }
-
-    private func materializeDirectGraphicsOutputIfNeeded(
-        outputRect: RDPFrameRect,
-        excludingSurfaceID: UInt16
-    ) throws {
-        guard graphicsOutput == nil,
-              let entry = directSurfaces.first(where: {
-                  $0.key != excludingSurfaceID && $0.value.outputRect == outputRect
-              })
-        else {
-            return
-        }
-        try materializeDirectSurface(surfaceID: entry.key)
-        graphicsOutput = surfaces[entry.key]
+        return surface
     }
 
     /// The surface, grown to at least `width` x `height`, taken out of `surfaces`: the caller
@@ -937,9 +913,13 @@ final class RDPDecodedVideoSurfaceCompositor {
             throw RDPBitmapFrameDecodeError.invalidBitmapLayout
         }
 
-        var output = takeGraphicsOutput(width: outputWidth, height: outputHeight)
+        let isCovered = frame.destinationRect.left == 0
+            && frame.destinationRect.top == 0
+            && displayedSurface.width >= outputWidth
+            && displayedSurface.height >= outputHeight
+        var output = try takeGraphicsOutput(width: outputWidth, height: outputHeight, isCovered: isCovered)
         blit(displayedSurface, destinationRect: frame.destinationRect, to: &output)
-        graphicsOutput = output
+        graphicsOutput = .composed(output)
 
         let regionRects = frame.regionRects.compactMap { clippedOutputRect($0, outputRect: outputRect) }
         let outputFrame = RDPGraphicsFrameSnapshot(
@@ -968,15 +948,19 @@ final class RDPDecodedVideoSurfaceCompositor {
     }
 
     /// The graphics output, taken like a surface so the blit writes in place; a new, black
-    /// one when its size changed.
-    private func takeGraphicsOutput(width: Int, height: Int) -> Surface {
+    /// one when its size changed. A decoded picture is converted only if some of it stays.
+    private func takeGraphicsOutput(width: Int, height: Int, isCovered: Bool) throws -> Surface {
         defer {
             graphicsOutput = nil
         }
-        if let graphicsOutput, graphicsOutput.width == width, graphicsOutput.height == height {
-            return graphicsOutput
+        switch graphicsOutput {
+        case let .composed(output)? where output.width == width && output.height == height:
+            return output
+        case let .decoded(picture)? where picture.width == width && picture.height == height && !isCovered:
+            return try converted(picture)
+        case .composed?, .decoded?, nil:
+            return Surface(width: width, height: height, bytesPerRow: width * 4, data: Data(count: width * height * 4))
         }
-        return Surface(width: width, height: height, bytesPerRow: width * 4, data: Data(count: width * height * 4))
     }
 
     private func bitmapSurface(from frame: RDPGraphicsFrameSnapshot) -> Surface? {

@@ -7,6 +7,27 @@ import Testing
 
 private let red: [UInt8] = [0, 0, 0xFF, 0xFF]
 
+/// Video that filled the desktop, as the decoder presented it, stays under what other surfaces
+/// draw after it, whatever became of its own surface.
+@Test(arguments: ["a bitmap", "video", "a bitmap after deletion", "video after deletion"])
+func theDesktopKeepsVideoAroundAnotherSurface(drawing: String) throws {
+    let small = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
+    let session = try show([
+        [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), mapToOutput(1), video(1, try greys(100)[0])],
+        (drawing.hasSuffix("deletion") ? [deleteSurface(1)] : []) + [
+            createSurface(2, width: 32, height: 32),
+            mapToOutput(2, x: 16, y: 16),
+            drawing.hasPrefix("video") ? video(2, try greys(200, size: 32)[0], small) : fill(2, [200, 200, 200, 0xFF]),
+        ],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.count == 2)
+    let desktop = try #require(session.pictures.last)
+    #expect(desktop.isGrey(200, 16, 16) && desktop.isGrey(200, 47, 47))
+    #expect(desktop.isGrey(100, 0, 0) && desktop.isGrey(100, 15, 30) && desktop.isGrey(100, 63, 63))
+}
+
 /// gnome-remote-desktop encodes video on a surface that shows nowhere and copies what changed
 /// to the desktop's. A copy that takes less than the video changed shows no more of it, then
 /// and after later video that leaves the rest alone, and neither does one that takes all the

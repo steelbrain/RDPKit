@@ -204,19 +204,23 @@ func anEmptyWindowShowsNothing(width: UInt32, height: UInt32, target: (UInt32, U
     #expect(session.pictures[5].pixel(4, 0) == blue)
 }
 
-/// Video that filled the desktop stays there when its surface moves to a window.
-@Test func theDesktopKeepsVideoWhoseSurfaceMovesToAWindow() throws {
-    let updates = try WindowVideo.avc420.updates(surface: 1, lumas: [100, 200])
+/// The desktop keeps the video that filled it when its surface stops showing there: it moves to
+/// a window, another surface takes that window in the same frame, as at a logon or a UAC
+/// prompt, or the window has no size.
+@Test(arguments: ["moves", "is replaced", "shows nowhere"])
+func theDesktopKeepsVideoWhoseSurfaceLeaves(how: String) throws {
+    let updates = try greys(100, 200).map { video(1, $0) }
+    let map = mapToWindow(surface: 1, window: 5, width: how == "shows nowhere" ? 0 : 64, height: 64)
+    let replacement = [createSurface(3, width: 4, height: 4), fill(3, green), mapToWindow(surface: 3, window: 5, width: 4, height: 4)]
     let session = try show([
         [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), mapToOutput(1), updates[0]],
-        [mapToWindow(surface: 1, window: 5, width: 64, height: 64), updates[1]],
+        [map] + (how == "is replaced" ? replacement : []) + [updates[1]],
         [createSurface(2, width: 1, height: 1), fill(2, red), mapToOutput(2)],
     ])
 
     #expect(session.failures == [])
-    #expect(session.pictures.map(\.frame.windowMapping?.windowID) == [nil, 5, 5, nil])
-    #expect(session.pictures[2].pixels.allSatisfy { abs(Int($0[0]) - 200) <= 4 })
-    let desktop = session.pictures[3]
+    let desktop = try #require(session.pictures.last)
+    #expect(desktop.frame.windowMapping == nil)
     #expect(desktop.pixel(0, 0) == red)
     #expect(desktop.pixels.dropFirst().allSatisfy { abs(Int($0[0]) - 100) <= 4 })
 }
