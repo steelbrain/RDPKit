@@ -345,8 +345,10 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// the surface and presents nothing, unless ``windowMapping`` maps it to a window.
     public var surfaceRect: RDPFrameRect?
     public var mappedOutputRect: RDPFrameRect?
-    /// The RemoteApp window the surface shows in, nil for the graphics output. Such a surface is
-    /// no part of the output ([MS-RDPEGFX] 3.3.1.8, 3.3.1.15), so ``surfaceRect`` is nil, and
+    /// The RemoteApp window the surface shows in, nil for the graphics output. RDPKit has a
+    /// surface show where it was mapped last and nowhere else, and a window show the surface last
+    /// mapped to it: [MS-RDPEGFX] 3.3.1.8 and 3.3.1.15 keep a list of each kind of mapping and
+    /// say nothing of a surface in both. So ``surfaceRect`` is nil for such a surface, and
     /// ``destinationRect`` and ``regionRects`` are in the surface's own coordinates;
     /// ``graphicsOutputRect`` and ``monitors`` still tell the server's desktop. A decoded
     /// presentation of the frame is the window's whole picture and nothing of the desktop's, so
