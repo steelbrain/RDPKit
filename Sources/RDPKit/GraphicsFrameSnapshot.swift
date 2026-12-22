@@ -347,6 +347,12 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// The whole surface in its own coordinates, however little of it this update or its mapping
     /// covers; nil when the session did not make the snapshot.
     var wholeSurfaceRect: RDPFrameRect?
+    /// The surface this video was sent for, when copies brought it here from one the decoder
+    /// does not hold.
+    var stagingSurfaceID: UInt16?
+    /// Whether those copies left out some of what the video changed there: the rest of the
+    /// decoded picture is then not what this surface shows.
+    var isPartOfVideo = false
     /// Whether a later update of the same RDPGFX frame, one that always applies, completes the
     /// window's picture: this one's alone would show for an instant, such as video without its
     /// alpha.

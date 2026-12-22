@@ -7,6 +7,58 @@ import Testing
 
 private let red: [UInt8] = [0, 0, 0xFF, 0xFF]
 
+/// gnome-remote-desktop encodes video on a surface that shows nowhere and copies what changed
+/// to the desktop's. A copy that takes less than the video changed shows no more of it, then
+/// and after later video that leaves the rest alone, and neither does one that takes all the
+/// video changed onto a surface showing something else.
+@Test(arguments: [false, true], [RDPGFXRect16.square64, RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)])
+func aPartOfStagedVideoShowsOnlyWhereItIsCopied(inWindow: Bool, changed: RDPGFXRect16) throws {
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
+    let staged = try greys(200, 150)
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            inWindow ? mapToWindow(surface: 1, window: 5, width: 64, height: 64) : mapToOutput(1),
+            video(1, try greys(100)[0]),
+            createSurface(9, width: 64, height: 64),
+        ],
+        [video(9, staged[0], region: changed), copySurface(9, to: 1, corner, at: [(0, 0)])],
+        [video(9, staged[1], region: corner), copySurface(9, to: 1, corner, at: [(0, 0)])],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.count == 3)
+    for (picture, luma) in zip(session.pictures.dropFirst(), [200, 150]) {
+        #expect(picture.isGrey(luma, 0, 0) && picture.isGrey(luma, 31, 31))
+        #expect(picture.isGrey(100, 32, 0) && picture.isGrey(100, 0, 32) && picture.isGrey(100, 63, 63))
+    }
+}
+
+/// Copies that take all the video changed keep the decoder's picture on the screen as it is,
+/// with nothing converted or copied.
+@Test func stagedVideoCopiedWholeShowsAsDecoded() throws {
+    let units = try greys(100, 150, 200)
+    let left = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 64)
+    let right = RDPGFXRect16(left: 32, top: 0, right: 64, bottom: 64)
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            createSurface(9, width: 64, height: 64),
+            video(9, units[0]),
+            copySurface(9, to: 1, .square64, at: [(0, 0)]),
+        ],
+        [video(9, units[1], region: left), copySurface(9, to: 1, left, at: [(0, 0)])],
+        // In two copies, neither of which is the region.
+        [video(9, units[2]), copySurface(9, to: 1, left, at: [(0, 0)]), copySurface(9, to: 1, right, at: [(32, 0)])],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.map(\.frame.contentKind) == [.video, .video, .video])
+}
+
 /// A surface keeps its size when it gets part of a larger update, and so its scale and its
 /// place when it is mapped later.
 @Test func aSurfaceKeepsItsSizeUnderPartOfALargerUpdate() throws {

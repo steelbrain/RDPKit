@@ -310,6 +310,7 @@ extension RDPClientConnection {
     ) throws -> [RDPPendingGraphicsUpdate] {
         var expanded: [RDPPendingGraphicsUpdate] = []
         var stagedIndices: [StagedVideoKey: Int] = [:]
+        var wholeCopies: Set<StagedVideoKey> = []
         // Where each surface's video is in `updates`, so a copy looks at its source's alone.
         var videoIndices: [UInt16: [Int]] = [:]
         for (index, update) in updates.enumerated() {
@@ -341,6 +342,9 @@ extension RDPClientConnection {
                     if let staged = stagedVideoCopy(of: video, sourceRect: copy.sourceRect, to: point, surfaceID: copy.destinationSurfaceID) {
                         stagedIndices[key] = expanded.count
                         expanded.append(.frame(staged))
+                        if copy.sourceRect.contains(RDPGFXRect16(video.destinationRect)) {
+                            wholeCopies.insert(key)
+                        }
                     }
                     continue
                 }
@@ -363,6 +367,13 @@ extension RDPClientConnection {
                     .boundedVideoRegions(within: first.destinationRect)
                 expanded[stagedIndex] = .frame(first)
             }
+        }
+        for (key, stagedIndex) in stagedIndices where !wholeCopies.contains(key) {
+            guard case let .frame(video) = updates[key.videoIndex], case var .frame(staged) = expanded[stagedIndex] else {
+                continue
+            }
+            staged.isPartOfVideo = isPart(staged, of: video)
+            expanded[stagedIndex] = .frame(staged)
         }
         return expanded
     }
@@ -788,12 +799,35 @@ private func stagedVideoCopy(
     }
     var staged = video
     staged.surfaceID = surfaceID
+    staged.stagingSurfaceID = video.surfaceID
     staged.surfaceRect = nil
     staged.mappedOutputRect = nil
     staged.windowMapping = nil
     staged.regionRects = regions
     staged.auxiliaryRegionRects = auxiliaryRegions
     return staged
+}
+
+/// Whether `staged`, copied out of `video`, lacks some of its regions.
+private func isPart(_ staged: RDPGraphicsFrameSnapshot, of video: RDPGraphicsFrameSnapshot) -> Bool {
+    let updateRect = RDPGFXRect16(video.destinationRect)
+    guard let whole = stagedVideoCopy(of: video, sourceRect: updateRect, surfaceID: staged.surfaceID) else {
+        return false
+    }
+    func lacks(_ regions: [RDPFrameRect], of wholeRegions: [RDPFrameRect]) -> Bool {
+        guard regions != wholeRegions else {
+            return false
+        }
+        // Servers copy each region by itself, or several in one. Cutting a thousand rectangles
+        // out of a thousand, for each of thousands of copies, would take minutes.
+        guard regions.count * wholeRegions.count <= 1 << 14 else {
+            return true
+        }
+        let left = wholeRegions.map(RDPGFXRect16.init).subtracting(regions.map(RDPGFXRect16.init), limit: 1 << 10)
+        return left?.isEmpty != true
+    }
+    return lacks(staged.regionRects, of: whole.regionRects)
+        || lacks(staged.auxiliaryRegionRects, of: whole.auxiliaryRegionRects)
 }
 
 private extension RDPFrameRect {

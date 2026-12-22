@@ -105,6 +105,14 @@ final class RDPDecodedVideoSurfaceCompositor {
         var data: Data
     }
 
+    /// Where a surface's video comes from: a stream of its own, or a staging surface's, whose
+    /// ID can name a new surface once it is deleted.
+    private struct VideoSource: Equatable {
+        var stagingSurfaceID: UInt16?
+        var destinationRect: RDPFrameRect
+        var isDeleted = false
+    }
+
     private struct DirectSurface {
         var width: Int
         var height: Int
@@ -124,9 +132,11 @@ final class RDPDecodedVideoSurfaceCompositor {
     private var surfaces: [UInt16: Surface] = [:]
     private var directSurfaces: [UInt16: DirectSurface] = [:]
     private var chromaEnhancedAVC444Surfaces = Set<UInt16>()
-    /// Surfaces holding pixels other codecs drew beside their video, as in Windows mixed
-    /// mode. Their decoded video is valid only inside each update's regions.
-    private var surfacesWithBitmapContent = Set<UInt16>()
+    /// Surfaces that show something else than their last decoded picture beside its regions:
+    /// what other codecs drew, as in Windows mixed mode, or what was there before when copies
+    /// brought only a part of the video, or video of another stream.
+    private var surfacesApartFromVideo = Set<UInt16>()
+    private var videoSources: [UInt16: VideoSource] = [:]
     /// Cache entries and ClearCodec glyphs the session's surface copies stored here.
     private var storedBlocks: [RDPGraphicsSurfaceCopy.Location: Surface] = [:]
     private var graphicsOutput: Surface?
@@ -151,7 +161,7 @@ final class RDPDecodedVideoSurfaceCompositor {
                 }
                 try materializeDirectSurface(surfaceID: frame.surfaceID)
                 let surface = merge(bitmap, regionRects: frame.regionRects, surfaceRect: frame.destinationRect, into: frame.surfaceID)
-                surfacesWithBitmapContent.insert(frame.surfaceID)
+                surfacesApartFromVideo.insert(frame.surfaceID)
                 return try windowPresentation(from: frame, mapping: mapping, surface: surface, regionRects: frame.regionRects)
             }
             if let outputRect = frame.graphicsOutputRect {
@@ -164,7 +174,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             if frame.graphicsOutputRect != nil, let bitmap, let surfaceRect = frame.surfaceRect {
                 try materializeDirectSurface(surfaceID: frame.surfaceID)
                 let surface = merge(bitmap, regionRects: frame.regionRects, surfaceRect: surfaceRect, into: frame.surfaceID)
-                surfacesWithBitmapContent.insert(frame.surfaceID)
+                surfacesApartFromVideo.insert(frame.surfaceID)
                 guard let mappedOutputRect = frame.mappedOutputRect else {
                     return try graphicsOutputPresentation(from: frame, displayedSurface: surface)
                 }
@@ -208,9 +218,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             return RDPDecodedFramePresentation(frame: frame, imageBuffer: decodedImageBuffer)
         }
 
-        if updateCoversSurface(frame, surfaceRect: surfaceRect) {
-            surfacesWithBitmapContent.remove(frame.surfaceID)
-        }
+        noteVideoSource(of: frame, surfaceRect: surfaceRect)
         let canPresentDirectly = !isUnmapped && canPresentDirectly(frame, surfaceRect: surfaceRect)
         recordAVC444ChromaUpdate(frame)
         if canPresentDirectly,
@@ -395,7 +403,7 @@ final class RDPDecodedVideoSurfaceCompositor {
         )
         change(&surface)
         surfaces[surfaceID] = surface
-        surfacesWithBitmapContent.insert(surfaceID)
+        surfacesApartFromVideo.insert(surfaceID)
         if let mapping = frame.windowMapping {
             return try windowPresentation(from: frame, mapping: mapping, surface: surface, regionRects: regions)
         }
@@ -422,7 +430,11 @@ final class RDPDecodedVideoSurfaceCompositor {
             surfaces[surfaceID] = nil
             directSurfaces[surfaceID] = nil
             chromaEnhancedAVC444Surfaces.remove(surfaceID)
-            surfacesWithBitmapContent.remove(surfaceID)
+            surfacesApartFromVideo.remove(surfaceID)
+            videoSources[surfaceID] = nil
+            for (id, source) in videoSources where source.stagingSurfaceID == surfaceID {
+                videoSources[id]?.isDeleted = true
+            }
         }
         for slot in frame.evictedCacheSlots {
             storedBlocks[.cacheSlot(slot)] = nil
@@ -515,8 +527,8 @@ final class RDPDecodedVideoSurfaceCompositor {
         _ frame: RDPGraphicsFrameSnapshot,
         surfaceRect: RDPFrameRect
     ) -> Bool {
-        // The whole decoded picture would cover what other codecs drew outside the regions.
-        guard !surfacesWithBitmapContent.contains(frame.surfaceID) else {
+        // The whole decoded picture would cover what the surface shows outside the regions.
+        guard !surfacesApartFromVideo.contains(frame.surfaceID) else {
             return false
         }
         guard frame.codecID == RDPGFXCodecID.avc444 || frame.codecID == RDPGFXCodecID.avc444v2 else {
@@ -533,6 +545,18 @@ final class RDPDecodedVideoSurfaceCompositor {
             return regionsCoverSurface(frame.regionRects, frame: frame, surfaceRect: surfaceRect)
         case nil:
             return false
+        }
+    }
+
+    /// Notes whether the surface still shows its video's whole picture with this update: it does
+    /// from an update of all of it on, while all that each later one changed comes here.
+    private func noteVideoSource(of frame: RDPGraphicsFrameSnapshot, surfaceRect: RDPFrameRect) {
+        let source = VideoSource(stagingSurfaceID: frame.stagingSurfaceID, destinationRect: frame.destinationRect)
+        let last = videoSources.updateValue(source, forKey: frame.surfaceID)
+        if updateCoversSurface(frame, surfaceRect: surfaceRect) {
+            surfacesApartFromVideo.remove(frame.surfaceID)
+        } else if frame.isPartOfVideo || (last ?? source) != source {
+            surfacesApartFromVideo.insert(frame.surfaceID)
         }
     }
 

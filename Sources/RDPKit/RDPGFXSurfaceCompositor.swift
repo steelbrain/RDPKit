@@ -1283,7 +1283,11 @@ final class RDPGFXSurfaceCompositor {
 /// parts its copy lacks.
 private typealias RDPGFXCopiedState = (decoded: [RDPGFXRect16], decodedIsExact: Bool, decoderLacks: [RDPGFXRect16]?)
 
-private extension RDPGFXRect16 {
+extension RDPGFXRect16 {
+    init(_ rect: RDPFrameRect) {
+        self.init(left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom)
+    }
+
     func contains(_ rect: RDPGFXRect16) -> Bool {
         left <= rect.left && top <= rect.top && right >= rect.right && bottom >= rect.bottom
     }
@@ -1293,7 +1297,7 @@ private extension RDPGFXRect16 {
     }
 }
 
-private extension [RDPGFXRect16] {
+extension [RDPGFXRect16] {
     /// These rectangles less `rect`; each one it cuts leaves up to four pieces. Built in one
     /// array, as the lists cut here run to a thousand rectangles and most are not cut.
     func subtracting(_ rect: RDPGFXRect16) -> [RDPGFXRect16] {
