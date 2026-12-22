@@ -326,6 +326,9 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         if isTLSClosedByServer {
             return RDPTransportError.closed
         }
+        if socket.isClosedByServer {
+            return error is IOError ? RDPTransportError.closed : error
+        }
         return socket.failure ?? error
     }
 

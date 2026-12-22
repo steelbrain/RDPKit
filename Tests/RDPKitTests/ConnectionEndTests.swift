@@ -114,6 +114,22 @@ func aDroppedConnectionIsReportedLost(route: TransportRoute, isFoundByAWrite: Bo
     #expect(connection.end().error is IOError)
 }
 
+/// A server that closed the connection resets it for what the client still sends, so the next
+/// write fails like one on a dropped connection. It is the server's close all the same.
+@Test(arguments: TransportRoute.allCases)
+func sendingAfterTheServerClosedIsStillItsClose(route: TransportRoute) throws {
+    let connection = try EstablishedConnection(route: route)
+    defer { connection.shutDown() }
+    try connection.whileClientWaits { closeSocket($0, resetting: false) } clientActs: { channel in
+        send(channel)
+        usleep(50_000)
+        send(channel)
+    }
+
+    let error = connection.end().error
+    #expect(isClose(error), "\(String(describing: error))")
+}
+
 /// How a connection ends that began to with a close_notify: the server's, then nothing more than
 /// what the names say, or only the gateway's.
 enum ConnectionClosing: CaseIterable, Sendable {

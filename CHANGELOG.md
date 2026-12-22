@@ -56,6 +56,8 @@
   gateway closed the socket at once, the connection was reset for what RDPKit
   still sent, such as its own answer to the close_notify, and the session
   could end as a lost connection.
+- A server that closed the connection is not taken for a lost connection
+  when RDPKit went on sending before it read that close.
 
 ### Additions
 
