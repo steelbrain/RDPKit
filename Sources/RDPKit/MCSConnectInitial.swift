@@ -37,12 +37,22 @@ struct RDPStaticVirtualChannel: Equatable, Sendable {
         options: ChannelOptions.initialized
             | ChannelOptions.encryptRDP
     )
+
+    /// RemoteApp ([MS-RDPERP] 2.2.2), with FreeRDP's options.
+    static let rail = RDPStaticVirtualChannel(
+        name: "rail",
+        options: ChannelOptions.initialized
+            | ChannelOptions.encryptRDP
+            | ChannelOptions.compressRDP
+            | ChannelOptions.showProtocol
+    )
 }
 
 enum ChannelOptions {
     static let initialized: UInt32 = 0x8000_0000
     static let encryptRDP: UInt32 = 0x4000_0000
     static let compressRDP: UInt32 = 0x0080_0000
+    static let showProtocol: UInt32 = 0x0020_0000
 }
 
 private enum ClientEarlyCapabilityFlags {
@@ -99,6 +109,9 @@ private enum ClientConnectionType {
 }
 
 extension MCSConnectInitialConfiguration {
+    /// clientBuild in Client Core Data, and buildNumber in a RemoteApp handshake.
+    static let clientBuild: UInt32 = 3790
+
     /// The layout this asks for, as Display Control would ask for it: ``monitorLayout``, or one
     /// primary monitor of the desktop, its width made even.
     var displayControlLayout: RDPMonitorLayout {
@@ -265,7 +278,7 @@ struct MCSConnectInitialPDU: Equatable, Sendable {
         body.appendLittleEndianUInt16(0xCA01)
         body.appendLittleEndianUInt16(0xAA03)
         body.appendLittleEndianUInt32(configuration.keyboard.layout.rawValue)
-        body.appendLittleEndianUInt32(3790)
+        body.appendLittleEndianUInt32(MCSConnectInitialConfiguration.clientBuild)
         body.append(Data(fixedUTF16LittleEndian: configuration.clientName, codeUnitCount: 16))
         body.appendLittleEndianUInt32(configuration.keyboard.type.rawValue)
         body.appendLittleEndianUInt32(configuration.keyboard.subType)

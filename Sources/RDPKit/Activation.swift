@@ -23,6 +23,8 @@ struct RDPDemandActivePDU: Equatable, Sendable {
     /// The session's desktop size from the Bitmap Capability Set ([MS-RDPBCGR] 2.2.7.1.2).
     var desktopWidth: UInt16?
     var desktopHeight: UInt16?
+    /// Nil without a Remote Programs and a Window List Capability Set ([MS-RDPERP] 2.2.1.1).
+    var remoteAppCapabilities: RDPRemoteAppCapabilities?
     var sessionID: UInt32?
 
     var sourceDescriptorText: String {
@@ -65,6 +67,8 @@ struct RDPDemandActivePDU: Equatable, Sendable {
         var serverInputFlags: UInt16?
         var serverVirtualChannelChunkSize: Int?
         var desktopSize: (width: UInt16, height: UInt16)?
+        var remoteProgramsLevel: UInt32?
+        var windowList: (level: UInt32, iconCacheSize: RDPRemoteAppIconCacheSize)?
         capabilitySets.reserveCapacity(capabilityCount)
         for _ in 0 ..< capabilityCount {
             guard capabilityCursor.remaining >= 4 else {
@@ -91,6 +95,20 @@ struct RDPDemandActivePDU: Equatable, Sendable {
                 var bitmapCursor = ByteCursor(capabilityData.dropFirst(8))
                 desktopSize = try (bitmapCursor.readLittleEndianUInt16(), bitmapCursor.readLittleEndianUInt16())
             }
+            if type == RDPCapabilitySetType.remotePrograms, capabilityData.count >= 4 {
+                var remoteProgramsCursor = ByteCursor(capabilityData)
+                remoteProgramsLevel = try remoteProgramsCursor.readLittleEndianUInt32()
+            }
+            if type == RDPCapabilitySetType.windowList, capabilityData.count >= 7 {
+                var windowListCursor = ByteCursor(capabilityData)
+                windowList = try (
+                    windowListCursor.readLittleEndianUInt32(),
+                    RDPRemoteAppIconCacheSize(
+                        caches: windowListCursor.readUInt8(),
+                        entries: windowListCursor.readLittleEndianUInt16()
+                    )
+                )
+            }
             capabilitySets.append(RDPCapabilitySetSummary(type: type, length: length))
         }
         guard capabilityCursor.remaining == 0 else {
@@ -105,6 +123,14 @@ struct RDPDemandActivePDU: Equatable, Sendable {
             throw RDPDecodeError.invalidDemandActivePDU
         }
 
+        var remoteAppCapabilities: RDPRemoteAppCapabilities?
+        if let remoteProgramsLevel, let windowList {
+            remoteAppCapabilities = RDPRemoteAppCapabilities(
+                supportLevel: remoteProgramsLevel,
+                windowSupportLevel: windowList.level,
+                iconCacheSize: windowList.iconCacheSize
+            )
+        }
         return RDPDemandActivePDU(
             channelID: indication.channelID,
             pduSource: pduSource,
@@ -115,6 +141,7 @@ struct RDPDemandActivePDU: Equatable, Sendable {
             serverVirtualChannelChunkSize: serverVirtualChannelChunkSize,
             desktopWidth: desktopSize?.width,
             desktopHeight: desktopSize?.height,
+            remoteAppCapabilities: remoteAppCapabilities,
             sessionID: sessionID
         )
     }
@@ -168,13 +195,16 @@ struct RDPClientConfirmActivePDU: Equatable, Sendable {
     var desktopHeight: UInt16
     var keyboard: RDPClientKeyboard
     var sourceDescriptor: Data
+    /// Set for a RemoteApp session alone.
+    var remoteApp: RDPRemoteAppCapabilities?
 
     init(
         shareID: UInt32,
         desktopWidth: UInt16 = 1280,
         desktopHeight: UInt16 = 720,
         keyboard: RDPClientKeyboard = RDPClientKeyboard(),
-        sourceDescriptor: Data = Data("RDPKit".utf8)
+        sourceDescriptor: Data = Data("RDPKit".utf8),
+        remoteApp: RDPRemoteAppCapabilities? = nil
     ) {
         precondition(!sourceDescriptor.isEmpty)
         precondition(sourceDescriptor.count <= Int(UInt16.max))
@@ -184,6 +214,7 @@ struct RDPClientConfirmActivePDU: Equatable, Sendable {
         self.desktopHeight = desktopHeight
         self.keyboard = keyboard
         self.sourceDescriptor = sourceDescriptor
+        self.remoteApp = remoteApp
     }
 
     var capabilitySets: [RDPCapabilitySetSummary] {
@@ -255,6 +286,23 @@ struct RDPClientConfirmActivePDU: Equatable, Sendable {
             capabilitySet(type: RDPCapabilitySetType.surfaceCommands, body: surfaceCommandsCapabilitySetBody()),
             capabilitySet(type: RDPCapabilitySetType.bitmapCodecs, body: bitmapCodecsCapabilitySetBody()),
             capabilitySet(type: RDPCapabilitySetType.frameAcknowledge, body: frameAcknowledgeCapabilitySetBody()),
+        ] + remoteAppCapabilitySets()
+    }
+
+    /// [MS-RDPERP] 2.2.1.1.1 and 2.2.1.1.2.
+    private func remoteAppCapabilitySets() -> [(type: UInt16, data: Data)] {
+        guard let remoteApp else {
+            return []
+        }
+        var remotePrograms = Data()
+        remotePrograms.appendLittleEndianUInt32(remoteApp.supportLevel)
+        var windowList = Data()
+        windowList.appendLittleEndianUInt32(remoteApp.windowSupportLevel)
+        windowList.appendUInt8(remoteApp.iconCacheSize.caches)
+        windowList.appendLittleEndianUInt16(remoteApp.iconCacheSize.entries)
+        return [
+            capabilitySet(type: RDPCapabilitySetType.remotePrograms, body: remotePrograms),
+            capabilitySet(type: RDPCapabilitySetType.windowList, body: windowList),
         ]
     }
 
@@ -533,6 +581,8 @@ enum RDPCapabilitySetType {
     static let glyphCache: UInt16 = 0x0010
     static let offscreenCache: UInt16 = 0x0011
     static let virtualChannel: UInt16 = 0x0014
+    static let remotePrograms: UInt16 = 0x0017
+    static let windowList: UInt16 = 0x0018
     static let multifragmentUpdate: UInt16 = 0x001A
     static let largePointer: UInt16 = 0x001B
     static let surfaceCommands: UInt16 = 0x001C
@@ -619,6 +669,10 @@ func rdpCapabilityName(_ type: UInt16) -> String {
         "bitmap-cache-v2"
     case 0x0014:
         "virtual-channel"
+    case RDPCapabilitySetType.remotePrograms:
+        "remote-programs"
+    case RDPCapabilitySetType.windowList:
+        "window-list"
     case 0x001A:
         "multifragment-update"
     case 0x001B:

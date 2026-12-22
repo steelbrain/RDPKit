@@ -218,6 +218,13 @@ public struct RDPConnectionReport: Encodable, Equatable, Sendable {
     public var rdpClipboardSentMessages: [RDPClipboardMessageSummary]?
     public var rdpAudioChannelID: UInt16?
     public var rdpAudioMessages: [RDPAudioMessageSummary]?
+    /// The server's build number from its RemoteApp handshake ([MS-RDPERP] 2.2.2.2); nil without
+    /// one.
+    public var rdpRemoteAppServerBuild: UInt32?
+    /// ``RDPRemoteAppSession/isEnhanced`` of a RemoteApp session.
+    public var rdpRemoteAppEnhanced: Bool?
+    /// The server's answers to launches, the latest last.
+    public var rdpRemoteAppLaunchResults: [RDPRemoteAppLaunchResult]?
     public var warnings: [RDPConnectionWarning]
     public var nextStage: String?
     /// Why the connection failed, in words, for diagnostics; `failure` says it for code.
@@ -338,6 +345,9 @@ public struct RDPConnectionReport: Encodable, Equatable, Sendable {
         rdpClipboardSentMessages: [RDPClipboardMessageSummary]? = nil,
         rdpAudioChannelID: UInt16? = nil,
         rdpAudioMessages: [RDPAudioMessageSummary]? = nil,
+        rdpRemoteAppServerBuild: UInt32? = nil,
+        rdpRemoteAppEnhanced: Bool? = nil,
+        rdpRemoteAppLaunchResults: [RDPRemoteAppLaunchResult]? = nil,
         warnings: [RDPConnectionWarning],
         nextStage: String? = nil,
         error: String? = nil,
@@ -458,6 +468,9 @@ public struct RDPConnectionReport: Encodable, Equatable, Sendable {
         self.rdpClipboardSentMessages = rdpClipboardSentMessages
         self.rdpAudioChannelID = rdpAudioChannelID
         self.rdpAudioMessages = rdpAudioMessages
+        self.rdpRemoteAppServerBuild = rdpRemoteAppServerBuild
+        self.rdpRemoteAppEnhanced = rdpRemoteAppEnhanced
+        self.rdpRemoteAppLaunchResults = rdpRemoteAppLaunchResults
         self.warnings = warnings
         self.nextStage = nextStage
         self.error = error
@@ -545,7 +558,8 @@ public enum RDPConnectionFailure: Encodable, Equatable, Sendable {
     /// The server closed the connection without saying why.
     case connectionClosed
     /// The server did not answer, or did not reach the next step of the
-    /// connection, within `RDPConnectionConfiguration.timeoutSeconds`.
+    /// connection, within `RDPConnectionConfiguration.timeoutSeconds`; or it did not start its
+    /// side of a RemoteApp session in the time `RDPConnectionConfiguration.remoteApp` gives it.
     case timedOut
     /// The run was cancelled.
     case cancelled
@@ -572,6 +586,12 @@ public enum RDPConnectionFailure: Encodable, Equatable, Sendable {
     /// that captures frames
     /// (`RDPConnectionConfiguration.graphicsFrameCaptureLimit`) times out with `timedOut`.
     case noFramePresented(framesReceived: Int, lastNotPresentedReason: String?)
+    /// ``RDPConnectionConfiguration/remoteApp`` is set, but the server does not offer RemoteApp
+    /// ([MS-RDPERP] 3.2.5.1.5). It may still offer a desktop.
+    case remoteAppNotSupported
+    /// The server could not start ``RDPConnectionConfiguration/remoteApp``, and the session had no
+    /// other window: `result` says why, such as a program its administrator has not published.
+    case remoteAppLaunch(result: RDPRemoteAppLaunchResult)
 }
 
 /// What came in place of the X.224 Connection Confirm.

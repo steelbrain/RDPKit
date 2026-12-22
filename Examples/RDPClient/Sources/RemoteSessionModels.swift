@@ -137,6 +137,10 @@ struct RDPSessionEndReason: Equatable {
             framesReceived == 0
                 ? ("The server sent no remote desktop in time.", false)
                 : ("RDPClient could not show the remote desktop in time.", false)
+        case .remoteAppNotSupported:
+            ("The server does not run RemoteApps.", false)
+        case .remoteAppLaunch:
+            ("The server could not start the program.", false)
         }
         return RDPSessionEndReason(
             kind: failure == .cancelled ? .cancelled : .failed,

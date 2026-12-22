@@ -65,6 +65,8 @@ struct RDPFastPathOutputUpdate: Equatable, Sendable {
         case surfaceCommands([RDPSurfaceCommand])
         case bitmap(RDPBitmapUpdate)
         case palette(RDPPaletteUpdate)
+        /// numberOrders and the orders, not decoded.
+        case orders(Data)
     }
 
     var updateCode: RDPFastPathUpdateCode
@@ -72,7 +74,7 @@ struct RDPFastPathOutputUpdate: Equatable, Sendable {
     var compressionFlags: UInt8?
     var updateData: Data
     /// Decoded body of a complete, uncompressed update; nil for fragments,
-    /// compressed payloads, Synchronize and Orders.
+    /// compressed payloads and Synchronize.
     private(set) var content: Content?
 
     var typeName: String {
@@ -118,6 +120,13 @@ struct RDPFastPathOutputUpdate: Equatable, Sendable {
             return nil
         }
         return update
+    }
+
+    var orders: Data? {
+        guard case let .orders(data) = content else {
+            return nil
+        }
+        return data
     }
 
     private init(
@@ -184,7 +193,7 @@ struct RDPFastPathOutputUpdate: Equatable, Sendable {
     private static func decodeContent(updateCode: RDPFastPathUpdateCode, updateData: Data) throws -> Content? {
         switch updateCode {
         case .orders:
-            return nil
+            return .orders(updateData)
         case .bitmap:
             return try .bitmap(RDPSlowPathGraphicsUpdate.parseBitmapPayload(updateData))
         case .palette:

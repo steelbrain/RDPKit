@@ -9,6 +9,11 @@ extension RDPClientConnection {
         guard let transport else {
             throw RDPConnectionError.receive("not connected")
         }
+        let remoteAppRemaining = remoteApp?.deadline.map { $0 - .now() }
+        if let remoteAppRemaining, remoteAppRemaining <= .zero {
+            try handleRemoteAppDeadline()
+            return
+        }
         var timeout = receiveTimeout
         if let phaseDeadline {
             let remaining = phaseDeadline - .now()
@@ -18,11 +23,15 @@ extension RDPClientConnection {
             }
             timeout = min(timeout ?? remaining, remaining)
         }
+        // The RemoteApp deadline, when it comes first, is looked at on the next turn.
+        let endsForRemoteApp = remoteAppRemaining.map { remaining in timeout.map { remaining < $0 } ?? true } ?? false
         let message: Data
         do {
-            message = try transport.receive(timeout: timeout)
+            message = try transport.receive(timeout: endsForRemoteApp ? remoteAppRemaining : timeout)
         } catch RDPTransportError.timedOut {
-            try handleReceiveTimeout()
+            if !endsForRemoteApp {
+                try handleReceiveTimeout()
+            }
             return
         } catch let error as RDPConnectionError {
             throw error
@@ -49,19 +58,28 @@ extension RDPClientConnection {
     /// `awaitingFrame` marks a milestone whose next step is a frame: a capture
     /// run waits for each, a live session only for its first, the first the
     /// `onGraphicsFrame` handler shows. Once a live session shows frames it
-    /// awaits nothing, and TCP keepalive notices a dead peer.
+    /// awaits nothing, and TCP keepalive notices a dead peer. A live RemoteApp
+    /// session awaits no frame: it has none to show until its program opens a
+    /// window. The server's RemoteApp handshake has a deadline of its own.
     func startPhase(awaitingFrame: Bool = false) {
-        phaseDeadline = awaitingFrame && targetFrameCount == nil && hasPresentedFrame
+        phaseDeadline = awaitingFrame && targetFrameCount == nil && !awaitsFirstFrame
             ? nil
             : .now() + .seconds(Int64(configuration.timeoutSeconds))
     }
 
-    /// Live sessions wait indefinitely once they show frames; TCP keepalive notices a dead peer.
+    /// A live session that has to show a frame soon to go on.
+    private var awaitsFirstFrame: Bool {
+        targetFrameCount == nil && !hasPresentedFrame && remoteApp == nil
+    }
+
+    /// Live sessions wait indefinitely once they show frames, and RemoteApp sessions once they
+    /// are activated; TCP keepalive notices a dead peer.
     private var receiveTimeout: TimeAmount? {
         if isTerminating {
             return .seconds(1)
         }
-        let waitsIndefinitely = targetFrameCount == nil && hasPresentedFrame && !isDeactivated
+        let isRunning = hasPresentedFrame || (remoteApp != nil && stage == .graphics)
+        let waitsIndefinitely = targetFrameCount == nil && isRunning && !isDeactivated
         return waitsIndefinitely ? nil : .seconds(Int64(configuration.timeoutSeconds))
     }
 
@@ -187,6 +205,7 @@ extension RDPClientConnection {
         if let saveSessionInfo = shareData.saveSessionInfo {
             if let notification = saveSessionInfo.logonNotification {
                 report.rdpLogonNotification = notification
+                awaitRemoteAppHandshake()
             }
             if let errorInfo = saveSessionInfo.logonErrorInfo {
                 report.rdpLogonErrorInfo = errorInfo
@@ -395,6 +414,7 @@ extension RDPClientConnection {
         stage = .confirmActive
         report.rdpDemandActiveShareID = demandActive.shareID
         report.rdpDemandActiveCapabilitySets = demandActive.capabilitySets
+        let remoteAppCapabilities = try remoteAppCapabilities(answering: demandActive)
         // The client confirms the desktop size the server set ([MS-RDPBCGR] 2.2.7.1.2). Windows 11
         // reactivates a session without RDPGFX at 11520x2160 for a Display Control layout of three
         // 3840x2160 monitors (observed live).
@@ -408,7 +428,8 @@ extension RDPClientConnection {
             shareID: demandActive.shareID,
             desktopWidth: desktopWidth,
             desktopHeight: desktopHeight,
-            keyboard: configuration.clientKeyboard
+            keyboard: configuration.clientKeyboard,
+            remoteApp: remoteAppCapabilities
         )
         let confirmActivePacket = confirmActive.encodedTPKT(userChannelID: userChannelID, ioChannelID: ioChannelID)
         report.rdpConfirmActiveRequestHex = confirmActivePacket.rdpHexString
@@ -453,6 +474,7 @@ extension RDPClientConnection {
     private func finishActivation(_ share: RDPActiveShare) {
         stage = .graphics
         startPhase(awaitingFrame: true)
+        awaitRemoteAppHandshake()
         guard let transport else {
             return
         }
@@ -550,7 +572,7 @@ extension RDPClientConnection {
                 return
             }
             // A live session that has shown nothing yet: it activated, but there is no desktop to see.
-            let failure: RDPConnectionFailure = targetFrameCount == nil && !hasPresentedFrame
+            let failure: RDPConnectionFailure = awaitsFirstFrame
                 ? .noFramePresented(framesReceived: framesHandedOver, lastNotPresentedReason: frameNotPresentedReason)
                 : .timedOut
             if graphicsChannelID != nil, graphicsCompositor == nil {
@@ -559,7 +581,7 @@ extension RDPClientConnection {
                     : "server did not confirm RDPGFX capabilities")
             }
             // Frames came, but the handler could show none of them.
-            if targetFrameCount == nil, !hasPresentedFrame, let frameNotPresentedReason {
+            if awaitsFirstFrame, let frameNotPresentedReason {
                 throw RDPConnectionError(
                     failure,
                     description: "graphics frame handler showed no frame within \(configuration.timeoutSeconds) seconds: "
@@ -579,9 +601,10 @@ extension RDPClientConnection {
         )
     }
 
-    /// Graphics flow: RDPGFX capabilities are confirmed, or a frame arrived without RDPGFX.
+    /// Graphics flow: RDPGFX capabilities are confirmed, or a frame arrived without RDPGFX. A
+    /// RemoteApp session runs from its handshake on, whether or not a window opened.
     private var graphicsOpened: Bool {
-        graphicsCompositor != nil || report.rdpGraphicsFirstFrame != nil
+        graphicsCompositor != nil || report.rdpGraphicsFirstFrame != nil || remoteApp?.session != nil
     }
 
     private var deactivatedMessage: String {

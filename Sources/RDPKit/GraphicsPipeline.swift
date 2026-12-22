@@ -539,6 +539,8 @@ extension RDPClientConnection {
                 try updatePrimarySurface { try primarySurface.process(bitmap) }
             } else if let palette = update.paletteUpdate {
                 primarySurface.updatePalette(palette)
+            } else if let orders = update.orders {
+                try handleDrawingOrders(orders, isSlowPath: false)
             }
         }
     }
@@ -550,7 +552,9 @@ extension RDPClientConnection {
             try updatePrimarySurface { try primarySurface.process(bitmap) }
         case let .palette(palette):
             primarySurface.updatePalette(palette)
-        case .orders, .synchronize:
+        case let .orders(orders):
+            try handleDrawingOrders(orders, isSlowPath: true)
+        case .synchronize:
             break
         }
     }

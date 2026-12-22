@@ -3202,6 +3202,115 @@ struct MockKRDPServerTests {
         #expect(confirmDelay.allSatisfy { (500 ..< 1_000).contains($0) })
         #expect(report.error == nil)
     }
+
+    // MARK: RemoteApp
+
+    @Test func remoteAppRunsItsProgramAndEndsWithoutAFrame() throws {
+        let events = Locked<[RDPRemoteAppEvent]>([])
+        let isEnhanced = Locked<Bool?>(nil)
+        let run = try runMock(.init(remoteApp: .init()), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: {
+            RDPSessionClient().run(
+                configuration: $0,
+                onRemoteAppReady: { session in isEnhanced.withLock { $0 = session.isEnhanced } },
+                onRemoteAppEvent: { event in events.withLock { $0.append(event) } }
+            )
+        })
+
+        var window = RDPRemoteAppWindow(id: 0x0003_0024)
+        window.showState = .normal
+        window.title = "Untitled - Notepad"
+        let result = RDPRemoteAppLaunchResult(program: "||Notepad", code: .success)
+        #expect(events.value == [
+            .launchCompleted(result),
+            .desktopMonitoringChanged(isMonitored: true),
+            .synchronizationBegan,
+            .windowCreated(window),
+            .synchronizationCompleted,
+            .windowDeleted(id: 0x0003_0024),
+        ])
+        #expect(isEnhanced.value == true)
+        #expect(run.report.status == "success")
+        #expect(run.report.failure == nil)
+        #expect(run.report.rdpRemoteTerminationErrorInfo == 0x0000_000C)
+        #expect(run.report.rdpRemoteAppEnhanced == true)
+        #expect(run.report.rdpRemoteAppServerBuild == 20_348)
+        #expect(run.report.rdpRemoteAppLaunchResults == [result])
+        #expect(run.report.warnings.isEmpty)
+        #expect(run.report.mcsStaticChannels?.map(\.name) == ["drdynvc", "rail"])
+        #expect(run.report.rdpConfirmActiveCapabilitySets?.suffix(2).map(\.type) == [0x17, 0x18])
+        let clientInfo = try #require(run.transcript.clientInfo)
+        #expect(clientInfo.littleEndianUInt32(at: 8) & 0x0200_8000 == 0x0200_8000)
+        #expect(run.transcript.remoteAppPDUs.map { $0.littleEndianUInt16(at: 0) }
+            == [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x01])
+    }
+
+    /// The mock sends no window until it has launched something, so nothing but the wait's end,
+    /// with nothing received, brings the launch.
+    @Test func remoteAppReconnectLaunchesOnceTheServerHasHadTimeToSendWindows() throws {
+        let run = try runMock(.init(remoteApp: .init()), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.timeoutSeconds = 1
+            $0.autoReconnectCookie = RDPAutoReconnectCookie(logonID: 1, arcRandomBits: Data(count: 16))
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        })
+        #expect(run.report.failure == nil)
+        #expect(run.report.rdpRemoteAppLaunchResults?.count == 1)
+    }
+
+    @Test func remoteAppLaunchFailureEndsTheRunAsSuch() throws {
+        let run = try runMock(.init(remoteApp: .init(launchCodes: [1, 3])), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        })
+        // Tried again once the server watches a desktop, and then refused for good.
+        let refused = RDPRemoteAppLaunchResult(program: "||Notepad", code: .notInAllowlist, systemError: 5)
+        #expect(run.report.failure == .remoteAppLaunch(result: refused))
+        #expect(run.report.rdpRemoteAppLaunchResults?.map(\.code) == [.hookNotLoaded, .notInAllowlist])
+    }
+
+    @Test func serverWithoutRemoteAppIsRefusedBeforeTheConfirmActive() throws {
+        let run = try runMock(.init(remoteApp: .init(isOffered: false)), {
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        })
+        #expect(run.report.failure == .remoteAppNotSupported)
+        #expect(run.report.stage == "rdp-confirm-active")
+        #expect(run.report.rdpConfirmActiveRequestHex == nil)
+        #expect(run.transcript.remoteAppPDUs.isEmpty)
+    }
+
+    @Test func redirectionKeepsRemoteAppAndStartsWithNoWindow() throws {
+        let events = Locked<[RDPRemoteAppEvent]>([])
+        let run = try runMock(.init(redirectionBehavior: .redirectFirstConnection, remoteApp: .init()), {
+            $0.graphicsFrameCaptureLimit = nil
+            $0.remoteApp = RDPRemoteApp(program: "||Notepad")
+        }, client: {
+            RDPSessionClient().run(configuration: $0, onRemoteAppEvent: { event in events.withLock { $0.append(event) } })
+        })
+        #expect(run.connectionCount == 2)
+        #expect(run.report.failure == nil)
+        #expect(run.transcript.remoteAppPDUs.filter { $0.littleEndianUInt16(at: 0) == 0x01 }.count == 2)
+        let windowEvents = events.value.compactMap { event in
+            switch event {
+            case .windowCreated: "created"
+            case .windowDeleted: "deleted"
+            default: nil
+            }
+        }
+        #expect(windowEvents == ["created", "deleted", "created", "deleted"])
+    }
+
+    /// The desktop's packets are what they were before RemoteApp.
+    @Test func desktopSessionSendsNothingOfRemoteApp() throws {
+        let run = try runMock()
+        #expect(run.report.mcsStaticChannels?.map(\.name) == ["drdynvc"])
+        #expect(run.report.rdpConfirmActiveCapabilitySets?.contains { [0x17, 0x18].contains($0.type) } == false)
+        #expect(run.report.rdpRemoteAppEnhanced == nil && run.report.rdpRemoteAppLaunchResults == nil)
+        let clientInfo = try #require(run.transcript.clientInfo)
+        #expect(clientInfo.littleEndianUInt32(at: 8) & 0x0200_8000 == 0)
+    }
 }
 
 // MARK: Helpers

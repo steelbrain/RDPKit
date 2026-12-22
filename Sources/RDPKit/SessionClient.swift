@@ -44,6 +44,8 @@ public struct RDPSessionClient: Sendable {
         onDynamicChannelOpen: RDPDynamicChannelOpenHandler? = nil,
         onDynamicChannelData: RDPDynamicChannelDataHandler? = nil,
         onDynamicChannelClose: RDPDynamicChannelCloseHandler? = nil,
+        onRemoteAppReady: RDPRemoteAppSessionHandler? = nil,
+        onRemoteAppEvent: RDPRemoteAppEventHandler? = nil,
         onClipboardReady: RDPClipboardSessionHandler? = nil,
         onClipboardText: RDPClipboardTextHandler? = nil,
         onClipboardContent: RDPClipboardContentHandler? = nil,
@@ -71,6 +73,8 @@ public struct RDPSessionClient: Sendable {
             onDynamicChannelOpen: onDynamicChannelOpen,
             onDynamicChannelData: onDynamicChannelData,
             onDynamicChannelClose: onDynamicChannelClose,
+            onRemoteAppReady: onRemoteAppReady,
+            onRemoteAppEvent: onRemoteAppEvent,
             onClipboardReady: onClipboardReady,
             onClipboardText: onClipboardText,
             onClipboardContent: onClipboardContent,
@@ -112,6 +116,8 @@ public struct RDPSessionClient: Sendable {
         onDynamicChannelOpen: RDPDynamicChannelOpenHandler? = nil,
         onDynamicChannelData: RDPDynamicChannelDataHandler? = nil,
         onDynamicChannelClose: RDPDynamicChannelCloseHandler? = nil,
+        onRemoteAppReady: RDPRemoteAppSessionHandler? = nil,
+        onRemoteAppEvent: RDPRemoteAppEventHandler? = nil,
         onClipboardReady: RDPClipboardSessionHandler? = nil,
         onClipboardText: RDPClipboardTextHandler? = nil,
         onClipboardContent: RDPClipboardContentHandler? = nil,
@@ -139,6 +145,8 @@ public struct RDPSessionClient: Sendable {
             onDynamicChannelOpen: onDynamicChannelOpen,
             onDynamicChannelData: onDynamicChannelData,
             onDynamicChannelClose: onDynamicChannelClose,
+            onRemoteAppReady: onRemoteAppReady,
+            onRemoteAppEvent: onRemoteAppEvent,
             onClipboardReady: onClipboardReady,
             onClipboardText: onClipboardText,
             onClipboardContent: onClipboardContent,
@@ -252,6 +260,7 @@ public struct RDPSessionClient: Sendable {
             // The user agreed to CredSSP below version 5 for the server they connected to, not for
             // one it passes them on to, which never answered the client before.
             nextConfiguration.legacyCredSSP = false
+            connection.deleteRemoteAppWindows()
             configuration = nextConfiguration
         }
     }

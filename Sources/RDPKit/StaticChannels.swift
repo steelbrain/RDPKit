@@ -1,8 +1,8 @@
 import Foundation
 
 /// Static virtual channels ([MS-RDPBCGR] 3.1.5.2). drdynvc errors end the
-/// session; an error on cliprdr, rdpsnd or rdpdr is recorded as a warning and
-/// affects only that channel.
+/// session; an error on cliprdr, rdpsnd, rdpdr or rail is recorded as a warning
+/// and affects only that channel.
 extension RDPClientConnection {
     func handleStaticChannel(_ indication: MCSSendDataIndicationPDU, name: String, packet: Data) throws {
         let isDynamicChannelTransport = name == RDPStaticVirtualChannel.drdynvc.name
@@ -64,6 +64,8 @@ extension RDPClientConnection {
             }
         case RDPStaticVirtualChannel.rdpdr.name:
             handleDeviceRedirection(payload)
+        case RDPStaticVirtualChannel.rail.name:
+            try handleRemoteApp(payload)
         default:
             break
         }

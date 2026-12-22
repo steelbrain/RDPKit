@@ -124,7 +124,8 @@ extension RDPClientConnection {
             credentials: configuration.clientInfoCredentials,
             passwordCookie: configuration.redirectionPasswordCookie,
             audioPlaybackEnabled: configuration.audioPlaybackEnabled,
-            autoReconnectCookie: configuration.autoReconnectCookie
+            autoReconnectCookie: configuration.autoReconnectCookie,
+            requestsRemoteApp: configuration.remoteApp != nil
         )
         report.rdpClientInfoCredentialsIncluded = clientInfo.credentialsIncluded
         let packet: Data
@@ -200,6 +201,12 @@ extension RDPClientConnection {
                     // Its events go out from the session loop, which the wake runs.
                     pendingEventHandler: transport.wake,
                     isCancelled: transport.pollCancellation
+                )
+            case RDPStaticVirtualChannel.rail.name:
+                remoteApp?.channelID = channelID
+                // orderLength bounds a PDU to 16 bits ([MS-RDPERP] 2.2.2.1).
+                staticChannelReassemblers[channelID] = RDPStaticVirtualChannelReassembler(
+                    maximumTotalLength: Int(UInt16.max)
                 )
             default:
                 break

@@ -125,6 +125,8 @@ final class MockKRDPServer: LoopbackTestServer {
         /// Whether the server sends bytes that are no TLS record before that close, which the
         /// client's TLS takes for an error: a connection lost rather than closed.
         var credSSPCloseSendsNonTLSBytes = false
+        /// Runs RemoteApps, with no graphics.
+        var remoteApp: MockRemoteAppBehavior?
         /// How the server answers the X.224 Connection Request, when not as an RDP server.
         var connectionRequestAnswer: MockKRDPForeignAnswer?
     }
@@ -361,6 +363,17 @@ enum MockKRDPRedirectionBehavior {
     case redirectLikeGnomeHandover
 }
 
+/// A server that runs RemoteApps ([MS-RDPERP]). A program it launches opens one window, which
+/// closes again, and the session ends with the user logged off; or, with
+/// `redirectFirstConnection`, the window is open when the server redirects the client.
+struct MockRemoteAppBehavior {
+    /// Whether the Demand Active has the Remote Programs and Window List capability sets.
+    var isOffered = true
+    /// The ExecResult of each launch in turn, the last one for those after it. Another desktop
+    /// comes up after RAIL_EXEC_E_HOOK_NOT_LOADED.
+    var launchCodes: [UInt16] = [0]
+}
+
 /// The one-time credentials and GUID of each `redirectLikeGnomeHandover` hand-over,
 /// counted from 1.
 enum MockGnomeHandover {
@@ -466,6 +479,8 @@ struct MockKRDPServerTranscript: Equatable, Sendable {
     var requestedProtocols: [UInt32] = []
     /// Each RDSTLS Authentication Request PDU, as sent.
     var rdSTLSAuthenticationRequests: [Data] = []
+    /// The PDUs on the rail channel, over every connection.
+    var remoteAppPDUs: [Data] = []
 }
 
 private enum MockKRDPConstants {
@@ -477,6 +492,7 @@ private enum MockKRDPConstants {
     static let clipboardChannelID: UInt16 = 1007
     static let deviceRedirectionChannelID: UInt16 = 1008
     static let audioChannelID: UInt16 = 1009
+    static let remoteAppChannelID: UInt16 = 1010
     static let shareID: UInt32 = 0x0001_03EE
     static let graphicsDynamicChannelID: UInt32 = 7
     static let displayControlDynamicChannelID: UInt32 = 17
@@ -901,6 +917,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     private var didReleaseGraphicsFrame = false
     private var credSSPServer: MockCredSSPServer?
     private var credSSPMessageCount = 0
+    private var remoteAppLaunchCount = 0
 
     init(
         options: MockKRDPServer.Options,
@@ -1008,6 +1025,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
                 MockKRDPFixtures.mcsConnectResponse(
                     clipboardEnabled: clipboardEnabled,
                     audioEnabled: options.audioEnabled,
+                    remoteAppEnabled: options.remoteApp != nil,
                     clientRequestedProtocols: clientRequestedProtocols
                 ),
                 context: context
@@ -1027,7 +1045,8 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             _ = try X224DataTPDU.unwrap(packet)
             let joinChannelIDs = MockKRDPFixtures.joinChannelIDs(
                 clipboardEnabled: clipboardEnabled,
-                audioEnabled: options.audioEnabled
+                audioEnabled: options.audioEnabled,
+                remoteAppEnabled: options.remoteApp != nil
             )
             write(MockKRDPFixtures.channelJoinConfirm(channelID: joinChannelIDs[index]), context: context)
             stage = index + 1 == joinChannelIDs.count ? .clientInfo : .channelJoin(index + 1)
@@ -1038,7 +1057,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             if options.autoDetectBehavior == .noReplyRequestOnly {
                 write(MockKRDPFixtures.autoDetectRequest(requestType: 0x1014), context: context)
                 write(MockKRDPFixtures.licenseValidClient(), context: context)
-                write(MockKRDPFixtures.demandActive(), context: context)
+                write(demandActive, context: context)
                 stage = .confirmActive
                 break
             }
@@ -1071,7 +1090,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             if options.licensingBehavior == .serverLicenseRequestThenNewLicense {
                 write(try MockKRDPFixtures.newLicense(answering: request.userData), context: context)
             }
-            write(MockKRDPFixtures.demandActive(), context: context)
+            write(demandActive, context: context)
             stage = .confirmActive
 
         case .clientLicenseInformation:
@@ -1098,7 +1117,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
                     break
                 }
             }
-            write(MockKRDPFixtures.demandActive(), context: context)
+            write(demandActive, context: context)
             stage = .confirmActive
 
         case .confirmActive:
@@ -1186,6 +1205,10 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
         }
     }
 
+    private var demandActive: Data {
+        MockKRDPFixtures.demandActive(offersRemoteApp: options.remoteApp?.isOffered == true)
+    }
+
     /// The certificate this connection serves.
     private var tlsContext: NIOSSLContext {
         options.keyEnciphermentOnlyCertificate && connectionIndex >= options.firstKeyEnciphermentOnlyConnection
@@ -1249,7 +1272,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             stage = .done
         case .validClientThenDemandActive, .validClientThenDemandActiveWithMonitorLayout:
             write(MockKRDPFixtures.licenseValidClient(), context: context)
-            write(MockKRDPFixtures.demandActive(), context: context)
+            write(demandActive, context: context)
             if options.licensingBehavior == .validClientThenDemandActiveWithMonitorLayout {
                 write(MockKRDPFixtures.monitorLayout(), context: context)
             }
@@ -1262,10 +1285,10 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             }
             write(MockKRDPFixtures.licenseValidClient(), context: context)
             write(MockKRDPFixtures.monitorLayout(echoing: clientMonitorData), context: context)
-            write(MockKRDPFixtures.demandActive(), context: context)
+            write(demandActive, context: context)
             stage = .confirmActive
         case .demandActiveOnly:
-            write(MockKRDPFixtures.demandActive(), context: context)
+            write(demandActive, context: context)
             stage = .confirmActive
         case .serverLicenseRequest:
             write(MockKRDPFixtures.serverLicenseRequest(), context: context)
@@ -1492,6 +1515,9 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     /// that belongs to the connection sequence.
     private func handleChannelTraffic(_ request: MockMCSSendDataRequest, context: ChannelHandlerContext) throws -> Bool {
         switch request.channelID {
+        case MockKRDPConstants.remoteAppChannelID:
+            try handleRemoteApp(completeStaticChannelPDU(request), context: context)
+            return true
         case MockKRDPConstants.ioChannelID:
             guard let shareData = try MockKRDPFixtures.clientShareDataPDU(from: request.userData) else {
                 return false
@@ -1526,6 +1552,40 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
         }
         maybeReleaseCompatibilityGraphicsFrame(context: context)
         return true
+    }
+
+    private func handleRemoteApp(_ staticPDU: RDPStaticVirtualChannelPDU, context: ChannelHandlerContext) throws {
+        guard let remoteApp = options.remoteApp,
+              staticPDU.flags & RDPStaticVirtualChannelFlags.showProtocol != 0
+        else {
+            throw MockKRDPServerError.invalidClientPDU
+        }
+        transcript.withLock { $0.remoteAppPDUs.append(staticPDU.payload) }
+        guard staticPDU.payload.littleEndianUInt16(at: 0) == RDPRemoteAppOrderType.execute else {
+            return
+        }
+        let code = remoteApp.launchCodes[min(remoteAppLaunchCount, remoteApp.launchCodes.count - 1)]
+        remoteAppLaunchCount += 1
+        write(MockKRDPFixtures.remoteAppLaunchResult(answering: staticPDU.payload, code: code), context: context)
+        if code == 1 {
+            write(MockKRDPFixtures.fastPathOrders([MockKRDPFixtures.desktopOrder(0x02)]), context: context)
+        }
+        guard code == 0 else {
+            return
+        }
+        write(MockKRDPFixtures.fastPathOrders([
+            MockKRDPFixtures.desktopOrder(0x0A),
+            MockKRDPFixtures.newWindowOrder(id: 0x0003_0024, title: "Untitled - Notepad"),
+            MockKRDPFixtures.desktopOrder(0x04),
+        ]), context: context)
+        if options.redirectionBehavior == .redirectFirstConnection, connectionIndex == options.redirectedConnection {
+            write(MockKRDPFixtures.serverRedirection(), context: context)
+            return
+        }
+        // The deletion captured in [MS-RDPERP] 4.1.1.2, in a slow-path update.
+        write(MockKRDPFixtures.slowPathOrders([Data([0x2E, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x21, 0x24, 0x00, 0x03, 0x00])]), context: context)
+        write(MockKRDPFixtures.setErrorInfo(0x0000_000C), context: context)
+        write(MockKRDPFixtures.disconnectProviderUltimatum(), context: context)
     }
 
     private func completeStaticChannelPDU(_ request: MockMCSSendDataRequest) throws -> RDPStaticVirtualChannelPDU {
@@ -1691,6 +1751,10 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
     private func sendFinalizationResponses(context: ChannelHandlerContext) {
         write(MockKRDPFixtures.controlGranted(), context: context)
         write(MockKRDPFixtures.fontMap(), context: context)
+        if options.remoteApp != nil {
+            write(MockKRDPFixtures.remoteAppHandshake(), context: context)
+            return
+        }
         if clipboardEnabled {
             write(MockKRDPFixtures.clipboardCapabilities(), context: context)
             write(MockKRDPFixtures.clipboardMonitorReady(), context: context)
@@ -1730,7 +1794,7 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             hasReactivated = true
             isAwaitingReactivation = true
             write(MockKRDPFixtures.deactivateAll(), context: context)
-            write(MockKRDPFixtures.demandActive(), context: context)
+            write(demandActive, context: context)
         default:
             if options.remoteClipboardHTML == nil,
                options.clipboardFiles.isEmpty || options.remoteClipboardText != nil || options.waitForCompatibilityTraffic
@@ -1790,7 +1854,11 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
 extension MockKRDPServerHandler: @unchecked Sendable {}
 
 private enum MockKRDPFixtures {
-    static func joinChannelIDs(clipboardEnabled: Bool, audioEnabled: Bool = false) -> [UInt16] {
+    static func joinChannelIDs(
+        clipboardEnabled: Bool,
+        audioEnabled: Bool = false,
+        remoteAppEnabled: Bool = false
+    ) -> [UInt16] {
         var channelIDs = [
             MockKRDPConstants.userChannelID,
             MockKRDPConstants.ioChannelID,
@@ -1802,6 +1870,9 @@ private enum MockKRDPFixtures {
         if audioEnabled {
             channelIDs.append(MockKRDPConstants.deviceRedirectionChannelID)
             channelIDs.append(MockKRDPConstants.audioChannelID)
+        }
+        if remoteAppEnabled {
+            channelIDs.append(MockKRDPConstants.remoteAppChannelID)
         }
         channelIDs.append(MockKRDPConstants.messageChannelID)
         return channelIDs
@@ -1834,6 +1905,7 @@ private enum MockKRDPFixtures {
     static func mcsConnectResponse(
         clipboardEnabled: Bool = false,
         audioEnabled: Bool = false,
+        remoteAppEnabled: Bool = false,
         clientRequestedProtocols: RDPSecurityProtocols = [.tls, .credSSP]
     ) -> Data {
         let domainParameters = Data([
@@ -1854,6 +1926,9 @@ private enum MockKRDPFixtures {
         if audioEnabled {
             channelIDs.append(MockKRDPConstants.deviceRedirectionChannelID)
             channelIDs.append(MockKRDPConstants.audioChannelID)
+        }
+        if remoteAppEnabled {
+            channelIDs.append(MockKRDPConstants.remoteAppChannelID)
         }
 
         var serverNetworkData = Data()
@@ -2211,10 +2286,10 @@ private enum MockKRDPFixtures {
         }
     }
 
-    static func demandActive() -> Data {
+    static func demandActive(offersRemoteApp: Bool = false) -> Data {
         let sourceDescriptor = Data("RDPKitMock".utf8)
         var capabilities = Data()
-        capabilities.appendLittleEndianUInt16(3)
+        capabilities.appendLittleEndianUInt16(offersRemoteApp ? 5 : 3)
         capabilities.appendLittleEndianUInt16(0)
         capabilities.appendLittleEndianUInt16(0x0001)
         capabilities.appendLittleEndianUInt16(4)
@@ -2223,6 +2298,9 @@ private enum MockKRDPFixtures {
         capabilities.appendLittleEndianUInt16(0x001E)
         capabilities.appendLittleEndianUInt16(8)
         capabilities.appendLittleEndianUInt32(2)
+        if offersRemoteApp {
+            capabilities.append(Data([0x17, 0x00, 0x08, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x18, 0x00, 0x0B, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x0C, 0x00]))
+        }
 
         var data = Data()
         data.appendLittleEndianUInt16(UInt16(18 + sourceDescriptor.count + capabilities.count))
@@ -2248,6 +2326,65 @@ private enum MockKRDPFixtures {
         data.appendLittleEndianUInt16(0)
         data.append(Data(repeating: 0, count: 80))
         return data
+    }
+
+    /// HandshakeEx with TS_RAIL_ORDER_HANDSHAKEEX_FLAGS_HIDEF.
+    static func remoteAppHandshake() -> Data {
+        staticVirtualChannelPacket(
+            Data([0x13, 0x00, 0x0C, 0x00, 0x7C, 0x4F, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00]),
+            channelID: MockKRDPConstants.remoteAppChannelID
+        )
+    }
+
+    /// The Server Execute Result PDU for a Client Execute PDU, whose program it repeats.
+    static func remoteAppLaunchResult(answering execute: Data, code: UInt16) -> Data {
+        let programByteCount = execute.littleEndianUInt16(at: 6)
+        var body = Data()
+        body.appendLittleEndianUInt16(execute.littleEndianUInt16(at: 4))
+        body.appendLittleEndianUInt16(code)
+        body.appendLittleEndianUInt32(code == 0 ? 0 : 5)
+        body.appendLittleEndianUInt16(0)
+        body.appendLittleEndianUInt16(programByteCount)
+        body.append(execute.dropFirst(12).prefix(Int(programByteCount)))
+        return staticVirtualChannelPacket(
+            RDPRemoteAppClientPDU.encoded(RDPRemoteAppOrderType.executeResult, body),
+            channelID: MockKRDPConstants.remoteAppChannelID
+        )
+    }
+
+    /// An Actively Monitored Desktop order ([MS-RDPERP] 2.2.1.3.3.2.1) with these flags.
+    static func desktopOrder(_ flags: UInt8) -> Data {
+        Data([0x2E, 0x07, 0x00, flags, 0x00, 0x00, 0x04])
+    }
+
+    /// A New Window order ([MS-RDPERP] 2.2.1.3.1.2.1) with a ShowState and a title.
+    static func newWindowOrder(id: UInt32, title: String) -> Data {
+        let title = utf16LittleEndian(title)
+        var data = Data([0x2E])
+        data.appendLittleEndianUInt16(UInt16(14 + title.count))
+        data.appendLittleEndianUInt32(0x1100_0014)
+        data.appendLittleEndianUInt32(id)
+        data.appendUInt8(0x05)
+        data.appendLittleEndianUInt16(UInt16(title.count))
+        return data + title
+    }
+
+    /// A fast-path Orders update ([MS-RDPEGDI] 2.2.2.2).
+    static func fastPathOrders(_ orders: [Data]) -> Data {
+        var data = Data()
+        data.appendLittleEndianUInt16(UInt16(orders.count))
+        orders.forEach { data.append($0) }
+        return fastPathPointerUpdate(updateCode: 0x0, data: data)
+    }
+
+    /// A slow-path Orders update ([MS-RDPEGDI] 2.2.2.1).
+    static func slowPathOrders(_ orders: [Data]) -> Data {
+        var data = Data()
+        for field in [0, 0xABAB, UInt16(orders.count), 0xCDCD] {
+            data.appendLittleEndianUInt16(field)
+        }
+        orders.forEach { data.append($0) }
+        return shareDataPacket(pduType2: 0x02, payload: data)
     }
 
     static func serverSynchronize() -> Data {

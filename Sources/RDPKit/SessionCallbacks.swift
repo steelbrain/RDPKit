@@ -52,6 +52,15 @@ public typealias RDPDynamicChannelDataHandler = @Sendable (_ session: RDPDynamic
 /// RDP connection ends while the channel is still open. Not called for client-initiated
 /// ``RDPDynamicChannelSession/close()``.
 public typealias RDPDynamicChannelCloseHandler = @Sendable (RDPDynamicChannelSession) -> Void
+/// Called once the server of a ``RDPConnectionConfiguration/remoteApp`` session is ready to run
+/// programs, just before that program is launched, so what the handler sends goes first: this
+/// device's work area above all (``RDPRemoteAppSystemParameter/workArea(_:)``). The session lasts
+/// as long as its connection, deactivation-reactivations included; one a Server Redirection leads
+/// to brings another. Events for the windows of a session reconnected to can come before it.
+public typealias RDPRemoteAppSessionHandler = @Sendable (RDPRemoteAppSession) -> Void
+/// Receives what happens to a RemoteApp session's windows, notification icons and launches, in
+/// the order the server sends it.
+public typealias RDPRemoteAppEventHandler = @Sendable (RDPRemoteAppEvent) -> Void
 public typealias RDPClipboardSessionHandler = @Sendable (RDPClipboardSession) -> Void
 /// Receives the text of a remote copy, with the copy's number, which is higher than that of
 /// every copy, local or remote, before it: an application that hands the copy to another
@@ -134,6 +143,8 @@ struct RDPSessionCallbacks {
     var onDynamicChannelOpen: RDPDynamicChannelOpenHandler?
     var onDynamicChannelData: RDPDynamicChannelDataHandler?
     var onDynamicChannelClose: RDPDynamicChannelCloseHandler?
+    var onRemoteAppReady: RDPRemoteAppSessionHandler?
+    var onRemoteAppEvent: RDPRemoteAppEventHandler?
     var onClipboardReady: RDPClipboardSessionHandler?
     var onClipboardText: RDPClipboardTextHandler?
     var onClipboardContent: RDPClipboardContentHandler?

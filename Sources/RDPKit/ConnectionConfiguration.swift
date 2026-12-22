@@ -165,6 +165,20 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// `onDynamicChannelData`, and `onDynamicChannelClose` on ``RDPSessionClient``. Built-in
     /// channels (RDPGFX, DisplayControl, Audio) are always handled by RDPKit directly.
     public var customDynamicChannels: Set<String>
+    /// Makes the session a RemoteApp session that starts this program: the server sends the
+    /// program's windows in place of a desktop ([MS-RDPERP]), which `onRemoteAppEvent` describes.
+    /// Nil, the default, asks for a desktop.
+    ///
+    /// The session ends with ``RDPConnectionFailure/remoteAppNotSupported`` on a server that runs
+    /// no RemoteApps, and with ``RDPConnectionFailure/remoteAppLaunch(result:)`` when the program
+    /// cannot start. The server has 30 seconds, or ``timeoutSeconds`` when that is longer, to
+    /// start its side once the session activates, and again once the user has logged on; without
+    /// Network Level Authentication, as long as it shows its logon screen. A live session then
+    /// waits for the program's windows for as long as they take. With ``autoReconnectCookie``
+    /// set, the program is launched only if the server has no window of it left.
+    public var remoteApp: RDPRemoteApp?
+    /// What the app does itself with a RemoteApp session's windows; none by default.
+    public var remoteAppFeatures: RDPRemoteAppFeatures = []
     public var redirectionRoutingToken: Data?
     public var redirectionSessionID: UInt32?
     public var redirectionPasswordCookie: Data?
@@ -222,7 +236,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         sharedDrives: [RDPSharedDrive] = [],
         clientName: String = "RDPKIT",
         webSocketTransport: RDPWebSocketTransportConfiguration? = nil,
-        customDynamicChannels: Set<String> = []
+        customDynamicChannels: Set<String> = [],
+        remoteApp: RDPRemoteApp? = nil
     ) {
         self.host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         self.port = port
@@ -253,6 +268,7 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         self.clientName = Self.validClientName(clientName)
         self.webSocketTransport = webSocketTransport
         self.customDynamicChannels = customDynamicChannels
+        self.remoteApp = remoteApp
         self.redirectionRoutingToken = nil
         self.redirectionSessionID = nil
         self.redirectionPasswordCookie = nil
@@ -289,7 +305,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         sharedDrives: [RDPSharedDrive] = [],
         clientName: String = "RDPKIT",
         webSocketTransport: RDPWebSocketTransportConfiguration? = nil,
-        customDynamicChannels: Set<String> = []
+        customDynamicChannels: Set<String> = [],
+        remoteApp: RDPRemoteApp? = nil
     ) {
         self.init(
             host: target.host,
@@ -321,7 +338,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
             sharedDrives: sharedDrives,
             clientName: clientName,
             webSocketTransport: webSocketTransport,
-            customDynamicChannels: customDynamicChannels
+            customDynamicChannels: customDynamicChannels,
+            remoteApp: remoteApp
         )
     }
 
@@ -414,6 +432,9 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
             // a "fake" rdpsnd for drives). With audio off, INFO_NOAUDIOPLAYBACK keeps the
             // server from sending audio on it.
             channels.append(.rdpsnd)
+        }
+        if remoteApp != nil {
+            channels.append(.rail)
         }
         return channels
     }

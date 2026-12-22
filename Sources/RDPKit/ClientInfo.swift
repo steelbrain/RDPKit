@@ -21,6 +21,9 @@ struct RDPClientInfoPDU: Equatable, Sendable {
     var audioPlaybackEnabled: Bool
     /// Asks the server to reconnect to the cookie's session ([MS-RDPBCGR] 5.5).
     var autoReconnectCookie: RDPAutoReconnectCookie?
+    /// Asks for a RemoteApp session, Enhanced RemoteApp where the server has it
+    /// ([MS-RDPERP] 3.2.5.1.3).
+    var requestsRemoteApp: Bool
 
     init(
         credentials: RDPCredentials?,
@@ -28,7 +31,8 @@ struct RDPClientInfoPDU: Equatable, Sendable {
         clientAddress: String = "0.0.0.0",
         clientDirectory: String = "RDPKit",
         audioPlaybackEnabled: Bool = false,
-        autoReconnectCookie: RDPAutoReconnectCookie? = nil
+        autoReconnectCookie: RDPAutoReconnectCookie? = nil,
+        requestsRemoteApp: Bool = false
     ) {
         self.credentials = credentials
         self.passwordCookie = passwordCookie
@@ -36,6 +40,7 @@ struct RDPClientInfoPDU: Equatable, Sendable {
         self.clientDirectory = clientDirectory
         self.audioPlaybackEnabled = audioPlaybackEnabled
         self.autoReconnectCookie = autoReconnectCookie
+        self.requestsRemoteApp = requestsRemoteApp
     }
 
     var credentialsIncluded: Bool {
@@ -141,6 +146,9 @@ struct RDPClientInfoPDU: Equatable, Sendable {
         if !audioPlaybackEnabled {
             flags |= RDPClientInfoFlags.noAudioPlayback
         }
+        if requestsRemoteApp {
+            flags |= RDPClientInfoFlags.remoteApp | RDPClientInfoFlags.enhancedRemoteApp
+        }
         return flags
     }
 
@@ -158,8 +166,10 @@ private enum RDPClientInfoFlags {
     static let logonNotify: UInt32 = 0x0000_0040
     static let enableWindowsKey: UInt32 = 0x0000_0100
     static let forceEncryptedClientToServerPDU: UInt32 = 0x0000_4000
+    static let remoteApp: UInt32 = 0x0000_8000
     static let mouseHasWheel: UInt32 = 0x0002_0000
     static let noAudioPlayback: UInt32 = 0x0008_0000
+    static let enhancedRemoteApp: UInt32 = 0x0200_0000
 }
 
 /// Field sizes in bytes, terminator included ([MS-RDPBCGR] 2.2.1.11.1.1).
