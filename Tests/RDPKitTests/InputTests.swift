@@ -219,15 +219,18 @@ func inputSessionQueuesLaterSendsBehindThePauseAfterAlt(serverInputFlags: UInt16
     #expect(try input.wrote([], after: 19))
     #expect(try input.wrote([[down(f4)], [up(f4), .pointerMove(x: 3, y: 4)]], after: 1))
 
+    // Alt let go and pressed again is a new press.
     input.session.send(up(leftAlt))
-    input.session.send(down(leftAlt))
+    input.session.send([down(leftAlt), down(f4)])
     #expect(try input.wrote([[up(leftAlt)], [down(leftAlt)]]))
-    #expect(try input.wrote([], after: 50))
-    input.session.send([down(f4), up(f4)])
-    #expect(try input.wrote([[down(f4), up(f4)]]))
+    #expect(try input.wrote([], after: 49))
+    #expect(try input.wrote([[down(f4)]], after: 1))
+    input.session.send(up(f4))
+    #expect(try input.wrote([[up(f4)]]))
 }
 
-/// Only an Alt that was up pauses: not one held, repeated or released, and no other modifier.
+/// Only an Alt that was up pauses: not one held, repeated or released, and no other modifier. A
+/// repeat, which KBDFLAGS_DOWN flags, says the key was down even if this session never pressed it.
 @Test(arguments: fastAndSlowPath)
 func inputSessionSendsAtOnceWithoutANewlyPressedAlt(serverInputFlags: UInt16) throws {
     let input = try SentInput(serverInputFlags: serverInputFlags)
@@ -247,6 +250,10 @@ func inputSessionSendsAtOnceWithoutANewlyPressedAlt(serverInputFlags: UInt16) th
     ]
     input.session.send(withAltHeld)
     #expect(try input.wrote([withAltHeld]))
+
+    let repeated: [RDPSlowPathInputEvent] = [.keyboard(scancode: rightAlt, isReleased: false, wasDown: true), down(f4)]
+    input.session.send(repeated)
+    #expect(try input.wrote([repeated]))
 }
 
 /// A Synchronize sets the server's keys up ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5), so an Alt pressed
@@ -258,11 +265,13 @@ func inputSessionPausesAfterAnAltPressedAgainOrWithAnother(serverInputFlags: UIn
     #expect(try input.wrote([[down(leftAlt)]], after: 50))
 
     input.session.send([.synchronize(toggleFlags: .numLock), down(leftAlt), down(rightAlt), down(f4)])
+    input.session.send(up(f4))
 
     #expect(try input.wrote([[.synchronize(toggleFlags: .numLock), down(leftAlt)]]))
     #expect(try input.wrote([[down(rightAlt)]], after: 50))
     #expect(try input.wrote([], after: 49))
-    #expect(try input.wrote([[down(f4)]], after: 1))
+    // The rest of the call the second Alt split still goes ahead of the call after it.
+    #expect(try input.wrote([[down(f4)], [up(f4)]], after: 1))
 }
 
 /// Input still waiting behind an Alt when the server deactivates the session is dropped
@@ -283,6 +292,7 @@ func inputSessionDropsInputWaitingBehindAltOnceDeactivatedOrClosed(serverInputFl
 }
 
 private let leftControl = RDPKeyboardScancode(code: 0x1D)
+private let leftShift = RDPKeyboardScancode(code: 0x2A)
 
 /// A chord cut off by a Deactivate All in its pause leaves Ctrl and Alt down on the server, and an
 /// application that sends whole chords holds nothing it could release. The next session releases
@@ -327,7 +337,8 @@ func inputSessionPassesOnReleasesThatComeThroughAnEarlierOne(serverInputFlags: U
     let input = try SentInput(serverInputFlags: serverInputFlags)
     let release = RDPSlowPathInputEvent.pointerButton(button: .left, isDown: false, x: 5, y: 6)
     let pressed: [RDPSlowPathInputEvent] = [
-        .pointerButton(button: .left, isDown: true, x: 3, y: 4), .unicode(codeUnit: 0x40, isReleased: false), down(leftControl), down(f4),
+        .pointerButton(button: .left, isDown: true, x: 3, y: 4), .unicode(codeUnit: 0x40, isReleased: false),
+        down(leftControl), down(leftShift), down(f4),
     ]
     input.session.send(pressed)
     #expect(try input.wrote([pressed]))
@@ -341,12 +352,22 @@ func inputSessionPassesOnReleasesThatComeThroughAnEarlierOne(serverInputFlags: U
     third.send(down(f4))
     #expect(try input.wrote([[down(f4)]]))
 
+    third.send(down(leftAlt))
+    #expect(try input.wrote([[down(leftAlt)]]))
     input.session.send([release, up(f4), .pointerMove(x: 5, y: 6)])
     input.session.send(release)
-    #expect(try input.wrote([[release]]))
-    third.send(.synchronize(toggleFlags: .numLock))
+    #expect(try input.wrote([[release]], after: 50))
+
+    // One that waits behind an Alt as the server deactivates that session too goes on again.
+    third.send([up(leftAlt), down(leftAlt)])
     input.session.send(up(leftControl))
-    #expect(try input.wrote([[.synchronize(toggleFlags: .numLock)]]))
+    #expect(try input.wrote([[up(leftAlt), down(leftAlt)]]))
+    let fourth = input.session(replacing: third)
+    #expect(try input.wrote([[up(leftControl)]]))
+
+    fourth.send(.synchronize(toggleFlags: .numLock))
+    input.session.send(up(leftShift))
+    #expect(try input.wrote([[.synchronize(toggleFlags: .numLock)]], after: 100))
 }
 
 /// A client that disconnects during the pause still sends what it had sent before, without it.
