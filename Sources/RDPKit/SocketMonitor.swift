@@ -8,7 +8,7 @@ final class RDPSocketMonitor: ChannelDuplexHandler {
     typealias InboundIn = NIOAny
     typealias OutboundIn = NIOAny
 
-    /// The socket error a write met first.
+    /// The socket error a read or a write met first.
     private(set) var failure: IOError?
     /// Whether the server had closed its end before a write.
     private(set) var isClosedByServer = false
@@ -28,6 +28,15 @@ final class RDPSocketMonitor: ChannelDuplexHandler {
         isFlushing = true
         context.flush()
         isFlushing = wasFlushing
+    }
+
+    /// TLS hands on what it decrypted once a round of reads completes, which SwiftNIO does not
+    /// say of a round that ends in an error: without it the server's last messages, read just
+    /// before a reset, would be lost.
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        failure = failure ?? error as? IOError
+        context.fireChannelReadComplete()
+        context.fireErrorCaught(error)
     }
 
     /// Asks the socket before it is written to, as a write to a broken one fails with EPIPE

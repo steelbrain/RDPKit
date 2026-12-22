@@ -61,7 +61,8 @@
 - Messages the server sent before the connection ended are no longer lost
   when a send finds it ended, such as the server's reason for ending the
   session. They were when RDPKit had stopped reading, with 64 messages
-  waiting or more data to send than the connection took.
+  waiting or more data to send than the connection took, or when it read
+  them together with the socket's error.
 
 ### Additions
 

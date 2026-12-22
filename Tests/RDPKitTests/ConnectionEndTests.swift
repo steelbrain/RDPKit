@@ -253,3 +253,38 @@ private final class AnswerAwaiter: ChannelInboundHandler {
     let error = connection.end().error
     #expect(isClose(error), "\(String(describing: error))")
 }
+
+/// Has each read fill its buffer, so that a round of reads goes on until the socket is empty or
+/// its connection broken.
+private struct OneByteAllocator: RecvByteBufferAllocator {
+    func buffer(allocator: ByteBufferAllocator) -> ByteBuffer {
+        allocator.buffer(capacity: 1)
+    }
+
+    /// Whether the next buffer may be larger, which keeps SwiftNIO from reusing a larger one it has.
+    func record(actualReadBytes _: Int) -> Bool {
+        true
+    }
+}
+
+/// Messages read just before a reset are handed on, even when the reset ends the round of reads
+/// that brought them: TLS holds what it decrypted until a round completes.
+@Test(arguments: TransportRoute.allCases)
+func aResetLosesNoMessageReadBeforeIt(route: TransportRoute) throws {
+    let connection = try EstablishedConnection(route: route)
+    defer { connection.shutDown() }
+    let channel = connection.transport.channel
+    try channel.setOption(.recvAllocator, value: OneByteAllocator()).wait()
+    try channel.setOption(.maxMessagesPerRead, value: 1_000_000).wait()
+    // The next read still takes a buffer that SwiftNIO has left from before.
+    connection.server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+    _ = try connection.transport.receive(timeout: .seconds(10))
+    try connection.whileClientWaits { server in
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        closeSocket(server, resetting: true)
+    }
+
+    let end = connection.end()
+    #expect(end.messageCount == 1)
+    #expect((end.error as? IOError)?.errnoCode == ECONNRESET, "\(String(describing: end.error))")
+}
