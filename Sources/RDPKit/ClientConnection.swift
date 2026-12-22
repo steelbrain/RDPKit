@@ -369,13 +369,21 @@ final class RDPClientConnection {
     }
 
     private func fail(_ error: Error) {
-        transport?.close()
+        defer {
+            transport?.close()
+        }
         guard report.error == nil else {
             return
         }
         let error = connectionError(error)
         report.error = error.description
         report.failure = error.failure
+        // Input the application sent before this still goes out, so no key stays down there. The
+        // ultimatum goes only when the application ended the session, by cancelling or by throwing
+        // from `onGraphicsFrame`: the only reason a client may give is rn-user-requested, for a
+        // disconnection the user asked for, while a connection whose data is wrong is just dropped
+        // ([MS-RDPBCGR] 1.3.1.4.1, 3.1.5.1.1, 3.2.5.2), as is one that timed out.
+        transport?.disconnect(sendingUltimatum: error.failure == .cancelled || error.failure == .graphicsFrameHandler)
     }
 
     /// `error` as the `RDPConnectionError` that `connect` throws and the report

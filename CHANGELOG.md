@@ -29,6 +29,11 @@
   without a new Alt press, does not wait, and disconnecting sends what still
   waits first. Thanks to @BrooklynBanana for reporting it and finding the fix
   (#21).
+- A run that `shouldCancel` cancels, or that a throwing `onGraphicsFrame`
+  ends, sends the Disconnect Provider Ultimatum before it closes the
+  connection ([MS-RDPBCGR] 1.3.1.4.1), as one that
+  `RDPConnectionCancellation` cancels does. A timeout or a protocol error
+  still closes without it.
 
 ### Additions
 

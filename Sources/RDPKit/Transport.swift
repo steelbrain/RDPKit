@@ -730,20 +730,25 @@ final class RDPTransport {
     /// Ends the session from this side: input still waiting behind an Alt and,
     /// once the MCS domain is joined, the Disconnect Provider Ultimatum with
     /// rn-user-requested go out before the connection closes
-    /// ([MS-RDPBCGR] 1.3.1.4.1, 3.1.5.1.1).
-    func disconnect() {
-        Self.disconnect(channel, duties: disconnectDuties)
+    /// ([MS-RDPBCGR] 1.3.1.4.1, 3.1.5.1.1). Without `sendingUltimatum`, for an end
+    /// the user did not ask for, only the input does.
+    func disconnect(sendingUltimatum: Bool = true) {
+        Self.disconnect(channel, duties: disconnectDuties, sendingUltimatum: sendingUltimatum)
     }
 
-    private static func disconnect(_ channel: Channel, duties: NIOLoopBoundBox<RDPDisconnectDuties>) {
+    private static func disconnect(
+        _ channel: Channel,
+        duties: NIOLoopBoundBox<RDPDisconnectDuties>,
+        sendingUltimatum: Bool = true
+    ) {
         channel.eventLoop.execute {
             duties.value.inputSession?.sendWaitingEventsBeforeDisconnect()
             duties.value.inputSession = nil
-            if duties.value.owesUltimatum {
-                duties.value.owesUltimatum = false
+            if sendingUltimatum, duties.value.owesUltimatum {
                 let packet = MCSDisconnectProviderUltimatumPDU.userRequested.encodedTPKT()
                 channel.writeAndFlush(channel.allocator.buffer(bytes: packet), promise: nil)
             }
+            duties.value.owesUltimatum = false
             channel.close(promise: nil)
         }
     }
@@ -785,7 +790,7 @@ final class RDPTransport {
         var buffer = channel.allocator.buffer(capacity: packet.count)
         buffer.writeBytes(packet)
         do {
-            try Self.wait(for: channel.writeAndFlush(buffer), callbacks: callbacks, onCancel: disconnect)
+            try Self.wait(for: channel.writeAndFlush(buffer), callbacks: callbacks, onCancel: { disconnect() })
         } catch let error as RDPConnectionError {
             throw error
         } catch {
@@ -971,7 +976,7 @@ final class RDPTransport {
             timeout.cancel()
         }
         do {
-            try Self.wait(for: handshake.futureResult, callbacks: callbacks, onCancel: disconnect)
+            try Self.wait(for: handshake.futureResult, callbacks: callbacks, onCancel: { disconnect() })
         } catch let error as RDPConnectionError {
             throw error
         } catch RDPTransportError.closed {

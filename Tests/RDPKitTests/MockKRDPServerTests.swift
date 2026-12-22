@@ -1487,6 +1487,99 @@ struct MockKRDPServerTests {
         #expect(run.transcript.disconnectUltimatumReasons == [3])
     }
 
+    /// How a run ends from the client's side, other than by `RDPConnectionCancellation`.
+    enum ClientEnding: CaseIterable {
+        case polledCancellation
+        case throwingFrameHandler
+        case timeout
+        case protocolError
+
+        var graphicsBehavior: MockKRDPGraphicsBehavior {
+            switch self {
+            case .polledCancellation, .throwingFrameHandler: .sendFirstFrame
+            case .timeout: .stallAfterFragmentedCapsConfirm
+            case .protocolError: .sendInvalidGraphicsPDU
+            }
+        }
+
+        var failure: RDPConnectionFailure {
+            switch self {
+            case .polledCancellation: .cancelled
+            case .throwingFrameHandler: .graphicsFrameHandler
+            case .timeout: .timedOut
+            case .protocolError: .protocolViolation
+            }
+        }
+    }
+
+    /// Every ending from the client's side sends the input still waiting behind an Alt. Only one
+    /// the application asked for sends the Disconnect Provider Ultimatum, whose one reason a
+    /// client may give is rn-user-requested ([MS-RDPBCGR] 3.1.5.1.1).
+    @Test(arguments: ClientEnding.allCases)
+    func everyEndingFromTheClientSendsWaitingInput(ending: ClientEnding) throws {
+        let hasSentInput = Locked(false)
+        let run = try runMock(
+            // The stall is after a compressed Data First, which a version 3 channel takes.
+            .init(graphicsBehavior: ending.graphicsBehavior, dynamicChannelVersion: 3),
+            { $0.timeoutSeconds = ending == .timeout ? 1 : 5 },
+            client: {
+                RDPSessionClient().run(
+                    configuration: $0,
+                    onGraphicsFrame: { _ in
+                        if ending == .throwingFrameHandler {
+                            throw CocoaError(.featureUnsupported)
+                        }
+                    },
+                    onInputReady: { session in
+                        session.send(waitingAltChords)
+                        hasSentInput.withLock { $0 = true }
+                    },
+                    shouldCancel: { ending == .polledCancellation && hasSentInput.value }
+                )
+            }
+        )
+
+        let isApplicationEnding = ending == .polledCancellation || ending == .throwingFrameHandler
+        #expect(run.report.failure == ending.failure)
+        #expect(run.transcript.inputEvents == waitingAltChords)
+        #expect(run.transcript.disconnectUltimatumReasons == (isApplicationEnding ? [3] : []))
+    }
+
+    /// `cancel()` marks the connection cancelled before it runs the handlers that disconnect it, so
+    /// the session's thread can end the run in between; it still sends the waiting input and the
+    /// ultimatum. The handlers run in no fixed order: with 32 that wait for the run to end, the
+    /// connection's own is all but never first.
+    @Test func aRunThatNoticesItsCancellationFirstEndsLikeACancelledOne() throws {
+        let cancellation = RDPConnectionCancellation()
+        let hasRunEnded = DispatchSemaphore(value: 0)
+        let blockers = (0 ..< 32).map { _ in
+            cancellation.register {
+                _ = hasRunEnded.wait(timeout: .now() + 10)
+                hasRunEnded.signal()
+            }
+        }
+        let run = try runMock(client: {
+            let report = RDPSessionClient().run(
+                configuration: $0,
+                onInputReady: { session in
+                    session.send(waitingAltChords)
+                    Thread.detachNewThread { cancellation.cancel() }
+                    while !cancellation.isCancelled {
+                        usleep(100)
+                    }
+                },
+                cancellation: cancellation
+            )
+            hasRunEnded.signal()
+            return report
+        })
+        blockers.forEach { $0.cancel() }
+
+        #expect(run.report.failure == .cancelled)
+        #expect(run.transcript.inputEvents == waitingAltChords)
+        #expect(run.transcript.disconnectUltimatumReasons == [3])
+    }
+
     // MARK: Session end before graphics
 
     /// A Deactivate All that no Demand Active follows; the client gives up at
@@ -3090,6 +3183,19 @@ private func gnomeHandoverAuthenticationRequest(_ handover: Int) -> Data {
         request.append(field)
     }
     return request
+}
+
+/// Forty Alt-F4 chords, which take two seconds to go out with their pauses, longer than the
+/// tests that end a session behind them wait. Each ends with Alt down until the next goes.
+private let waitingAltChords = (0 ..< 40).flatMap { _ -> [RDPSlowPathInputEvent] in
+    let alt = RDPKeyboardScancode(code: 0x38)
+    let f4 = RDPKeyboardScancode(code: 0x3E)
+    return [
+        .keyboard(scancode: alt, isReleased: false),
+        .keyboard(scancode: f4, isReleased: false),
+        .keyboard(scancode: f4, isReleased: true),
+        .keyboard(scancode: alt, isReleased: true),
+    ]
 }
 
 private func runMock(
