@@ -237,10 +237,9 @@ let report = client.run(
 ### RemoteApp
 
 With `remoteApp` set, the server starts one program and sends its windows in
-place of a desktop ([MS-RDPERP]). `onRemoteAppEvent` tells what windows there
-are, with their titles, places, sizes and icons, and `RDPRemoteAppSession`
-closes, moves and activates them and starts more programs. Showing them, each
-in a window of its own, is up to the app:
+place of a desktop ([MS-RDPERP]). On macOS 14 and later, `RDPKitAppKit`'s
+`RDPRemoteAppWindowsController` shows each of them in an `NSWindow` of the app,
+on one screen and at its scale:
 
 ```swift
 var configuration = RDPConnectionConfiguration(
@@ -251,226 +250,153 @@ var configuration = RDPConnectionConfiguration(
 // The alias a program is published under, or its path on a server that allows any.
 configuration.remoteApp = RDPRemoteApp(program: "||WordPad")
 
-let report = client.run(
-    configuration: configuration,
-    onRemoteAppReady: { session in print("windows have their own pictures: \(session.isEnhanced)") },
-    onRemoteAppEvent: { event in
-        switch event {
-        case let .windowCreated(window), let .windowUpdated(window):
-            print("\(window.title): \(window.showState) at \(window.origin), \(window.size)")
-        case let .windowDeleted(id):
-            print("window \(id) closed")
-        default:
-            break
+// The app keeps both until the session is over.
+let session = RDPLiveSession()
+let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "WordPad")
+let desktop = windows.show(on: nsScreen)
+configuration.desktopWidth = UInt16(desktop.width)
+configuration.desktopHeight = UInt16(desktop.height)
+configuration.scaleFactors = desktop.scaleFactors
+windows.onFinish = { [weak windows] in
+    session.cancel()
+    windows?.reset()
+}
+
+let recipient = session.recipient(windows)
+session.start(
+    events: RDPLiveSession.Events(
+        onFrameDecoded: { frame, _, _, _ in windows.present(frame) },
+        onFrameDecodeFailed: { _, error in print("not shown: \(error)") },
+        onServerLayout: { layout in windows.updateLayout(layout) },
+        onEnd: { report in
+            print("ended: \(report.status)")
+            recipient.deliver { $0.reset() }
         }
-    }
-)
+    )
+) { [configuration] run in
+    RDPSessionClient().run(
+        configuration: configuration,
+        onGraphicsFrame: run.onGraphicsFrame,
+        onInputReady: { input in recipient.deliver { $0.inputSession = input } },
+        onRemoteAppReady: { remoteApp in recipient.deliver { $0.attach(remoteApp) } },
+        onRemoteAppEvent: { event in recipient.deliver { $0.handle(event) } },
+        liveReport: run.liveReport,
+        cancellation: run.cancellation
+    )
+}
 ```
 
+The windows are the app's: they are under its one Dock icon, and Command-Tab,
+Command-`, the Window menu and the Dock icon's menu lead to them. Dialogs and
+menus stay in front of the window they belong to and are not listed. Close,
+Minimize and Zoom in the app's menus go to the server, so a program can still
+ask about unsaved changes, and focus, order, minimizing and moving follow
+whichever side changed them. For the Dock icon to bring back minimized windows:
+
+```swift
+func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+    RDPRemoteAppWindowsController.shouldHandleReopen()
+}
+```
+
+At a logon or lock screen and at a User Account Control prompt there are no
+windows, and the user needs the desktop's picture to go on. `sessionWindow` is
+the app's window with that picture, an `RDPRemoteDesktopVideoView` and an
+`RDPRemoteInputView` as for any session: the controller hides it while the
+program's windows show and brings it back when the server needs the user. An app
+with its own idea of it follows `phase` with `onPhaseChange`.
+
+xrdp 0.10.1 draws at 100 % whatever it is asked for, which on a Retina screen is
+half the normal size: call `show(on:isAtScreenScale:)` with false for it, and the
+desktop has the screen's size in points. Weston draws at whole multiples only,
+150 % as 100 %. When the screen changes, `onDisplayChange` has the desktop to ask
+for through `RDPDisplayControlSession.send(_:)`.
+
 Windows Server 2025 ends the session about 20 seconds after the last window has
-closed. With Weston and xrdp it stays open, and nothing tells that a program
-has ended, so an app disconnects a while after it. Weston reports every launch
-as a success and xrdp reports none: with them, no window means the program did
-not start. A server keeps the session of a user who
-disconnects, and `remoteAppLaunchCondition` says whether a new connection that
-joins it starts the program again: `.always` does, `.ifNoWindowIsOpen` only
-when there is nothing to see, and `.never` leaves it to
+closed. With Weston and xrdp it stays open, and nothing tells that a program has
+ended, so `onFinish` tells the app to disconnect after `timeWithoutWindow`, 20
+seconds too. Weston reports every launch as a success and xrdp reports none:
+with them, no window means the program did not start. A server keeps the session
+of a user who disconnects, and `remoteAppLaunchCondition` says whether a new
+connection that joins it starts the program again: `.always` does,
+`.ifNoWindowIsOpen` only when there is nothing to see, and `.never` leaves it to
 `RDPRemoteAppSession.launch`. Windows Server 2025 mostly starts no second copy
 of the program and arguments the session was started with, though `.always`
 launches them; it does for `launch`. xrdp starts its RemoteApp side only for a
 launch, so it needs `.always`, and one that allows neither clipboard nor sound
 never starts the program: its desktop shows, with no error.
 
-The pixels come in one of two ways. In Enhanced RemoteApp mode
-(`RDPRemoteAppSession.isEnhanced`) each window has pictures of its own, with
-their transparency: `windowMapping` on the frame names the window. Otherwise
-the windows are parts of the desktop's picture. On macOS, `RDPKitAppKit`'s
-views show and control one window either way.
-
-Connect with the screen's size in pixels and its scale. Without `scaleFactors`
-a server draws at 100 %, which on a Retina screen is half the normal size:
-
-```swift
-let area = nsScreen.visibleFrame
-let scale = nsScreen.backingScaleFactor
-let display = RDPDisplayRequest(pointSize: area.size, backingScaleFactor: scale)
-configuration.desktopWidth = UInt16(display.width)
-configuration.desktopHeight = UInt16(display.height)
-configuration.scaleFactors = display.scaleFactors
-let screen = RDPRemoteAppScreen(frame: area, pixelsPerPoint: scale)
-```
-
-The server counts a window's place in pixels, right of and down from the
-primary monitor's top-left corner. AppKit counts points, up from the bottom of
-the screen with the menu bar. `RDPRemoteAppScreen` converts between the two:
-`frame(of:)` is where a borderless `NSWindow` goes, and `place(of:movedTo:)`
-what `RDPRemoteAppSession.moveWindow` takes once the user has moved or resized
-it.
-With `visibleFrame` as the desktop, a maximized window stays clear of the menu
-bar and the Dock. xrdp 0.10.1 draws at 100 % whatever it is asked for: use a
-scale of 1 with it. Weston draws at whole multiples only, 150 % as 100 %.
-
-Give each window an `NSWindow` with a video view, a presenter and an input
-view, hand every presenter every frame, and place the window with each event
-about it and each new layout. Make none for a window that is hidden, cloaked or
-without a width or height: Windows announces two helper windows as shown at
-0x0 before any program runs.
-
-```swift
-func update(
-    _ window: RDPRemoteAppWindow,
-    from old: RDPRemoteAppWindow?,
-    isEnhanced: Bool,
-    layout: RDPServerLayout,
-    nsWindow: NSWindow,
-    videoView: RDPRemoteDesktopVideoView,
-    inputView: RDPRemoteInputView
-) {
-    let wasMinimized = old?.showState == .minimized
-    // Windows puts a minimized window far off the desktop.
-    guard window.showState != .minimized else {
-        if !wasMinimized {
-            nsWindow.miniaturize(nil)
-        }
-        return
-    }
-    if wasMinimized {
-        nsWindow.deminiaturize(nil)
-    }
-    // Larger than the window: a user drags its edges in a strip outside it (`resizeMargins`).
-    nsWindow.setFrame(screen.frame(of: window), display: true)
-    guard let viewport = RDPRemoteAppWindowViewport(
-        window: window,
-        layout: layout,
-        view: videoView,
-        screen: screen
-    ) else {
-        return
-    }
-    videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced)
-    inputView.pointMapping = viewport
-}
-```
-
-`old` is what the last `update` of this `nsWindow` was called with, nil the
-first time. Go by its `showState` and not by `isMiniaturized`, which changes
-only once the animation is over: Windows can say `.minimized` and `.normal`
-within 10 ms when a window is restored.
-
-When the user brings a miniaturized window back or miniaturizes one, tell the
-server: `RDPRemoteAppSession.perform(.restore, onWindow:)` or `.minimize`. The
-window's delegate hears of the calls above too, so tell the server only what the
-last `showState` does not say already.
-
-The Dock icon, Cmd-Tab and the window lists are the app's job: to macOS, the
-remote windows are windows of the app. A plain `[.borderless]` `NSWindow`
-cannot become key, so it gets no keys, cannot be minimized, and is missing from
-the Window menu. The views need this of it:
-
-```swift
-final class RemoteWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
-}
-
-let nsWindow = RemoteWindow(
-    contentRect: screen.frame(of: window),
-    styleMask: [.borderless, .miniaturizable],
-    backing: .buffered,
-    defer: false
-)
-nsWindow.isReleasedWhenClosed = false
-// What the remote window leaves clear shows what is behind it, and still takes the mouse.
-nsWindow.isOpaque = false
-nsWindow.backgroundColor = .clear
-nsWindow.ignoresMouseEvents = false
-// The views fill the content view, the input view in front and first responder.
-for view in [videoView, presenter.clockView, inputView] as [NSView] {
-    view.frame = nsWindow.contentView!.bounds
-    view.autoresizingMask = [.width, .height]
-    nsWindow.contentView!.addSubview(view)
-}
-nsWindow.makeFirstResponder(inputView)
-// `windows` are the app's, by the remote windows' ids.
-if window.hasTaskbarButton, window.ownerID.map({ windows[$0] == nil }) ?? true {
-    NSApp.addWindowsItem(nsWindow, title: window.title, filename: false)
-}
-```
-
-List windows under their `title`, which `changeWindowsItem(_:title:filename:)`
-follows. `hasTaskbarButton` is false for those not to list, but Windows leaves it
-true for dialogs and menus, which have the `ownerID` of another window. An
-`ownerID` can also name a window the server never sends, as xrdp's do for a
-program's main window. `smallIcon` and `largeIcon` are the window's icons. Leave
-a menu's window unable to become key, and set its input view's
-`tracksPointerWithoutKeyWindow`.
-
-The layout comes from `RDPLiveSession`, along with the decoded frames. A server
-sends a frame only when something changes, so keep the latest of the desktop
-and of each window for the views made after it:
-
-```swift
-// The desktop's is under nil. Remove a window's with its windowDeleted. One can come before
-// its window's windowCreated.
-var latestFrames: [UInt64?: RDPDecodedFramePresentation] = [:]
-
-let events = RDPLiveSession.Events(
-    onFrameDecoded: { presentation, _, _, _ in
-        latestFrames[presentation.frame.windowMapping?.windowID] = presentation
-        presenters.forEach { $0.present(presentation) }
-    },
-    onFrameDecodeFailed: { _, error in print("not shown: \(error)") },
-    onServerLayout: { layout in updateAllWindows(layout) },
-    onEnd: { report in print("ended: \(report.status)") }
-)
-// After the first `update` of a new window; it shows only its own.
-latestFrames.values.forEach { newPresenter.present($0) }
-// With synchronizationCompleted. `remoteWindows` are all the server lists, by id, hidden ones too.
-latestFrames = latestFrames.filter { id, _ in id.map { id in remoteWindows.keys.contains { $0 == id } } ?? true }
-```
-
-The last line drops pictures of windows the server never lists: Windows sends
-one as large as the desktop in every connection. Pass the events on in
-`RDPLiveSession.deliver(_:)`, which keeps them in order with the frames.
-
 Windows Server 2025 sends no picture of a window that was opened while no client
-was connected, not to Microsoft's own client either, which shows it black. On a
-clear background such a window is invisible, so show something in its place until
-a picture comes. To get one, minimize the window and, once its `showState` is
-`.minimized`, restore it.
+was connected, not to Microsoft's own client either, which shows it black. The
+controller shows its title on a plain background, over `missingPictureText`,
+which can say how to get one: minimize the window and bring it back.
 
-Input goes to the server's desktop, where another window may lie in front.
-When the user turns to a window, call `setActive(true, window:)` on the
-`RDPRemoteAppSession`, and order the app's windows as `activeWindowChanged` and
-`windowOrderChanged` say.
+#### Windows Of The App's Own
+
+An app that makes the windows itself, or on another platform, starts from the
+events. `onRemoteAppEvent` tells what windows there are, with their titles,
+places, sizes and icons, and `RDPRemoteAppSession` closes, moves and activates
+them. `RemoteAppWindowArrangement.swift` in `RDPKitAppKit` has the rules the
+controller goes by.
+
+- **Pixels.** In Enhanced RemoteApp mode (`RDPRemoteAppSession.isEnhanced`) each
+  window has pictures of its own, with their transparency: `windowMapping` on the
+  frame names the window. Otherwise the windows are parts of the desktop's
+  picture. `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows one window either
+  way, where an `RDPRemoteAppWindowViewport` places it, which is also the
+  `RDPRemoteInputView`'s `pointMapping`. Without RDPGFX the server's layout has no
+  `graphicsOutputRect`: the desktop is as large as its frame.
+- **Latest frames.** A server sends a frame only when something changes, so keep
+  the latest of the desktop and of each window for views made later. One can come
+  before its window's `windowCreated`. Drop a window's with `windowDeleted`, and
+  with `synchronizationCompleted` those of windows the server never listed:
+  Windows sends one as large as the desktop in every connection.
+- **Places.** The server counts pixels, right of and down from the primary
+  monitor's top-left corner; AppKit counts points, up from the bottom of the
+  screen with the menu bar. `RDPRemoteAppScreen` converts: `frame(of:)` is where a
+  borderless `NSWindow` goes, with the strips around the window that take the
+  mouse for its edges (`resizeMargins`), and `place(of:movedTo:)` what
+  `RDPRemoteAppSession.moveWindow` takes once the user has moved it. With a
+  screen's `visibleFrame` as the desktop, a maximized window stays clear of the
+  menu bar and the Dock.
+- **Which windows.** Make none for a window that is hidden, cloaked or without a
+  width or height: Windows announces two helper windows as shown at 0x0 before any
+  program runs. An `ownerID` names the window a dialog or menu belongs to, or one
+  the server never sends, as xrdp's do for a program's main window.
+  `hasTaskbarButton` is false for windows not to list, but Windows leaves it true
+  for dialogs and menus.
+- **The `NSWindow`.** A `[.borderless, .miniaturizable]` one that overrides
+  `canBecomeKey` and `canBecomeMain`, with a clear background, `isOpaque` false and
+  `ignoresMouseEvents` false, so that what the remote window leaves clear shows
+  what is behind it and still takes the mouse. AppKit lists it only with
+  `addWindowsItem(_:title:filename:)`. A menu's stays unable to become key, and its
+  input view sets `tracksPointerWithoutKeyWindow`.
+- **Minimizing.** Windows puts a minimized window far off the desktop: miniaturize
+  its `NSWindow` in place. Go by changes of `showState` and not by
+  `isMiniaturized`, which changes only once the animation is over: Windows can say
+  `.minimized` and `.normal` within 10 ms when a window is restored. The delegate
+  hears of these calls too, so tell the server only what the user did
+  (`perform(.restore, onWindow:)` or `.minimize`).
+- **Focus and order.** Input goes to the server's desktop, where another window may
+  lie in front. When the user turns to a window, call `setActive(true, window:)`,
+  and order the app's windows as `activeWindowChanged` and `windowOrderChanged` say.
+- **The desktop.** While `desktopMonitoringChanged(isMonitored: false)` was the last
+  word, there are no windows, and the user needs the desktop's picture.
 
 On a screen of another scale a window keeps its size, resampled by macOS. To
-have it sharp there, ask the server for that scale through Display Control
-(`RDPDisplayControlSession.send(_:)`): with an `RDPDisplayRequest` once all
-windows are on that screen, or an `RDPMonitorLayout` that has a monitor for each
-screen, each at its own scale, which a connection can also start with
-(`monitorLayout`). Each of these monitors has an `RDPRemoteAppScreen`, whose
-`monitorOrigin` is the monitor's `left` and `top`; ask the one most of the
-window is on. On a screen without a monitor a window is off the server's
-desktop, where it cannot be clicked.
+have it sharp there, ask the server for that scale through Display Control: with
+an `RDPDisplayRequest` once all windows are on that screen, or an
+`RDPMonitorLayout` that has a monitor for each screen, each at its own scale,
+which a connection can also start with (`monitorLayout`). Each of these monitors
+has an `RDPRemoteAppScreen`, whose `monitorOrigin` is the monitor's `left` and
+`top`; ask the one most of the window is on. On a screen without a monitor a
+window is off the server's desktop, where it cannot be clicked.
 
 Going from 200 % to 100 %, Windows Server 2025 draws a program again if it
 follows its monitor's scale, as Notepad does. It shrinks one that reads the
 scale only as it starts, and goes on reporting the window's old place and size,
 so clicks miss it until the scale is back or the program is started again.
 Several monitors at different scales were not tried live.
-
-While `desktopMonitoringChanged(isMonitored: false)` was the last word, such as
-at a logon screen or a User Account Control prompt, there are no windows, and
-the user needs to see the desktop's picture to go on.
-
-`Examples/RDPClient` does all of this in three files to start from.
-`RemoteAppWindowModel` decides, without touching a window, which remote windows
-get an `NSWindow`, which are menus or belong to another window, which are listed
-and under what title, their order, and which has the keyboard when the user and
-the server both switch. `RemoteAppWindowController` is one window, and
-`RemoteAppWindowsController` keeps all of them in step with the server. The
-session window shows the desktop's picture in between.
 
 RemoteApp was checked live against Windows Server 2025, against the version of
 Weston in WSL (WSLg), which both send pictures for each window, and against
@@ -603,6 +529,10 @@ Weston sends both with their transparency.
   macOS on a whole screen pixel and recovers a failed display layer, and
   `RDPFramePresenter`, which paces them to the display's refresh without
   waking an idle main thread
+- `RDPKitAppKit`'s `RDPRemoteAppWindowsController`, which shows the windows of a
+  RemoteApp session as windows of the app: listed, ordered, focused, minimized,
+  moved and closed from either side, with or without RDPGFX and at 100 % or the
+  screen's scale
 - Showing and controlling one RemoteApp window: `RDPRemoteAppScreen` says where
   its `NSWindow` goes at the screen's scale, `RDPRemoteAppWindowViewport`
   maps input to the desktop's coordinates, in the strips around the window that
@@ -767,14 +697,15 @@ place of the desktop. They are windows of RDPClient, under its one Dock icon:
 Command-Tab, Command-`, the Window menu and the Dock icon's menu lead to them,
 the menus under the windows' titles, such as "Untitled - Notepad", without
 dialogs and menus. Closing, minimizing and zooming go to the server, so a
-program can still ask about unsaved changes. The session window has the desktop's
-picture until the first window opens and at a logon screen, a lock or an
-administrator prompt, and shows why a program did not start; Session > Show
+program can still ask about unsaved changes. The session window has the
+desktop's picture until the first window opens and at a logon screen, a lock or
+an administrator prompt, and shows why a program did not start; Session > Show
 Controls brings it back beside the windows. The connection ends 20 seconds after
-the last window closed. A window the server has sent no picture of shows its
-title instead: Windows Server 2025 sends none of one opened while no client was
-connected until it is minimized and brought back. The windows stay on the screen
-the connection was started on, and notification icons are not shown.
+the last window closed. Turn off "Draw at the Mac's Scale" for a server that
+draws at 100 % only, as xrdp does. A window the server has sent no picture of
+shows its title instead: Windows Server 2025 sends none of one opened while no
+client was connected until it is minimized and brought back. The windows stay on
+the screen the connection was started on, and notification icons are not shown.
 
 ### Performance Measurement
 

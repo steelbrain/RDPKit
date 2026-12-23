@@ -199,6 +199,13 @@
   shows in (MS-RDPEGFX MapSurfaceToWindow and MapSurfaceToScaledWindow), and a
   decoded presentation of such a frame is the window's own picture, with
   premultiplied alpha. Only a RemoteApp session in Enhanced mode has them.
+- `RDPKitAppKit`'s `RDPRemoteAppWindowsController` shows the windows of a
+  RemoteApp session, each in an `NSWindow` of the app: under its one Dock icon, in
+  the Window and Dock menus by title, with dialogs and menus in front of their
+  windows. Focus, order, minimizing, moving and closing go both ways. It hides the
+  app's window with the desktop's picture while windows show and brings it back at a
+  logon screen, a lock or an administrator prompt, follows a change of the screen,
+  works without RDPGFX, and tells when the last window has been gone for a while.
 - `RDPKitAppKit` shows and controls one RemoteApp window in a view.
   `RDPRemoteAppWindowViewport`, in RDPKit for every platform, maps points to the
   desktop's coordinates for `RDPRemoteInputView.pointMapping` and says where to
@@ -230,7 +237,9 @@
   Each of the program's windows is a window of RDPClient, under its one Dock icon
   and in the Window and Dock menus by title. The session window shows the desktop
   until the first window opens and at a logon screen, a lock or an administrator
-  prompt. The connection ends 20 seconds after the last window closed.
+  prompt. The connection ends 20 seconds after the last window closed. For a server
+  that draws at 100 % only, as xrdp does, a connection can ask for that, so its
+  windows are not half their size on a Retina screen.
 - `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark` and
   `RDPRemoteAppCapture` take `--scale <percent>`, how large the server is asked
   to draw, 100 by default.
