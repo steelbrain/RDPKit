@@ -8,6 +8,7 @@ import Testing
 /// once the main queue has run after its first picture, which no test waits for.
 private final class RemoteAppServerStandIn: RDPRemoteAppWindowServer {
     let isEnhanced = true
+    let roundsCorners = true
     private(set) var asked: [String] = []
 
     func setActive(_ isActive: Bool, window id: UInt32) -> Bool {
@@ -120,6 +121,29 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     #expect(try nsWindow(title).isVisible == false)
     #expect(windows.phase == .starting)
     #expect(NSApp.windowsMenu?.items.contains { $0.title == title } != true)
+}
+
+/// Neither Windows nor xrdp sends a window's shadow, so the Mac's is on. Weston's pictures have one in
+/// their transparency, which would get a second one around it.
+@MainActor
+@Test func theMacShadowsWindowsWhosePicturesHaveNoTransparency() throws {
+    _ = NSApplication.shared
+    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
+    defer { windows.reset() }
+    windows.updateLayout(RDPServerLayout(
+        monitors: [],
+        graphicsResetCount: 1,
+        graphicsOutputRect: RDPFrameRect(left: 0, top: 0, right: 1_024, bottom: 768)
+    ))
+    windows.attach(RemoteAppServerStandIn())
+    for (id, hasAlpha) in [(1, false), (2, true)] as [(UInt32, Bool)] {
+        let title = "Shadow \(UUID())"
+        windows.handle(.windowCreated(window(id, title)))
+        var picture = try picture(width: 800, height: 600, windowID: UInt64(id))
+        picture.frame.windowMapping?.hasAlpha = hasAlpha
+        windows.present(picture)
+        #expect(try nsWindow(title).hasShadow == !hasAlpha)
+    }
 }
 
 /// Without the graphics channel the server's layout does not say how large its desktop is; each

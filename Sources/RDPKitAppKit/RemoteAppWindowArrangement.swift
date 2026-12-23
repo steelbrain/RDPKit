@@ -15,6 +15,9 @@ struct RDPRemoteAppWindowPresentation: Equatable {
     /// Whether the Window menu lists it, and with it the Dock icon's menu.
     var isListed: Bool
     var isMinimized: Bool
+    /// How round the server draws the window's corners, in points; 0 for square ones, and for a
+    /// server that sends what is outside them clear.
+    var cornerRadius: CGFloat = 0
 
     /// Whether the user is to see the window even while the server sends no picture of it: a
     /// program's window or a dialog, which may wait for an answer. Not a menu, nor a helper of
@@ -38,6 +41,8 @@ struct RDPRemoteAppWindowArrangement {
     /// Whether there has been a window to show.
     private(set) var hadWindow = false
     private(set) var focus = RDPRemoteAppFocus()
+    /// `RDPRemoteAppSession.roundsCorners`.
+    var roundsCorners = false
 
     init(untitledWindowTitle: String) {
         self.untitledWindowTitle = untitledWindowTitle
@@ -82,8 +87,27 @@ struct RDPRemoteAppWindowArrangement {
             // Windows says of dialogs and menus too that they have a taskbar button.
             isListed: window.hasTaskbarButton && parentID == nil
                 && window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) == 0,
-            isMinimized: window.showState == .minimized
+            isMinimized: window.showState == .minimized,
+            cornerRadius: cornerRadius(of: window)
         )
+    }
+
+    /// What Windows Server 2025 draws at 100 % and 200 %, in the server's pixels at 100 %, which are
+    /// points: a tool window and a menu of Windows' own have the small corners, all others with a
+    /// frame the large ones, and a maximized window none (observed live).
+    ///
+    /// No style says for sure that a window has a frame. One without it that is no popup window
+    /// either, such as a splash screen, loses the outermost pixels of its square corners, and so
+    /// does one whose program keeps them square.
+    private func cornerRadius(of window: RDPRemoteAppWindow) -> CGFloat {
+        guard roundsCorners, window.showState != .maximized, window.style & WindowStyle.child == 0 else {
+            return 0
+        }
+        if window.extendedStyle & WindowStyle.toolWindow != 0 {
+            return 4
+        }
+        // Such as the menus of Windows Forms.
+        return isFramelessPopup(window) ? 0 : 8
     }
 
     /// The nearest owner that shows. One the server never sends, as those of xrdp's main windows,
@@ -120,8 +144,12 @@ struct RDPRemoteAppWindowArrangement {
         if window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) != 0 {
             return true
         }
-        // A dialog can be a popup window too, but has a system menu.
-        return window.style & WindowStyle.popup != 0
+        return isFramelessPopup(window)
+    }
+
+    /// A dialog can be a popup window too, but has a system menu.
+    private func isFramelessPopup(_ window: RDPRemoteAppWindow) -> Bool {
+        window.style & WindowStyle.popup != 0
             && window.style & (WindowStyle.systemMenu | WindowStyle.resizable) == 0
     }
 
@@ -356,6 +384,8 @@ struct RDPRemoteAppMinimizing {
 /// Windows API). The shell gives tool windows and ones that are never activated no taskbar button.
 private enum WindowStyle {
     static let popup: UInt32 = 0x8000_0000
+    /// Of a window without a parent it is the list of a combo box.
+    static let child: UInt32 = 0x4000_0000
     static let systemMenu: UInt32 = 0x0008_0000
     static let resizable: UInt32 = 0x0004_0000
     static let toolWindow: UInt32 = 0x0000_0080

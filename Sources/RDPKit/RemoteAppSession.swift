@@ -89,6 +89,15 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         self.pendingMoveHandler = pendingMoveHandler
     }
 
+    /// Whether the server draws its windows with round corners and sends what is outside them as
+    /// opaque black, as Windows Server 2025 does (observed live). It goes by a flag that only that,
+    /// Windows 11, version 24H2, and later versions set ([MS-RDPERP] note 12), so it is false for
+    /// earlier versions of Windows 11. The handshake's build number tells nothing: Windows Server
+    /// 2025 sends 0, as Weston does.
+    public var roundsCorners: Bool {
+        flags.contains(.extendedParameters3)
+    }
+
     /// Whether this session sends nothing more: the connection has closed. Read from any thread.
     public var isEnded: Bool {
         !channel.isActive

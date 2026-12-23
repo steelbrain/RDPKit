@@ -115,6 +115,8 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     private var minimizing: RDPRemoteAppMinimizing
     /// Where the server has the window, on the Mac's screen.
     private var placedFrame: CGRect?
+    /// What the window's shadow was last drawn for.
+    private var outline: Outline?
 
     /// `missingPictureText` goes under the title of a window whose picture does not come.
     init(_ remoteWindow: RDPRemoteAppWindow, missingPictureText: String?) {
@@ -140,6 +142,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         window.delegate = self
         framePresenter.onShow = { [weak self] _ in
             self?.notePicture()
+            self?.updateShadow()
         }
     }
 
@@ -184,11 +187,13 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
             return false
         }
         let isFirst = inputView.pointMapping == nil
-        videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced)
+        videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced, cornerRadius: presentation.cornerRadius)
         inputView.pointMapping = viewport
         if !hasPicture {
+            placeholder.cornerRadius = presentation.cornerRadius
             layOutPlaceholder(in: screen)
         }
+        updateShadow()
         if isFirst {
             waitForPicture()
         }
@@ -276,6 +281,19 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         onReady?()
     }
 
+    /// AppKit keeps the shadow of a window that is not opaque as it was until told. The Mac draws the
+    /// one that neither Windows nor xrdp sends; a picture with transparency, as Weston's all are, has
+    /// its own if any.
+    private func updateShadow() {
+        let current = Outline(layout: videoView.videoLayout, picture: videoView.picture)
+        guard current != outline else {
+            return
+        }
+        outline = current
+        window.hasShadow = current.picture?.hasAlpha != true
+        window.invalidateShadow()
+    }
+
     private func waitForPicture() {
         Task { [weak self] in
             try? await Task.sleep(for: Self.timeForPicture)
@@ -356,6 +374,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     func windowDidDeminiaturize(_: Notification) {
+        window.invalidateShadow()
         if minimizing.windowChanged(to: false) {
             onCommand?(.restore)
         }
@@ -368,5 +387,12 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         }
         onMove?(window.frame)
     }
+}
+
+/// What the outline of a remote window on the Mac follows from. Without a picture it is that of the
+/// title in its place.
+private struct Outline: Equatable {
+    var layout: RDPRemoteDesktopVideoLayout?
+    var picture: RDPShownPicture?
 }
 #endif

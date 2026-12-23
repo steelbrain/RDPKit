@@ -413,6 +413,51 @@ private func shownPixel(_ x: CGFloat, _ y: CGFloat, of size: CGSize, in view: RD
     #expect(desktop.displayLayer.frame == desktop.bounds)
 }
 
+/// What Windows 11 sends as black outside a window's corners is clipped off by the layer around the
+/// video, without a mask. A picture with transparency is left as it is.
+@MainActor
+@Test func aWindowsBlackCornersAreClippedOff() throws {
+    let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let container = try #require(view.displayLayer.superlayer)
+    view.showRemoteAppWindow(viewport(windowX: 0, height: 100, in: view), isEnhanced: true, cornerRadius: 8)
+    try view.present(presentation(width: 200, height: 100, windowID: 7), id: 1)
+    #expect(container.frame == view.bounds)
+    #expect(container.cornerRadius == 8)
+    #expect(container.masksToBounds)
+    #expect(container.mask == nil)
+    // The window's outline for its shadow, whether or not the video is on the screen yet.
+    #expect(container.backgroundColor != nil)
+
+    // The corners of a picture from before the window grew are the picture's.
+    try view.present(presentation(width: 160, height: 80, windowID: 7), id: 2)
+    #expect(container.frame == CGRect(x: 0, y: 20, width: 160, height: 80))
+    #expect(container.cornerRadius == 8)
+
+    var clear = try presentation(width: 200, height: 100, windowID: 7)
+    clear.frame.windowMapping?.hasAlpha = true
+    view.present(clear, id: 3)
+    #expect(container.frame == view.bounds)
+    #expect(container.cornerRadius == 0)
+    #expect(container.backgroundColor == nil)
+
+    // Maximized.
+    try view.present(presentation(width: 200, height: 100, windowID: 7), id: 4)
+    #expect(container.cornerRadius == 8)
+    view.showRemoteAppWindow(viewport(windowX: 0, height: 100, in: view), isEnhanced: true)
+    #expect(container.cornerRadius == 0)
+    #expect(container.backgroundColor != nil)
+
+    // Lower than two corners.
+    view.showRemoteAppWindow(viewport(windowX: 0, height: 10, in: view), isEnhanced: true, cornerRadius: 8)
+    try view.present(presentation(width: 200, height: 10, windowID: 7), id: 5)
+    #expect(container.cornerRadius == 5)
+
+    // A part of the desktop's picture.
+    view.showRemoteAppWindow(viewport(windowX: 0, height: 100, in: view), isEnhanced: false, cornerRadius: 8)
+    try view.present(presentation(width: 640, height: 480), id: 6)
+    #expect(container.cornerRadius == 0)
+}
+
 /// Black behind the desktop, and nothing behind a window whose shadow the Mac's desktop shows
 /// through.
 @MainActor

@@ -198,6 +198,7 @@ public final class RDPRemoteAppWindowsController {
 
     func attach(_ server: any RDPRemoteAppWindowServer) {
         self.server = server
+        arrangement.roundsCorners = server.roundsCorners
         refresh()
     }
 
@@ -634,6 +635,7 @@ public final class RDPRemoteAppWindowsController {
 /// stand-in.
 protocol RDPRemoteAppWindowServer: AnyObject {
     var isEnhanced: Bool { get }
+    var roundsCorners: Bool { get }
     @discardableResult
     func setActive(_ isActive: Bool, window id: UInt32) -> Bool
     @discardableResult

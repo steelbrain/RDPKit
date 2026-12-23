@@ -1823,6 +1823,20 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
     }
 }
 
+/// The handshakes of Windows Server 2025, Weston in WSL and xrdp 0.10.1 (live, 2026-12-22): only the
+/// first rounds its windows' corners with black outside, and the build number does not tell.
+@Test func theHandshakeSaysWhoRoundsCorners() throws {
+    for (handshake, roundsCorners) in [
+        ("13 00 0c 00 00 00 00 00 7f 00 00 00", true),
+        ("13 00 0c 00 00 00 00 00 07 00 00 00", false),
+        ("05 00 04 00 01 00 00 00", false),
+    ] {
+        let harness = try RemoteAppHarness()
+        try harness.receive(handshake)
+        #expect(try #require(harness.session).roundsCorners == roundsCorners, "\(handshake)")
+    }
+}
+
 @Test func sessionSendsNothingAnOlderServerDoesNotKnow() throws {
     let harness = try RemoteAppHarness()
     harness.connection.remoteApp?.serverCapabilities?.supportLevel = 0x03

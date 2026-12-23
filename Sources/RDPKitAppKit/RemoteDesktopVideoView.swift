@@ -18,6 +18,8 @@ public struct RDPRemoteDesktopVideoLayout: Equatable, Sendable {
     /// before the desktop or the window grew, keeps the same scale and top-left corner; nil fits
     /// any picture into `videoFrame`.
     var pictureSize: CGSize?
+    /// How round the corners of `clipRect` are, in points. A picture with transparency has its own.
+    var cornerRadius: CGFloat = 0
 
     public init(videoFrame: CGRect, clipRect: CGRect? = nil, visibleRects: [CGRect]? = nil) {
         self.videoFrame = videoFrame
@@ -49,10 +51,11 @@ extension RDPRemoteDesktopVideoLayout {
 
     /// Shows a RemoteApp window where the viewport has it, on a whole screen pixel: its own picture,
     /// or the desktop's, of which only what shows of the window.
-    init(viewport: RDPRemoteAppWindowViewport, isEnhanced: Bool) {
+    init(viewport: RDPRemoteAppWindowViewport, isEnhanced: Bool, cornerRadius: CGFloat = 0) {
         if isEnhanced {
             self.init(videoFrame: viewport.contentRect, clipRect: viewport.contentRect)
             pictureSize = CGSize(width: Int(viewport.windowSize.width), height: Int(viewport.windowSize.height))
+            self.cornerRadius = cornerRadius
         } else {
             self.init(videoFrame: viewport.desktopContentRect, visibleRects: viewport.visibleContentRects)
             pictureSize = viewport.desktopSize
@@ -85,6 +88,9 @@ extension RDPRemoteDesktopVideoLayout {
             let width = size.width * videoFrame.width / pictureSize.width
             let height = size.height * videoFrame.height / pictureSize.height
             frame = CGRect(x: videoFrame.minX, y: videoFrame.maxY - height, width: width, height: height)
+            if size != pictureSize {
+                shown = frame
+            }
         } else if isPadded || sourceRect != nil {
             let part = sourceRect.map { rect in
                 CGRect(origin: .zero, size: size).intersection(CGRect(
@@ -135,8 +141,11 @@ extension RDPRemoteDesktopVideoLayout {
 struct RDPShownPicture: Equatable {
     var size: CGSize
     var codedSize: CGSize
+    /// Whether it has transparency, and with it the corners and the shadow of the window it shows.
+    var hasAlpha: Bool
 
     init(_ presentation: RDPDecodedFramePresentation) {
+        hasAlpha = presentation.frame.windowMapping?.hasAlpha ?? false
         size = CGSize(width: Int(presentation.frame.width), height: Int(presentation.frame.height))
         codedSize = presentation.frame.windowMapping == nil ? size : CGSize(
             width: CVPixelBufferGetWidth(presentation.imageBuffer),
@@ -168,7 +177,7 @@ public final class RDPRemoteDesktopVideoView: NSView {
     /// the image it shows, which an idle remote desktop would never send again. Without a clip
     /// it is the view's size; with one it clips the video to it. A rectangular clip with no
     /// mask stays a cheap scissor, where a mask would render every frame through an offscreen
-    /// pass.
+    /// pass. A window's round corners are the layer's own, no mask either.
     private let videoContainer = CALayer()
     /// The layer the video shows in, to inspect, as tests do. The view sets its frame and
     /// gravity and enqueues each frame; changing those changes what it shows.
@@ -178,8 +187,8 @@ public final class RDPRemoteDesktopVideoView: NSView {
     /// Shown again when the layer fails between frames; an idle remote screen sends no new one.
     private var lastPresentation: RDPDecodedFramePresentation?
     private var didResendLastPresentation = false
-    /// The sizes of the last picture handed to the layer, which place it.
-    private var picture: RDPShownPicture? {
+    /// What places the last picture handed to the layer.
+    private(set) var picture: RDPShownPicture? {
         didSet {
             if picture != oldValue {
                 layOutVideo()
@@ -283,11 +292,19 @@ public final class RDPRemoteDesktopVideoView: NSView {
     /// `videoLayout` accordingly, `sourceRect` to nil, and turns `drawsBackground` off, so what the
     /// window leaves clear shows what is behind it, in an `NSWindow` that is not opaque and has a
     /// clear background color.
-    public func showRemoteAppWindow(_ viewport: RDPRemoteAppWindowViewport, isEnhanced: Bool) {
+    ///
+    /// `cornerRadius`, in points, rounds a window whose picture has black outside its corners
+    /// (`RDPRemoteAppSession.roundsCorners`). It does nothing to a picture that says it has
+    /// transparency (`RDPGraphicsWindowMapping.hasAlpha`), or to a part of the desktop's.
+    public func showRemoteAppWindow(
+        _ viewport: RDPRemoteAppWindowViewport,
+        isEnhanced: Bool,
+        cornerRadius: CGFloat = 0
+    ) {
         drawsBackground = false
         remoteAppWindowID = isEnhanced ? viewport.windowID : nil
         sourceRect = nil
-        videoLayout = RDPRemoteDesktopVideoLayout(viewport: viewport, isEnhanced: isEnhanced)
+        videoLayout = RDPRemoteDesktopVideoLayout(viewport: viewport, isEnhanced: isEnhanced, cornerRadius: cornerRadius)
     }
 
     /// Whether `frame` is one of the desktop, or of the RemoteApp window `remoteAppWindowID` names.
@@ -344,6 +361,13 @@ public final class RDPRemoteDesktopVideoView: NSView {
         let containerFrame = clipRect ?? bounds
         videoContainer.masksToBounds = clipRect != nil
         videoContainer.frame = containerFrame
+        videoContainer.cornerRadius = picture?.hasAlpha == false
+            ? min(videoLayout?.cornerRadius ?? 0, containerFrame.width / 2, containerFrame.height / 2)
+            : 0
+        // The outline of an opaque RemoteApp window, which its shadow follows: the video itself comes
+        // onto the screen on a clock of its own, maybe after the shadow is drawn.
+        let isOpaqueWindow = videoLayout?.pictureSize != nil && picture?.hasAlpha == false
+        videoContainer.backgroundColor = isOpaqueWindow ? NSColor.black.cgColor : nil
         updateMask(maskPath, containerFrame: containerFrame)
         displayLayer.frame = placement.frame.offsetBy(dx: -containerFrame.minX, dy: -containerFrame.minY)
         updateContentsScale()

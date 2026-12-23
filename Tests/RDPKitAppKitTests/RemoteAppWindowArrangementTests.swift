@@ -72,6 +72,30 @@ private final class Told<State> {
     #expect(shown[5]?.isMinimized == true)
 }
 
+/// How Windows Server 2025 drew windows of each kind at 100 % and 200 % (live, 2026-12-22).
+@Test func cornersAreAsRoundAsTheServerDrawsThem() {
+    let kinds: [(name: String, style: (UInt32, UInt32), radius: CGFloat)] = [
+        ("main window", Style.main, 8),
+        ("dialog", Style.dialog, 8),
+        ("dialog without a system menu", (0x0003_0000, 0x0004_0000), 8),
+        ("message box", (0x8008_0000, 0), 8),
+        ("resizable file dialog", (0x800C_0000, 0), 8),
+        ("tool window", (0x000B_0000, 0x0004_0080), 4),
+        ("menu of Windows' own", (0x8000_0000, 0x0000_0088), 4),
+        ("menu of Windows Forms", Style.menu, 0),
+        ("list of a combo box", (0x4000_0000, 0x0000_0088), 0),
+    ]
+    let id = UInt32(1)
+    for kind in kinds {
+        var shown = model([window(id, style: kind.style)])
+        #expect(shown.presentations[id]?.cornerRadius == 0, "\(kind.name) of a server that rounds none")
+        shown.roundsCorners = true
+        #expect(shown.presentations[id]?.cornerRadius == kind.radius, "\(kind.name)")
+        shown.apply(.windowUpdated(window(id, style: kind.style, state: .maximized)))
+        #expect(shown.presentations[id]?.cornerRadius == 0, "maximized \(kind.name)")
+    }
+}
+
 @Test func aWindowGoesWhenItIsHiddenOrDeleted() {
     var notepad = model([window(1), window(2)])
     notepad.apply(.windowUpdated(window(1, state: .hidden)))
