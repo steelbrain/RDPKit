@@ -46,6 +46,27 @@ import Testing
     #expect(together == [true, false, true])
 }
 
+/// A surface that starts to wait too soon after a request has one of its own once it is due,
+/// though nothing more is drawn there, unless its video shows first.
+@Test func aKeyframeRequestThatCameTooSoonStaysDue() {
+    var requests = RDPKeyframeRequests()
+    let start = Date()
+    #expect(requests.timeUntilRequest(at: start) == nil)
+    let asks = [requests.videoFailed(surfaceID: 1, at: start), requests.videoFailed(surfaceID: 2, at: start + 1)]
+    #expect(asks == [true, false])
+    #expect(requests.timeUntilRequest(at: start + 1) == RDPKeyframeRequests.minimumInterval - 1)
+    #expect(requests.timeUntilRequest(at: start + 60) == 0)
+
+    var shown = requests
+    shown.videoShown(surfaceID: 2)
+    #expect(shown.isWaiting)
+    #expect(shown.timeUntilRequest(at: start + 1) == nil)
+
+    let dueAt = start + RDPKeyframeRequests.minimumInterval
+    let isDue = [requests.isRequestDue(at: start + 2), requests.isRequestDue(at: dueAt), requests.isRequestDue(at: dueAt + 60)]
+    #expect(isDue == [false, true, false])
+}
+
 /// Windows 11 answers a layout with new surfaces: video that never decodes stops asking on
 /// those too, while a surface made later, for another reason, starts afresh.
 @Test func keyframeRequestsGoOnWithTheSurfacesTheirAnswerMade() {
@@ -327,6 +348,41 @@ func videoThatIsNotShownAsksForAKeyframe(displayControlOpensLate: Bool) throws {
 
     #expect(run.clientPackets.contains { $0.range(of: layoutData) != nil })
     #expect(run.report.rdpKeyframeRequestCount == 1)
+}
+
+/// So does one that shows so soon after another request that its own is not due yet, though the
+/// server sends nothing more.
+@Test func aSurfaceMappedRightAfterAKeyframeRequestAsksForItsOwn() throws {
+    let displayControl = try displayControlPackets()
+    let firstFrame = try KRdpCapture.events()[39...].map { try #require($0.bytes) }
+    let units = try greys(100, 120)
+    let layoutData = try krdpKeyframeRequestLayout()
+    let requestCount = Locked(0)
+    let start = Date()
+    let run = try KRdpCapture.run(
+        prefix: 39,
+        appending: [displayControl.channel, displayControl.caps] + firstFrame
+            + graphicsPackets(KRdpCapture.startFrame(id: 900) + createSurface(7, width: 64, height: 64) + mapToOutput(7)
+                + video(7, units[0]) + KRdpCapture.endFrame(id: 900))
+            // No keyframe comes before it.
+            + graphicsPackets(KRdpCapture.startFrame(id: 901) + createSurface(8, width: 64, height: 64)
+                + video(8, units[1]) + KRdpCapture.endFrame(id: 901))
+            + graphicsPackets(KRdpCapture.startFrame(id: 902) + mapToOutput(8, x: 64) + KRdpCapture.endFrame(id: 902)),
+        frameCaptureLimit: nil,
+        onTrailingClientPacket: { channel, packet in
+            if packet.range(of: layoutData) != nil, requestCount.withLock({ $0 += 1; return $0 }) == 2 {
+                KRdpCapture.endConnection(channel, .close)
+            }
+        },
+        onGraphicsFrame: { frame in
+            if frame.surfaceID == 7 {
+                throw RDPGraphicsFrameNotPresented(reason: "awaiting a keyframe")
+            }
+        }
+    )
+
+    #expect(run.report.rdpKeyframeRequestCount == 2)
+    #expect(Date().timeIntervalSince(start) >= RDPKeyframeRequests.minimumInterval)
 }
 
 /// A ResetGraphics may list no monitors ([MS-RDPEGFX] 2.2.2.14): the session then asks for a

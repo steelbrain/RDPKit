@@ -1,4 +1,5 @@
 import Foundation
+import NIOCore
 
 /// Paces the keyframe requests sent after video fails to decode: one at most every
 /// ``minimumInterval``, and at most ``maximumUnansweredRequests`` for each surface until its
@@ -18,6 +19,8 @@ struct RDPKeyframeRequests: Sendable {
         var unansweredRequests: Int
         /// Whether it still misses what its video last drew.
         var waits = true
+        /// Whether no request has gone out since its video last failed.
+        var isUnasked = true
     }
 
     private var surfaces: [UInt16: Surface] = [:]
@@ -36,22 +39,35 @@ struct RDPKeyframeRequests: Sendable {
     }
 
     /// Notes that video for a surface did not show at `date`, and returns whether a request is
-    /// due for it; counts one that is.
+    /// due now; counts one that is.
     mutating func videoFailed(surfaceID: UInt16, at date: Date) -> Bool {
-        let sinceLastRequest = lastRequestAt.map(date.timeIntervalSince)
-        let isAnswer = !shownSurfaceIDs.contains(surfaceID) && sinceLastRequest.map { $0 < Self.answerInterval } == true
+        let isAnswer = !shownSurfaceIDs.contains(surfaceID)
+            && lastRequestAt.map { date.timeIntervalSince($0) < Self.answerInterval } == true
         let firstCount = isAnswer ? replacedSurfaceRequests : 0
-        let requestCount = surfaces[surfaceID]?.unansweredRequests ?? firstCount
-        surfaces[surfaceID] = Surface(unansweredRequests: requestCount)
-        guard requestCount < Self.maximumUnansweredRequests,
-              sinceLastRequest.map({ $0 >= Self.minimumInterval }) ?? true
-        else {
+        surfaces[surfaceID] = Surface(unansweredRequests: surfaces[surfaceID]?.unansweredRequests ?? firstCount)
+        return isRequestDue(at: date)
+    }
+
+    /// How long after `date` a request is due, zero for one due by then; nil when no surface
+    /// waits for one. A server may draw nothing more on a surface whose video failed too soon
+    /// after a request, so nothing else may bring it up again.
+    func timeUntilRequest(at date: Date) -> TimeInterval? {
+        guard surfaces.values.contains(where: { $0.waits && $0.isUnasked && $0.unansweredRequests < Self.maximumUnansweredRequests }) else {
+            return nil
+        }
+        return lastRequestAt.map { max(0, Self.minimumInterval - date.timeIntervalSince($0)) } ?? 0
+    }
+
+    /// Whether a request is due at `date`; counts one that is.
+    mutating func isRequestDue(at date: Date) -> Bool {
+        guard timeUntilRequest(at: date) == 0 else {
             return false
         }
         lastRequestAt = date
         replacedSurfaceRequests = 0
         for index in surfaces.values.indices where surfaces.values[index].waits {
             surfaces.values[index].unansweredRequests += 1
+            surfaces.values[index].isUnasked = false
         }
         return true
     }
@@ -83,13 +99,41 @@ extension RDPClientConnection {
     /// gnome-remote-desktop send only for a layout sent again: the session asks for one when
     /// it is due, or once Display Control is handed out.
     func videoFrameWasNotPresented(surfaceID: UInt16) {
-        guard configuration.recoversVideoWithLayoutResend,
-              keyframeRequests.videoFailed(surfaceID: surfaceID, at: Date())
-        else {
+        guard configuration.recoversVideoWithLayoutResend else {
             return
         }
-        isKeyframeRequestHeld = true
-        sendHeldKeyframeRequest()
+        let now = Date()
+        if keyframeRequests.videoFailed(surfaceID: surfaceID, at: now) {
+            isKeyframeRequestHeld = true
+            sendHeldKeyframeRequest()
+        } else {
+            wakeForKeyframeRequest(at: now)
+        }
+    }
+
+    /// Sends the request that came too soon after another, when the session wakes for it.
+    func sendDueKeyframeRequest() {
+        guard let keyframeWakeAt, keyframeWakeAt <= .now() else {
+            return
+        }
+        self.keyframeWakeAt = nil
+        let now = Date()
+        if keyframeRequests.isRequestDue(at: now) {
+            isKeyframeRequestHeld = true
+            sendHeldKeyframeRequest()
+        } else {
+            wakeForKeyframeRequest(at: now)
+        }
+    }
+
+    /// Has the session, which else waits for the server, wake when a request is due.
+    private func wakeForKeyframeRequest(at now: Date) {
+        guard keyframeWakeAt == nil, let delay = keyframeRequests.timeUntilRequest(at: now) else {
+            return
+        }
+        let deadline = NIODeadline.now() + .nanoseconds(Int64(delay * 1_000_000_000))
+        keyframeWakeAt = deadline
+        transport?.wake(at: deadline)
     }
 
     /// Notes a frame the handler showed. A request held for Display Control is for the surfaces

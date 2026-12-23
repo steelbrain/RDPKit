@@ -41,8 +41,9 @@ extension RDPClientConnection {
         }
         // An empty message is the transport's wake: another thread queued a clipboard, device
         // redirection or RemoteApp event, which goes out here, on the session's thread like every
-        // other.
+        // other, or a keyframe request is due.
         guard !message.isEmpty else {
+            sendDueKeyframeRequest()
             deliverPendingClipboardEvent()
             deliverPendingDeviceRedirectionEvents()
             try deliverPendingRemoteAppMoves()

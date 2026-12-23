@@ -924,6 +924,14 @@ final class RDPTransport {
         }
     }
 
+    /// Does what `wake` does, at `deadline`.
+    func wake(at deadline: NIODeadline) {
+        let reader = reader
+        channel.eventLoop.scheduleTask(deadline: deadline) {
+            reader.value.wake()
+        }
+    }
+
     /// Polls cancellation for a wait on the session thread outside this transport, such as a
     /// clipboard reply waiting for the server to read, or a drive request waiting for the
     /// device redirection I/O queue to make room. Once the connection is cancelled, it

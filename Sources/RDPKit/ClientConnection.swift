@@ -120,6 +120,8 @@ final class RDPClientConnection {
     var keyframeRequests = RDPKeyframeRequests()
     /// A keyframe request is due and waits for a Display Control session that sends.
     var isKeyframeRequestHeld = false
+    /// When the session wakes for a keyframe request that is not due before.
+    var keyframeWakeAt: NIODeadline?
     /// Created on first use at the current desktop size, again after a resize.
     private var primarySurfaceStorage: RDPPrimarySurfaceCompositor?
     var fastPathReassembler = RDPFastPathOutputFragmentReassembler(
