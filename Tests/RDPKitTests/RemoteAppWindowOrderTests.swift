@@ -833,6 +833,14 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     _ = try model.apply(windowOrder(1, flags: 0x1200, uint32(150, 100) + hexData("01 00 00 00 00 00 64 00 64 00")))
     _ = try model.apply(windowOrder(1, flags: 0x0800, uint32(150, 100)))
     #expect(model.windows[1]?.visibleRegion == [.init(left: 0, top: 0, right: 100, bottom: 100)])
+    _ = try model.apply(windowOrder(1, flags: 0x1000, uint32(160, 100)))
+    #expect(model.windows[1]?.visibleRegion == [.init(left: 10, top: 0, right: 110, bottom: 100)])
+
+    // Nor is the place the client's once the server says only the size.
+    _ = model.moveWindow(.init(windowID: 1, serverOrigin: .init(x: 0, y: 0), size: .init(width: 300, height: 200)))
+    _ = try model.apply(windowOrder(1, flags: 0x0400, uint32(250, 200)))
+    #expect(model.windows[1]?.origin == RDPRemoteAppPoint(x: 150, y: 100))
+    #expect(model.windows[1]?.size == RDPRemoteAppSize(width: 250, height: 200))
 }
 
 @Test func ownMoveIsTheWindowsPlaceUntilTheServerSaysOtherwise() throws {

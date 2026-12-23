@@ -1187,9 +1187,13 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
     _ = try harness.move()
     try harness.receiveOrders(shownWindowDeleted, desktopNotMonitored)
     let list = [synchronizationBegan, askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7]), synchronizationCompleted]
+    _ = harness.takeEvents()
     try harness.receiveOrders(list)
     #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
     #expect(harness.place == askedPlace)
+    // Every copy the app gets has what the next move needs.
+    let margins = RDPRemoteAppWindow.ResizeMargins(left: 7, right: 7, bottom: 7)
+    #expect(harness.takeEvents().windows.map(\.moveMargins) == [margins, margins])
     // From then on the list is right.
     try harness.receiveOrders([shownWindowDeleted, desktopNotMonitored] + list)
     #expect(try harness.sentPDUs().isEmpty)
@@ -1200,6 +1204,7 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
 /// seconds later.
 @Test func ownMoveIsAnsweredOnlyOnceTheWindowHasMoved() throws {
     let harness = try harness(listing: shownWindow)
+    _ = try harness.move(to: WindowPlace(x: 20, y: 20, width: 200, height: 100))
     _ = try harness.move()
     try harness.receiveOrders(
         shownWindowDeleted,
