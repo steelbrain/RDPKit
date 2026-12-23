@@ -166,6 +166,59 @@ func aFailedWriteLosesNoMessageFromTheSocket(route: TransportRoute, resetting: B
     #expect(connection.end().messageCount == queued + 1)
 }
 
+/// Nor are they lost when the write is SwiftNIO's own, of what waited for room in the socket,
+/// which passes no handler: the reader hears of it only as it is about to stop reading.
+@Test func aDelayedWriteThatFailsLosesNoMessageFromTheSocket() throws {
+    let queued = RDPTransportReader.pauseReadingMessageCount
+    let received = DispatchSemaphore(value: 0)
+    let isFillingQueue = DispatchSemaphore(value: 0)
+    let fillQueue = DispatchSemaphore(value: 0)
+    let count = Locked(0)
+    var callbacks = RDPSessionCallbacks()
+    callbacks.onWireReceive = { _ in
+        let isLast = count.withLock { count in
+            count += 1
+            // The Connection Confirm came first.
+            return count == queued + 1
+        }
+        if isLast {
+            isFillingQueue.signal()
+            fillQueue.wait()
+        }
+        received.signal()
+    }
+    let connection = try EstablishedConnection(route: .direct, callbacks: callbacks)
+    defer { connection.shutDown() }
+    received.wait()
+    let server = connection.server
+    server.writeAndFlush(ByteBuffer(bytes: (1 ..< queued).flatMap { _ in message }), promise: nil)
+    for _ in 1 ..< queued {
+        received.wait()
+    }
+    // More than the sockets hold, for a server that does not read it.
+    try server.setOption(.autoRead, value: false).wait()
+    connection.transport.channel.writeAndFlush(ByteBuffer(repeating: 0, count: 16 * 1_024 * 1_024), promise: nil)
+    usleep(300_000)
+
+    // The message that fills the queue and the room to write come together, so SwiftNIO writes
+    // next once the reader took the message, and the server's end comes in between.
+    try connection.whileClientWaits { server in
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        for _ in 0 ..< 200 {
+            server.read()
+        }
+    }
+    isFillingQueue.wait()
+    try server.eventLoop.submit {
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        closeSocket(server, resetting: true)
+    }.wait()
+    usleep(100_000)
+    fillQueue.signal()
+
+    #expect(connection.end().messageCount == queued + 1)
+}
+
 /// How a connection ends that began to with a close_notify or a normal close frame: the server's
 /// close_notify, then nothing more than what the names say, or only what the gateway sends.
 enum ConnectionClosing: CaseIterable, Sendable {
