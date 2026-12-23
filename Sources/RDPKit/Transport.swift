@@ -346,6 +346,10 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         if isCloseAnnounced {
             return RDPTransportError.closed
         }
+        // The gateway's account of what went wrong, which a reset may have followed.
+        if error is RDPWebSocketCloseError {
+            return error
+        }
         if socket.isClosedByServer {
             return error is IOError ? RDPTransportError.closed : error
         }
