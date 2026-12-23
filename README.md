@@ -267,17 +267,30 @@ let report = client.run(
 )
 ```
 
+The session stays open after the last window has closed, since nothing tells
+that a program has ended, so an app disconnects a while after it. Weston
+reports every launch as a success and xrdp reports none: with them, no window
+means the program did not start. A server keeps the session of a user who
+disconnects, and `remoteAppLaunchCondition` says whether a new connection that
+joins it starts the program again: `.always` does, `.ifNoWindowIsOpen` only
+when there is nothing to see, and `.never` leaves it to
+`RDPRemoteAppSession.launch`. xrdp starts its RemoteApp side only for a launch,
+so it needs `.always`.
+
 The pixels come in one of two ways. In Enhanced RemoteApp mode
 (`RDPRemoteAppSession.isEnhanced`) each window has pictures of its own, with
-its shadow and transparency: `windowMapping` on the frame names the window.
-Otherwise the windows are parts of the desktop's picture. On macOS,
-`RDPKitAppKit`'s views show and control one window either way. Give each
-window a video view, a presenter and an input view, hand every presenter every
-frame, and call this whenever `onRemoteAppEvent`, `onServerLayout` or a new
-size of the views brings a change:
+their transparency: `windowMapping` on the frame names the window. Otherwise
+the windows are parts of the desktop's picture. On macOS, `RDPKitAppKit`'s
+views show and control one window either way. Give each window an `NSWindow`
+with a video view, a presenter and an input view, hand every presenter every
+frame, and place the window with each event about it, each new layout and
+each new size of the views. Make none for a window that is hidden, cloaked or
+without a width or height: Windows announces two helper windows as shown at
+0x0 before any program runs.
 
 ```swift
-// In an NSWindow with isOpaque off and a clear background color.
+// `nsWindow` has isOpaque off, a clear background color, and ignoresMouseEvents
+// set to false, so that it takes the mouse where it is clear.
 func update(
     _ window: RDPRemoteAppWindow,
     isEnhanced: Bool,
@@ -285,7 +298,14 @@ func update(
     videoView: RDPRemoteDesktopVideoView,
     inputView: RDPRemoteInputView
 ) {
-    guard let viewport = RDPRemoteAppWindowViewport(window: window, layout: layout, view: videoView) else {
+    // `nsWindow` covers `window.frameWithResizeMargins`: a user drags the window's edges in a
+    // strip outside it.
+    guard let viewport = RDPRemoteAppWindowViewport(
+        window: window,
+        layout: layout,
+        view: videoView,
+        includesResizeMargins: true
+    ) else {
         return
     }
     videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced)
@@ -293,14 +313,43 @@ func update(
 }
 ```
 
+The layout comes from `RDPLiveSession`, along with the decoded frames. A server
+sends a frame only when something changes, so keep the latest of the desktop
+and of each window for the views made after it:
+
+```swift
+// The desktop's is under nil. Remove a window's with its windowDeleted.
+var latestFrames: [UInt64?: RDPDecodedFramePresentation] = [:]
+
+let events = RDPLiveSession.Events(
+    onFrameDecoded: { presentation, _, _, _ in
+        latestFrames[presentation.frame.windowMapping?.windowID] = presentation
+        presenters.forEach { $0.present(presentation) }
+    },
+    onFrameDecodeFailed: { _, error in print("not shown: \(error)") },
+    onServerLayout: { layout in updateAllWindows(layout) },
+    onEnd: { report in print("ended: \(report.status)") }
+)
+// After the first `update` of a new window; it shows only its own.
+latestFrames.values.forEach { newPresenter.present($0) }
+```
+
+Input goes to the server's desktop, where another window may lie in front.
+When the user turns to a window, call `setActive(true, window:)` on the
+`RDPRemoteAppSession`, and order the app's windows as `activeWindowChanged` and
+`windowOrderChanged` say.
+
 While `desktopMonitoringChanged(isMonitored: false)` was the last word, such as
 at a logon screen or a User Account Control prompt, there are no windows, and
 the user needs to see the desktop's picture to go on.
 
-RemoteApp was checked live against xrdp 0.10.1, which sends parts of the
-desktop's picture, and against the version of Weston in WSL (WSLg), which sends
-pictures for each window. It has not been checked against Windows, where only
-programs an administrator published start by default.
+RemoteApp was checked live against Windows Server 2025, against the version of
+Weston in WSL (WSLg), which both send pictures for each window, and against
+xrdp 0.10.1, which sends parts of the desktop's picture. Windows starts only
+programs an administrator has allowed, in `TSAppAllowList` or all of them with
+`fDisabledAllowList`. It sends the pixels outside a window's rounded corners as
+opaque black and no shadow, so an app that wants them round clips them itself;
+Weston sends both with their transparency.
 
 ## Features
 
@@ -426,14 +475,17 @@ programs an administrator published start by default.
   `RDPFramePresenter`, which paces them to the display's refresh without
   waking an idle main thread
 - Showing and controlling one RemoteApp window: `RDPRemoteAppWindowViewport`
-  maps input to the desktop's coordinates and finds the window's part of the
-  desktop's picture, `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that
-  or the window's own pictures on a clear background, and `RDPRemoteInputView`
+  maps input to the desktop's coordinates, in the strips around the window that
+  resize it too, and places the desktop's picture for the window's part of it,
+  `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that or the window's own
+  pictures on a clear background, and `RDPRemoteInputView`
   can follow the pointer over a menu whose panel is not key
   (`tracksPointerWithoutKeyWindow`)
 - Showing one monitor of a multi-monitor desktop: `RDPRemoteDisplayViewport`
-  maps input within a `sourceRect` such as an `RDPRemoteMonitor`'s, and
-  `RDPFrameSampleBufferFactory.sourceRect` crops the picture to it
+  maps input within a `sourceRect` such as an `RDPRemoteMonitor`'s,
+  `RDPRemoteDesktopVideoView.sourceRect` shows that part of each frame, also in
+  several views at once, and `RDPFrameSampleBufferFactory.sourceRect` crops the
+  picture for an app's own layer
 
 ### Clipboard And Files
 
