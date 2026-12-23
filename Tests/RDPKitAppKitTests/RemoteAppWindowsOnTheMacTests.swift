@@ -502,6 +502,32 @@ struct RemoteAppWindowsOnTheMac {
         }
     }
 
+    /// Putting the front window behind the others had it disappear behind another app's.
+    @Test func noWindowGoesBehindAnotherOfTheAppsToFollowTheOrder() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        let behind = session.appWindow()
+        behind.orderFront(nil)
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        settings.orderFront(nil)
+        try session.open(remoteWindow(3))
+        func order() -> [String] {
+            NSApp.orderedWindows.filter(\.isVisible).compactMap { window in
+                if window === settings {
+                    return "settings"
+                }
+                return window === behind ? "behind" : session.windows.presenters.first { $1.window === window }.map { "\($0.key)" }
+            }
+        }
+        #expect(order() == ["3", "settings", "2", "1", "behind"])
+        session.handle(.windowOrderChanged([2, 1, 3]))
+        #expect(order() == ["2", "1", "3", "settings", "behind"])
+        session.handle(.windowOrderChanged([2, 3, 1]))
+        #expect(order() == ["2", "3", "1", "settings", "behind"])
+    }
+
     // MARK: - Minimizing
 
     @Test func aWindowTheServerMinimizesGoesToTheDockAndBack() throws {

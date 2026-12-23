@@ -299,18 +299,30 @@ struct RDPRemoteAppWindowArrangement {
     }
 
     /// How to bring `shown`, the session's windows on the Mac from front to back, into the server's
-    /// order: each window to put right behind another, in turn. Clicks land where the server has the
-    /// windows, so what the user sees in front has to be in front there. The first window stays, so
-    /// none comes in front of another app's. Windows the server says nothing of stay out of it, and
-    /// so does a switch of the user's own that the server has not answered yet.
-    func reordering(of shown: [UInt32]) -> [(id: UInt32, behind: UInt32)] {
+    /// order: each window to put right in front of another, in turn. Clicks land where the server has
+    /// the windows, so what the user sees in front has to be in front there.
+    ///
+    /// None goes further back, where another app's window or one of the app's own could cover it, and
+    /// none gets in front of those that cover all of `shown`. Windows the server says nothing of stay
+    /// out of it, and so does a switch of the user's own that the server has not answered yet.
+    func reordering(of shown: [UInt32]) -> [(id: UInt32, inFrontOf: UInt32)] {
         let places = places
-        let current = shown.filter { places[$0] != nil }
+        var current = shown.filter { places[$0] != nil }
         let wanted = current.sorted { (places[$0] ?? 0) < (places[$1] ?? 0) }
         guard wanted != current, focus.isAnswered(byFrontWindow: wanted.first) else {
             return []
         }
-        return zip(wanted.dropFirst(), wanted).map { (id: $0, behind: $1) }
+        var moves: [(id: UInt32, inFrontOf: UInt32)] = []
+        // From the back: the window behind is where it stays by then.
+        for (behind, id) in zip(wanted.reversed(), wanted.reversed().dropFirst()) {
+            guard let from = current.firstIndex(of: id), let to = current.firstIndex(of: behind), from > to else {
+                continue
+            }
+            current.remove(at: from)
+            current.insert(id, at: to)
+            moves.append((id, behind))
+        }
+        return moves
     }
 
     // MARK: - The window with the desktop

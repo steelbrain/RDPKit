@@ -250,14 +250,15 @@ private final class Told<State> {
 
 // MARK: - Order
 
-@Test func windowsFollowTheServersOrderBehindTheFrontOne() {
+@Test func windowsFollowTheServersOrderByComingForward() {
     func moves(_ shown: [UInt32], order: [UInt32]) -> [[UInt32]] {
-        model([window(1), window(2), window(3)], order: order).reordering(of: shown).map { [$0.id, $0.behind] }
+        model([window(1), window(2), window(3)], order: order).reordering(of: shown).map { [$0.id, $0.inFrontOf] }
     }
     #expect(moves([1, 2, 3], order: [9, 1, 8, 2, 3]).isEmpty)
-    #expect(moves([1, 2, 3], order: [3, 1, 2]) == [[1, 3], [2, 1]])
+    #expect(moves([1, 2, 3], order: [3, 1, 2]) == [[3, 1]])
+    #expect(moves([1, 2, 3], order: [2, 3, 1]) == [[3, 1], [2, 3]])
     // One the server says nothing of stays where it is.
-    #expect(moves([2, 3, 1], order: [1, 2]) == [[2, 1]])
+    #expect(moves([2, 3, 1], order: [1, 2]) == [[1, 2]])
     #expect(moves([1, 2, 3], order: []).isEmpty)
 }
 
@@ -269,10 +270,10 @@ private final class Told<State> {
     #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
     #expect(notepad.state.reordering(of: [2, 1]).isEmpty)
     notepad.state.apply(.windowOrderChanged([2, 1]))
-    #expect(notepad.state.reordering(of: [1, 2]).map(\.id) == [1])
+    #expect(notepad.state.reordering(of: [1, 2]).map(\.id) == [2])
     notepad.state.apply(.activeWindowChanged(id: 2))
     notepad.state.apply(.windowOrderChanged([1, 2]))
-    #expect(notepad.state.reordering(of: [2, 1]).map(\.id) == [2])
+    #expect(notepad.state.reordering(of: [2, 1]).map(\.id) == [1])
 }
 
 // MARK: - Focus

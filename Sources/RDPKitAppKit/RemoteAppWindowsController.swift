@@ -509,8 +509,8 @@ public final class RDPRemoteAppWindowsController {
             return
         }
         for move in arrangement.reordering(of: idsFromFront) {
-            if let window = presenters[move.id]?.window, let other = presenters[move.behind]?.window {
-                window.order(.below, relativeTo: other.windowNumber)
+            if let window = presenters[move.id]?.window, let other = presenters[move.inFrontOf]?.window {
+                window.order(.above, relativeTo: other.windowNumber)
             }
         }
     }
