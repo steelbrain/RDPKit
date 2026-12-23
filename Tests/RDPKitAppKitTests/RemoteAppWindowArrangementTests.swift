@@ -67,31 +67,32 @@ private final class Told<State> {
 
     #expect(Set(shown.keys) == [1, 5])
     #expect(shown[1] == RDPRemoteAppWindowPresentation(
-        title: "Untitled - Notepad", parentID: nil, isPopup: false, tracksPointer: false, isListed: true, isMinimized: false
+        title: "Untitled - Notepad", parentID: nil, isPopup: false, isListed: true, isMinimized: false
     ))
     #expect(shown[5]?.isMinimized == true)
 }
 
 /// How Windows Server 2025 drew windows of each kind at 100 % and 200 % (live, 2026-12-22).
 @Test func cornersAreAsRoundAsTheServerDrawsThem() {
-    let kinds: [(name: String, style: (UInt32, UInt32), radius: CGFloat)] = [
-        ("main window", Style.main, 8),
-        ("dialog", Style.dialog, 8),
-        ("dialog without a system menu", (0x0003_0000, 0x0004_0000), 8),
-        ("message box", (0x8008_0000, 0), 8),
-        ("resizable file dialog", (0x800C_0000, 0), 8),
-        ("tool window", (0x000B_0000, 0x0004_0080), 4),
-        ("menu of Windows' own", (0x8000_0000, 0x0000_0088), 4),
-        ("menu of Windows Forms", Style.menu, 0),
-        ("list of a combo box", (0x4000_0000, 0x0000_0088), 0),
+    let kinds: [(name: String, title: String, style: (UInt32, UInt32), radius: CGFloat)] = [
+        ("main window", "", Style.main, 8),
+        ("dialog", "", Style.dialog, 8),
+        ("dialog without a system menu", "", (0x0003_0000, 0x0004_0000), 8),
+        ("dialog without a close box", "Working", (0x8000_0000, 0), 8),
+        ("message box", "", (0x8008_0000, 0), 8),
+        ("resizable file dialog", "", (0x800C_0000, 0), 8),
+        ("tool window", "", (0x000B_0000, 0x0004_0080), 4),
+        ("menu of Windows' own", "", (0x8000_0000, 0x0000_0088), 4),
+        ("menu of Windows Forms", "", Style.menu, 0),
+        ("list of a combo box", "", (0x4000_0000, 0x0000_0088), 0),
     ]
     let id = UInt32(1)
     for kind in kinds {
-        var shown = model([window(id, style: kind.style)])
+        var shown = model([window(id, kind.title, style: kind.style)])
         #expect(shown.presentations[id]?.cornerRadius == 0, "\(kind.name) of a server that rounds none")
         shown.roundsCorners = true
         #expect(shown.presentations[id]?.cornerRadius == kind.radius, "\(kind.name)")
-        shown.apply(.windowUpdated(window(id, style: kind.style, state: .maximized)))
+        shown.apply(.windowUpdated(window(id, kind.title, style: kind.style, state: .maximized)))
         #expect(shown.presentations[id]?.cornerRadius == 0, "maximized \(kind.name)")
     }
 }
@@ -118,7 +119,6 @@ private final class Told<State> {
     #expect(children.map(\.isListed) == [false, false, false, false])
     // The two that take no keyboard.
     #expect(children.map(\.isPopup) == [false, true, false, true])
-    #expect(children.map(\.tracksPointer) == [false, true, false, true])
 }
 
 /// xrdp's main windows have an owner it never sends, and some programs keep a hidden window that
@@ -128,8 +128,8 @@ private final class Told<State> {
         window(1, "On xrdp", owner: 99),
         window(2, "Hidden owner", state: .hidden),
         window(3, "Main form", owner: 2),
-        // A menu on its own can take the keyboard, as nothing else would.
-        window(4, "Start", owner: 98, style: Style.menu),
+        // Without a title either, as Style.menu.
+        window(4, owner: 2, style: Style.menu),
         // The nearest owner that shows, past one that does not.
         window(5, owner: 3, style: Style.dialog, state: .hidden),
         window(6, "Dialog", owner: 5, style: Style.dialog),
@@ -140,7 +140,6 @@ private final class Told<State> {
     #expect(shown[3]?.parentID == nil)
     #expect(shown[3]?.isListed == true)
     #expect(shown[4]?.isPopup == false)
-    #expect(shown[4]?.tracksPointer == true)
     #expect(shown[6]?.parentID == 3)
 }
 
@@ -168,6 +167,53 @@ private final class Told<State> {
     #expect(shown[1]?.isListed == false)
     #expect(shown[1]?.isPopup == false)
     #expect(shown[2]?.isListed == false)
+}
+
+/// What Windows Server 2025 and xrdp sent of windows of each kind (live, 2026-12-22): never whether one
+/// has a caption, so dialogs without a close box look like menus but for their title.
+@Test func onlyMenusAndTheLikeLeaveTheKeyboardWithTheirWindow() {
+    let kinds: [(name: String, title: String, owner: UInt32?, style: (UInt32, UInt32), isPopup: Bool)] = [
+        ("dialog without a close box", "Working", 1, (0x8000_0000, 0), false),
+        ("one that can be resized", "Working", 1, (0x8004_0000, 0), false),
+        ("one that is no popup window", "Working", 1, (0, 0), false),
+        ("dialog behind another, thus disabled", "Working", 1, (0x8800_0000, 0), false),
+        ("palette with text fields", "Find", 1, (0x000B_0000, 0x0004_0080), false),
+        ("splash screen", "", nil, (0x8000_0000, 0), false),
+        ("window that is never activated", "Keyboard", 1, (0x8000_0000, 0x0800_0000), true),
+        ("menu of Windows' own", "", nil, (0x8000_0000, 0x0000_0088), true),
+        ("menu of Windows Forms", "", 1, Style.menu, true),
+        ("one before its window", "", 98, Style.menu, true),
+        ("list of a combo box", "", 1, (0x4000_0000, 0x0000_0088), true),
+        ("menu on xrdp", "title", 98, (0x8000_0000, 0x0000_0088), true),
+        ("dialog on xrdp", "Open", 98, (0x8000_0000, 0x0004_0000), false),
+    ]
+    for kind in kinds {
+        let shown = model([window(1), window(2, kind.title, owner: kind.owner, style: kind.style)]).presentations
+        #expect(shown[2]?.isPopup == kind.isPopup, "\(kind.name)")
+        #expect(shown[2]?.showsWithoutPicture == !kind.isPopup, "\(kind.name)")
+    }
+}
+
+/// Such as a program's search bar, which the user could not type into otherwise.
+@Test func aToolWindowOfItsOwnTakesTheKeyboardWhileItIsActive() {
+    var launcher = model([window(1, style: (0x8000_0000, 0x0000_0088))])
+    #expect(launcher.presentations[1]?.isPopup == true)
+    launcher.apply(.activeWindowChanged(id: 1))
+    #expect(launcher.presentations[1]?.isPopup == false)
+    #expect(launcher.windowToActivate == 1)
+}
+
+/// Windows says that a dialog is active before it says its title, 190 ms later once (observed live).
+@Test func aDialogGetsTheKeyboardOnceItHasItsTitle() {
+    let notepad = Told(model([window(1), window(2, owner: 1, style: (0x8000_0000, 0))]))
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    #expect(notepad.state.windowToActivate == 1)
+    notepad.asked { $0.followedServer() }
+    #expect(notepad.state.windowToActivate == nil)
+    notepad.state.apply(.windowUpdated(window(2, "Working", owner: 1, style: (0x8000_0000, 0))))
+    #expect(notepad.state.windowToActivate == 2)
+    notepad.asked { $0.followedServer() }
+    #expect(notepad.state.windowToActivate == nil)
 }
 
 /// Windows sends none of a window opened while no client was connected. The helper is the one Windows

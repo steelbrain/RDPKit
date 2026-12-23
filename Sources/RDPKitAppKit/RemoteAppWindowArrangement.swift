@@ -7,11 +7,9 @@ struct RDPRemoteAppWindowPresentation: Equatable {
     var title: String
     /// The remote window it belongs to and stays in front of, as a dialog or a menu does.
     var parentID: UInt32?
-    /// A menu or a tooltip: the keyboard stays with the window it belongs to.
+    /// A menu, a tooltip or the like. The keyboard stays with the window it belongs to, and the server
+    /// gets the pointer's moves over it all the same, as a menu follows them.
     var isPopup: Bool
-    /// Whether the server gets the pointer's moves over it while another window has the keyboard: a
-    /// menu follows them, also one whose window is unknown, as all of xrdp's are.
-    var tracksPointer: Bool
     /// Whether the Window menu lists it, and with it the Dock icon's menu.
     var isListed: Bool
     var isMinimized: Bool
@@ -121,14 +119,14 @@ struct RDPRemoteAppWindowArrangement {
 
     private func presentation(of window: RDPRemoteAppWindow) -> RDPRemoteAppWindowPresentation {
         let parentID = parentID(of: window)
-        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = title(of: window)
+        let isPopup = isPopup(window)
         return RDPRemoteAppWindowPresentation(
             title: title.isEmpty ? untitledWindowTitle : title,
             parentID: parentID,
-            isPopup: parentID != nil && isPopup(window),
-            tracksPointer: isPopup(window),
+            isPopup: isPopup,
             // Windows says of dialogs and menus too that they have a taskbar button.
-            isListed: window.hasTaskbarButton && parentID == nil
+            isListed: window.hasTaskbarButton && parentID == nil && !isPopup
                 && window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) == 0,
             isMinimized: window.showState == .minimized || hiddenAsMinimized.contains(window.id),
             cornerRadius: cornerRadius(of: window)
@@ -149,8 +147,12 @@ struct RDPRemoteAppWindowArrangement {
         if window.extendedStyle & WindowStyle.toolWindow != 0 {
             return 4
         }
-        // Such as the menus of Windows Forms.
-        return isFramelessPopup(window) ? 0 : 8
+        // Such as the menus of Windows Forms. With a title it has a caption, and so a frame.
+        return isFrameless(window) && window.style & WindowStyle.popup != 0 && title(of: window).isEmpty ? 0 : 8
+    }
+
+    private func title(of window: RDPRemoteAppWindow) -> String {
+        window.title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The nearest owner that shows. One the server never sends, as those of xrdp's main windows,
@@ -183,17 +185,31 @@ struct RDPRemoteAppWindowArrangement {
         return nil
     }
 
+    /// Whether the window leaves the keyboard with another. Windows never sends whether a window has a
+    /// caption, so a dialog without a close box is told from a menu by its title (observed live).
     private func isPopup(_ window: RDPRemoteAppWindow) -> Bool {
-        if window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) != 0 {
+        if window.extendedStyle & WindowStyle.noActivate != 0 {
             return true
         }
-        return isFramelessPopup(window)
+        guard isFrameless(window) else {
+            return false
+        }
+        if window.extendedStyle & WindowStyle.toolWindow != 0 {
+            // Windows' own menus, and xrdp's, which have a title. Windows makes none of its own the
+            // active window: one that is, is a program's window that belongs to no other.
+            return window.ownerID != nil || focus.activeWindowID != window.id
+        }
+        // Such as the menus of Windows Forms. One can come before the window it belongs to. An owner
+        // that is hidden is that of a main window.
+        guard window.style & WindowStyle.popup != 0, title(of: window).isEmpty, let ownerID = window.ownerID else {
+            return false
+        }
+        return windows[ownerID] == nil || parentID(of: window) != nil
     }
 
-    /// A dialog can be a popup window too, but has a system menu.
-    private func isFramelessPopup(_ window: RDPRemoteAppWindow) -> Bool {
-        window.style & WindowStyle.popup != 0
-            && window.style & (WindowStyle.systemMenu | WindowStyle.resizable) == 0
+    /// Whether the window has neither a close box nor an edge to resize it by.
+    private func isFrameless(_ window: RDPRemoteAppWindow) -> Bool {
+        window.style & (WindowStyle.systemMenu | WindowStyle.resizable) == 0
     }
 
     // MARK: - Focus
@@ -232,13 +248,15 @@ struct RDPRemoteAppWindowArrangement {
     }
 
     /// The window the server activated last, for the Mac to bring to the front as soon as it shows;
-    /// nil once `followedServer()`, or when the user turned to another window since.
+    /// nil once `followedServer()`, or when the user turned to another window since. A dialog can
+    /// come without its title at first and pass for a menu: the keyboard goes to it once it does not.
     var windowToActivate: UInt32? {
-        keyboardWindowID(for: focus.windowToActivate)
+        let id = keyboardWindowID(for: focus.windowToActivate)
+        return id == focus.followedWindowID ? nil : id
     }
 
     mutating func followedServer() {
-        focus.followedServer()
+        focus.followedServer(to: keyboardWindowID(for: focus.windowToActivate))
     }
 
     /// The window with the keyboard went: the one the server has active is to get it.
@@ -333,7 +351,15 @@ struct RDPRemoteAppFocus {
     /// Whether the server was told that the keyboard left: whatever it says until it hears of the
     /// next window can be from before that.
     private var isAway = false
-    fileprivate private(set) var windowToActivate: UInt32?
+    /// The window the server activated last, until the user turns to another.
+    fileprivate private(set) var windowToActivate: UInt32? {
+        didSet {
+            followedWindowID = nil
+        }
+    }
+
+    /// The one that got the keyboard for it.
+    fileprivate private(set) var followedWindowID: UInt32?
 
     mutating func serverActivated(_ id: UInt32?) {
         // Windows repeats it with every change of its windows: nothing new.
@@ -390,8 +416,8 @@ struct RDPRemoteAppFocus {
         return id
     }
 
-    fileprivate mutating func followedServer() {
-        windowToActivate = nil
+    fileprivate mutating func followedServer(to id: UInt32?) {
+        followedWindowID = id
     }
 
     fileprivate mutating func followAgain() {

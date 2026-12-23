@@ -82,6 +82,14 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.nsWindow(2)?.canBecomeKey == true)
         #expect(session.nsWindow(3)?.canBecomeKey == false)
         #expect(session.nsWindow(3)?.canBecomeMain == false)
+        // A dialog without a close box, which is active before it has its title.
+        session.mac.choose(try #require(session.nsWindow(1)))
+        try session.open(remoteWindow(4, "", owner: 1, style: 0x8000_0000))
+        session.handle(.activeWindowChanged(id: 4))
+        #expect(session.keyWindowID == 1)
+        session.handle(.windowUpdated(remoteWindow(4, "Working", owner: 1, style: 0x8000_0000)))
+        #expect(session.keyWindowID == 4)
+        #expect(session.videoView(4)?.videoLayout?.cornerRadius == 8)
         // The server sees the pointer move over the menu, though another window has the keyboard.
         #expect(session.inputView(3)?.tracksPointerWithoutKeyWindow == true)
         #expect(session.inputView(1)?.tracksPointerWithoutKeyWindow == false)

@@ -160,7 +160,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         self.remoteWindow = remoteWindow
         window.takesKeyboard = !presentation.isPopup
         window.isMaximized = remoteWindow.showState == .maximized
-        inputView.tracksPointerWithoutKeyWindow = presentation.tracksPointer
+        inputView.tracksPointerWithoutKeyWindow = presentation.isPopup
         if window.title != presentation.title {
             window.title = presentation.title
         }
