@@ -600,10 +600,41 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
     #expect(try harness.sentOrderTypes() == [0x01])
 }
 
+/// One of the shell's own, which Windows Server 2025 shows for a moment before it leaves the desktop.
+private let shellWindow = "2e 14 00 10 04 00 11 74 01 01 00 05 f1 04 00 00 04 00 00 00"
+private let shellWindowHidden = "2e 0c 00 10 00 00 01 74 01 01 00 00"
+
+@Test func refusedLaunchBesideTheShellsWindowEndsTheSession() throws {
+    let list = [synchronizationBegan] + windowsServerWindows + [synchronizationCompleted]
+    func refused(_ window: String) throws -> RemoteAppHarness {
+        let harness = try RemoteAppHarness()
+        try harness.receive(handshake)
+        try harness.receiveOrders(list + [window])
+        try harness.receiveLaunchResult(5)
+        #expect(try #require(harness.wait) < .seconds(3))
+        return harness
+    }
+    let hidden = try refused(shellWindow)
+    try hidden.receiveOrders(shellWindowHidden)
+    let error = #expect(throws: RDPConnectionError.self) { try hidden.passDeadline() }
+    #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .fileNotFound)))
+
+    // The server leaves the desktop before it says that the window is gone.
+    let left = try refused(shellWindow)
+    try left.receiveOrders(desktopNotMonitored)
+    #expect(try #require(left.wait) > .seconds(3))
+    #expect(throws: RDPConnectionError.self) { try left.receiveOrders(list) }
+
+    // One that stays is the session's own, which the user can close then.
+    let joined = try refused(shownWindow)
+    try joined.passDeadline()
+    #expect(joined.wait == nil)
+    try joined.receiveOrders([shownWindowDeleted] + list)
+}
+
 /// The wait for the session's windows ends, or a launch is refused, between that window and the server
 /// leaving.
 @Test func windowAfterTheListSettlesTheLaunchOnlyOnceTheServerStays() throws {
-    let shellWindow = "2e 14 00 10 04 00 11 74 01 01 00 05 f1 04 00 00 04 00 00 00"
     let list = [synchronizationBegan] + windowsServerWindows + [synchronizationCompleted]
     for (isHidden, isRefused) in [(true, false), (false, false), (true, true)] {
         let harness = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
@@ -615,7 +646,7 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
         let deadline = harness.connection.remoteApp?.deadline
         try harness.receiveOrders(shellWindow)
         if isHidden {
-            try harness.receiveOrders("2e 0c 00 10 00 00 01 74 01 01 00 00")
+            try harness.receiveOrders(shellWindowHidden)
         }
         if let deadline {
             try harness.connection.handleRemoteAppDeadline(now: deadline)

@@ -384,13 +384,8 @@ extension RDPClientConnection {
         }
         self.remoteApp?.deadline = nil
         let joinsSession = remoteApp.launchCondition == .ifNoWindowIsOpen
-        if joinsSession, let lastShownChange = remoteApp.lastShownChange {
-            let end = lastShownChange + .seconds(Self.remoteAppSettlingSeconds)
-            if isListComplete || end <= now {
-                self.remoteApp?.launch = .done
-            } else {
-                self.remoteApp?.deadline = end
-            }
+        if joinsSession, remoteApp.lastShownChange != nil {
+            settleLaunch(isListComplete: isListComplete, now: now)
             return
         }
         guard remoteApp.model.isDesktopMonitored != false else {
@@ -405,6 +400,17 @@ extension RDPClientConnection {
         }
         self.remoteApp?.launch = .sent
         try session.launchConfigured(remoteApp.app)
+    }
+
+    /// Counts what the server shows as the session's own, now or once it has stayed for long enough.
+    private func settleLaunch(isListComplete: Bool, now: NIODeadline) {
+        if !isListComplete, let lastShownChange = remoteApp?.lastShownChange,
+           case let end = lastShownChange + .seconds(Self.remoteAppSettlingSeconds), end > now {
+            remoteApp?.deadline = end
+        } else {
+            remoteApp?.launch = .done
+            remoteApp?.deadline = nil
+        }
     }
 
     private func handleLaunchResult(_ result: RDPRemoteAppLaunchResult) throws {
@@ -426,24 +432,38 @@ extension RDPClientConnection {
         if isToBeRetried {
             try launchIfDue(wasRefused: true)
         }
-        try endAfterFailedLaunch()
         if case .failed = remoteApp?.launch {
             remoteApp?.deadline = .now() + .seconds(Int64(configuration.timeoutSeconds))
         }
+        try endAfterFailedLaunch()
     }
 
     /// A session whose program could not start has nothing to show, unless it was there before
     /// with other windows, which the server may still be sending, or the app launched another
     /// program. The server need not say when it has sent them: Weston's ARC_COMPLETED stays in its
-    /// buffer until a window opens. Nor need it answer the other launch.
-    private func endAfterFailedLaunch(isWaitOver: Bool = false, now: NIODeadline = .now()) throws {
+    /// buffer until a window opens. Nor need it answer the other launch. A window that shows can be
+    /// the shell's, as for ``launchIfDue(isListComplete:isWaitOver:wasRefused:now:)``.
+    private func endAfterFailedLaunch(
+        isListComplete: Bool = false,
+        isWaitOver: Bool = false,
+        now: NIODeadline = .now()
+    ) throws {
         guard let remoteApp, case let .failed(result) = remoteApp.launch else {
             return
         }
         let otherLaunches = remoteApp.session?.otherLaunches
-        guard remoteApp.model.showsNothing, otherLaunches != .succeeded else {
+        guard otherLaunches != .succeeded else {
             self.remoteApp?.launch = .done
             self.remoteApp?.deadline = nil
+            return
+        }
+        guard remoteApp.model.isDesktopMonitored != false,
+              isWaitOver || !remoteApp.model.isSynchronizing
+        else {
+            return
+        }
+        guard remoteApp.model.showsNothing else {
+            settleLaunch(isListComplete: isListComplete, now: now)
             return
         }
         if case let .pending(since) = otherLaunches {
@@ -455,11 +475,6 @@ extension RDPClientConnection {
                 self.remoteApp?.deadline = end
                 return
             }
-        }
-        guard remoteApp.model.isDesktopMonitored != false,
-              isWaitOver || !remoteApp.model.isSynchronizing
-        else {
-            return
         }
         throw RDPConnectionError(
             .remoteAppLaunch(result: result),
@@ -533,7 +548,7 @@ extension RDPClientConnection {
                 }
             case .synchronizationBegan, .synchronizationCompleted:
                 try launchIfDue(isListComplete: event == .synchronizationCompleted)
-                try endAfterFailedLaunch()
+                try endAfterFailedLaunch(isListComplete: event == .synchronizationCompleted)
             default:
                 break
             }
