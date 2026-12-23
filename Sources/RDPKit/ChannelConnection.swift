@@ -29,7 +29,9 @@ extension RDPClientConnection {
             monitorLayout: configuration.connectionMonitorLayout(
                 extendedClientDataSupported: extendedClientDataSupported
             ),
-            requestsMonitorLayoutPDU: configuration.receivesServerMonitorLayout
+            // A RemoteApp window's place counts from the primary monitor, so where that is on the
+            // desktop's picture is to be known.
+            requestsMonitorLayoutPDU: configuration.receivesServerMonitorLayout || configuration.remoteApp != nil
         )
         // The desktop is the one asked for until a Demand Active sets one.
         resizeDesktop(width: mcsConfiguration.desktopWidth, height: mcsConfiguration.desktopHeight)

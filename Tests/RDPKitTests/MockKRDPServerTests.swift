@@ -577,6 +577,13 @@ struct MockKRDPServerTests {
         #expect(run.report.rdpMonitorLayoutIssues == [])
     }
 
+    /// Its windows' places count from the primary monitor, which the server then says the place of.
+    @Test func remoteAppAsksForTheServersMonitorLayout() throws {
+        let run = try runMock(.init(), { $0.remoteApp = RDPRemoteApp(program: "||App") })
+        #expect(run.transcript.clientDataBlocks.first?.littleEndianUInt16(at: 144) == 0x01EF)
+        #expect(try runMock(.init(), { _ in }).transcript.clientDataBlocks.first?.littleEndianUInt16(at: 144) == 0x01AF)
+    }
+
     /// The auto-reconnect cookie ends the Client Info PDU ([MS-RDPBCGR] 2.2.1.11.1.1.1). A wire
     /// transcript records the client's PDUs, and so its cookie, by length only.
     @Test func clientSendsItsAutoReconnectCookie() throws {

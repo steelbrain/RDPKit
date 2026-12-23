@@ -100,6 +100,8 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// ``RDPGraphicsFrameSnapshot/monitors`` are the ones to trust. Without RDPGFX frames carry the
     /// PDU's, so set this in an app that asks for several monitors through Display Control alone:
     /// xrdp 0.10.1 makes them for any client, but names them only to one that asked for the PDU.
+    /// A ``remoteApp`` session always asks for it, as its windows' places count from the primary
+    /// monitor.
     public var receivesServerMonitorLayout: Bool
     /// Asks the server for a keyframe after video fails to decode, which Windows 11 and
     /// gnome-remote-desktop send no other way: once the frame handler throws

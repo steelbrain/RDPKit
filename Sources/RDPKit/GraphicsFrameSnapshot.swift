@@ -241,8 +241,9 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     ///
     /// Empty when the server named none: before a ResetGraphics; without RDPGFX from a server that
     /// knows no such PDU, or for a client that asked for none, which takes
-    /// ``RDPConnectionConfiguration/monitorLayout`` or
-    /// ``RDPConnectionConfiguration/receivesServerMonitorLayout``. Take the desktop for one monitor
+    /// ``RDPConnectionConfiguration/monitorLayout``,
+    /// ``RDPConnectionConfiguration/receivesServerMonitorLayout`` or
+    /// ``RDPConnectionConfiguration/remoteApp``. Take the desktop for one monitor
     /// then, whatever layout was asked for, as a server that knows no several monitors makes it
     /// that.
     public var monitors: [RDPRemoteMonitor]
