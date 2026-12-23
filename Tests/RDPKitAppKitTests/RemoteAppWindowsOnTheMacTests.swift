@@ -143,6 +143,104 @@ struct RemoteAppWindowsOnTheMac {
         #expect(sessionWindow.isVisible)
     }
 
+    // MARK: - The end
+
+    /// Runs the session's steps and tells after how many seconds it is over, if within a minute.
+    private func finish(_ steps: (RemoteAppSessionOnTheMac) throws -> Void) rethrows -> Int? {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        var isFinished = false
+        session.windows.onFinish = { isFinished = true }
+        try steps(session)
+        for second in 1 ... 60 {
+            session.mac.pass(.seconds(1))
+            if isFinished {
+                return second
+            }
+        }
+        return nil
+    }
+
+    @Test func theSessionIsOverSomeTimeAfterItsLastWindow() throws {
+        let programsEnd = try finish { session in
+            var phases: [RDPRemoteAppWindowsController.Phase] = []
+            session.windows.onPhaseChange = { [windows = session.windows] in phases.append(windows.phase) }
+            // A logon screen comes before the program: nothing to finish.
+            session.handle(.desktopMonitoringChanged(isMonitored: false))
+            session.handle(.desktopMonitoringChanged(isMonitored: true))
+            session.mac.pass(.seconds(30))
+            // The splash screen, and the main window a while later.
+            try session.open(remoteWindow(1))
+            session.handle(.windowDeleted(id: 1))
+            session.mac.pass(.seconds(19))
+            try session.open(remoteWindow(2))
+            session.mac.pass(.seconds(30))
+            session.handle(.windowDeleted(id: 2))
+            #expect(phases == [.desktop, .starting, .windows, .noWindow, .windows, .noWindow])
+        }
+        #expect(programsEnd == 20)
+        let shorterTime = try finish { session in
+            session.windows.timeWithoutWindow = .seconds(3)
+            try session.open(remoteWindow(1))
+            session.handle(.windowDeleted(id: 1))
+        }
+        #expect(shorterTime == 3)
+        // Windows takes all windows away while the screen is locked.
+        let locked = try finish { session in
+            try session.open(remoteWindow(1))
+            session.handle(.windowDeleted(id: 1))
+            session.handle(.desktopMonitoringChanged(isMonitored: false))
+        }
+        #expect(locked == nil)
+    }
+
+    /// Windows' shell announces a window for a moment before the program runs (observed live).
+    @Test func aWindowNobodySawIsNotTheProgramsLast() throws {
+        let flashed = try finish { session in
+            try session.open(remoteWindow(1), withPicture: false)
+            session.handle(.windowDeleted(id: 1))
+            #expect(session.windows.phase == .starting)
+        }
+        #expect(flashed == nil)
+    }
+
+    /// A helper window whose picture never comes is nothing to see or restore.
+    @Test func aHelperWithoutAPictureDoesNotKeepTheSession() throws {
+        let helper = remoteWindow(2, "", style: 0x8000_0000, extendedStyle: 0x0800_0080)
+        let helperLeft = try finish { session in
+            try session.open(remoteWindow(1))
+            try session.open(helper, withPicture: false)
+            session.handle(.windowDeleted(id: 1))
+            #expect(session.windows.phase == .noWindow)
+        }
+        #expect(helperLeft == 20)
+        // The user sees the title of a window that has one.
+        let titledLeft = try finish { session in
+            try session.open(remoteWindow(1))
+            try session.open(remoteWindow(2), withPicture: false)
+            session.handle(.windowDeleted(id: 1))
+        }
+        #expect(titledLeft == nil)
+    }
+
+    /// Windows come in once the app shows again.
+    @Test func aWindowOpenedWhileTheAppIsHiddenKeepsTheSession() throws {
+        let openedHidden = try finish { session in
+            try session.open(remoteWindow(1))
+            session.mac.isHidden = true
+            session.handle(.windowDeleted(id: 1))
+            try session.open(remoteWindow(2))
+            #expect(session.windows.presenters[2] == nil)
+        }
+        #expect(openedHidden == nil)
+        let closedHidden = try finish { session in
+            try session.open(remoteWindow(1))
+            session.mac.isHidden = true
+            session.handle(.windowDeleted(id: 1))
+        }
+        #expect(closedHidden == 20)
+    }
+
     // MARK: - The session window
 
     @Test func theSessionWindowShowsWhileTheProgramHasNone() throws {

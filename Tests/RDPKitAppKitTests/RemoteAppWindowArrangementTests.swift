@@ -399,7 +399,6 @@ private final class Told<State> {
     }
     // Before the first window, such as at the logon screen of a server without NLA.
     #expect(shows(true, visible: false))
-    #expect(notepad.isFinished == false)
     notepad.apply(.desktopMonitoringChanged(isMonitored: true))
     notepad.apply(.windowCreated(window(1)))
     // Created, and shown once it has a picture.
@@ -411,7 +410,6 @@ private final class Told<State> {
     notepad.apply(.windowDeleted(id: 1))
     notepad.apply(.desktopMonitoringChanged(isMonitored: false))
     #expect(shows(false, visible: false))
-    #expect(notepad.isFinished == false)
     notepad.apply(.desktopMonitoringChanged(isMonitored: true))
     notepad.apply(.windowCreated(window(1)))
     #expect(shows(true, visible: true) == false)
@@ -419,16 +417,5 @@ private final class Told<State> {
     // Between a splash screen and the main window, or once the last one has closed.
     notepad.apply(.windowDeleted(id: 1))
     #expect(shows(false, visible: false) == false)
-    #expect(notepad.isFinished)
-}
-
-@Test func aSessionWithoutAWindowYetIsNotFinished() {
-    var notepad = model([window(1, size: (0, 0)), window(2, state: .hidden)])
-    #expect(notepad.isFinished == false)
-    notepad.apply(.windowUpdated(window(2, state: .minimized)))
-    #expect(notepad.hadWindow)
-    #expect(notepad.isFinished == false)
-    notepad.apply(.windowUpdated(window(2, state: .hidden)))
-    #expect(notepad.isFinished)
 }
 #endif

@@ -293,9 +293,21 @@ public final class RDPRemoteAppWindowsController {
 
     // MARK: - Windows
 
-    /// Whether windows of the program show, or are in the Dock.
+    /// Whether windows of the program show, or are in the Dock. Ones the server has yet to send a
+    /// picture of do not count: Windows' shell can announce a window for a moment before the program
+    /// runs, and a helper of the program's may never have one.
     private var hasWindows: Bool {
-        presenters.values.contains(where: \.isIn)
+        presenters.values.contains { $0.isIn && arrangement.isToShow($0.id) }
+    }
+
+    /// Whether the program's last window has gone. No notification icons are shown, so this does not
+    /// wait for a program that has only one of those left. While the app is hidden no window comes in,
+    /// so then those count that would.
+    private var isFinished: Bool {
+        guard hasShownWindow, !hasWindows, arrangement.isDesktopMonitored != false else {
+            return false
+        }
+        return !mac.isHidden || !arrangement.presentations.values.contains { $0.showsWithoutPicture || $0.isMinimized }
     }
 
     /// `layout` with the size of the desktop, which without the graphics channel only the desktop's
@@ -335,7 +347,7 @@ public final class RDPRemoteAppWindowsController {
             .desktop
         } else if hasWindows {
             .windows
-        } else if hasShownWindow || arrangement.isFinished {
+        } else if hasShownWindow {
             .noWindow
         } else {
             .starting
@@ -673,7 +685,7 @@ public final class RDPRemoteAppWindowsController {
     }
 
     private func scheduleFinish() {
-        guard arrangement.isFinished else {
+        guard isFinished else {
             finishTimer?.cancel()
             finishTimer = nil
             return

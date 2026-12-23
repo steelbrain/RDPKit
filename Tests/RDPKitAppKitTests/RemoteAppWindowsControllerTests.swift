@@ -147,29 +147,22 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
     #expect(first.inputSession == nil)
 }
 
+/// AppKit's own, which the tests with real windows stand in for.
 @MainActor
-@Test func aSessionWithoutAWindowForAWhileIsFinished() async throws {
-    _ = NSApplication.shared
-    let title = "Finish \(UUID())"
-    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
-    defer { windows.reset() }
-    windows.timeWithoutWindow = .milliseconds(1)
-    var phases: [RDPRemoteAppWindowsController.Phase] = []
-    windows.onPhaseChange = { phases.append(windows.phase) }
-    #expect(windows.phase == .starting)
-    // A logon screen comes before the program: nothing to finish.
-    windows.handle(.desktopMonitoringChanged(isMonitored: false))
-    windows.handle(.desktopMonitoringChanged(isMonitored: true))
-    #expect(phases == [.desktop, .starting])
-
-    await withCheckedContinuation { finished in
-        windows.onFinish = { finished.resume() }
-        windows.handle(.windowCreated(remoteWindow(1, title)))
-        windows.handle(.windowDeleted(id: 1))
+@Test func aTimerGoesOffUnlessCancelled() async {
+    let mac = RDPRemoteAppAppKit()
+    var went: [String] = []
+    let cancelled = mac.after(.milliseconds(1)) { went.append("cancelled") }
+    cancelled.cancel()
+    mac.after(.zero) { went.append("first") }
+    #expect(went.isEmpty)
+    await withCheckedContinuation { done in
+        mac.after(.milliseconds(5)) {
+            went.append("last")
+            done.resume()
+        }
     }
-    #expect(phases == [.desktop, .starting, .noWindow])
-    windows.reset()
-    #expect(windows.phase == .starting)
+    #expect(went == ["first", "last"])
 }
 
 /// An app can let go of a session without `reset()`: AppKit would keep its windows on the screen.

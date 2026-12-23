@@ -61,6 +61,7 @@ final class RDPRemoteAppAppKit: RDPRemoteAppMac {
         window.deminiaturize(nil)
     }
 
+    @discardableResult
     func after(_ time: Duration, _ action: @escaping @MainActor () -> Void) -> RDPRemoteAppTimer {
         let task = Task { @MainActor in
             if time > .zero {

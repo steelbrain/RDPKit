@@ -38,8 +38,6 @@ struct RDPRemoteAppWindowArrangement {
     private(set) var order: [UInt32] = []
     /// Nil until the server says.
     private(set) var isDesktopMonitored: Bool?
-    /// Whether there has been a window to show.
-    private(set) var hadWindow = false
     private(set) var focus = RDPRemoteAppFocus()
     var isWaitingForAnswers: Bool {
         focus.isWaiting
@@ -61,7 +59,6 @@ struct RDPRemoteAppWindowArrangement {
         case let .windowCreated(window), let .windowUpdated(window):
             followMinimizing(to: window)
             windows[window.id] = window
-            hadWindow = hadWindow || isShown(window)
         case let .windowDeleted(id):
             windows[id] = nil
             minimizeRequests.remove(id)
@@ -81,6 +78,11 @@ struct RDPRemoteAppWindowArrangement {
     /// own are in every session.
     var presentations: [UInt32: RDPRemoteAppWindowPresentation] {
         windows.filter { isShown($0.value) }.mapValues(presentation(of:))
+    }
+
+    /// Whether the window gets an `NSWindow`.
+    func isToShow(_ id: UInt32) -> Bool {
+        windows[id].map(isShown) == true
     }
 
     private func isShown(_ window: RDPRemoteAppWindow) -> Bool {
@@ -306,12 +308,6 @@ struct RDPRemoteAppWindowArrangement {
             return true
         }
         return isShown && !hasVisibleWindow
-    }
-
-    /// Whether the last window has closed. No notification icons are shown, so this does not
-    /// wait for a program that has only one of those left.
-    var isFinished: Bool {
-        hadWindow && isDesktopMonitored != false && presentations.isEmpty
     }
 }
 
