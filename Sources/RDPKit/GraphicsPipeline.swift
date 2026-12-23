@@ -601,7 +601,7 @@ extension RDPClientConnection {
         var presented = false
         for frame in frames {
             framesHandedOver += 1
-            keyframeRequests.surfacesDeleted(frame.deletedSurfaceIDs, at: Date())
+            keyframeRequests.surfacesDeleted(frame.deletedSurfaceIDs)
             do {
                 try callbacks.onGraphicsFrame?(frame)
                 presented = true

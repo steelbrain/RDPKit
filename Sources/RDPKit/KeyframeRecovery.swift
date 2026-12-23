@@ -25,6 +25,10 @@ struct RDPKeyframeRequests: Sendable {
     /// The most requests a surface deleted in answer to one had waited for. The surface made in
     /// its place, which nothing names, goes on from there.
     private var replacedSurfaceRequests = 0
+    /// The surfaces whose video has shown since they were made. What fails there next is no
+    /// request's answer, even right after one: Windows makes its surfaces anew for each, often
+    /// with the same IDs.
+    private var shownSurfaceIDs: Set<UInt16> = []
 
     /// Whether a surface waits for a keyframe.
     var isWaiting: Bool {
@@ -35,7 +39,8 @@ struct RDPKeyframeRequests: Sendable {
     /// due for it; counts one that is.
     mutating func videoFailed(surfaceID: UInt16, at date: Date) -> Bool {
         let sinceLastRequest = lastRequestAt.map(date.timeIntervalSince)
-        let firstCount = sinceLastRequest.map { $0 < Self.answerInterval } == true ? replacedSurfaceRequests : 0
+        let isAnswer = !shownSurfaceIDs.contains(surfaceID) && sinceLastRequest.map { $0 < Self.answerInterval } == true
+        let firstCount = isAnswer ? replacedSurfaceRequests : 0
         let requestCount = surfaces[surfaceID]?.unansweredRequests ?? firstCount
         surfaces[surfaceID] = Surface(unansweredRequests: requestCount)
         guard requestCount < Self.maximumUnansweredRequests,
@@ -53,6 +58,7 @@ struct RDPKeyframeRequests: Sendable {
 
     mutating func videoShown(surfaceID: UInt16) {
         surfaces[surfaceID] = nil
+        shownSurfaceIDs.insert(surfaceID)
     }
 
     /// Notes that other codecs drew over the whole surface, which misses no video then. Its
@@ -61,11 +67,10 @@ struct RDPKeyframeRequests: Sendable {
         surfaces[surfaceID]?.waits = false
     }
 
-    mutating func surfacesDeleted(_ surfaceIDs: [UInt16], at date: Date) {
+    mutating func surfacesDeleted(_ surfaceIDs: [UInt16]) {
+        shownSurfaceIDs.subtract(surfaceIDs)
         for surfaceID in surfaceIDs {
-            guard let surface = surfaces.removeValue(forKey: surfaceID),
-                  let lastRequestAt, date.timeIntervalSince(lastRequestAt) < Self.answerInterval
-            else {
+            guard let surface = surfaces.removeValue(forKey: surfaceID) else {
                 continue
             }
             replacedSurfaceRequests = max(replacedSurfaceRequests, surface.unansweredRequests)

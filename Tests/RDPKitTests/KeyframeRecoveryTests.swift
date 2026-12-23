@@ -61,12 +61,43 @@ import Testing
         if requests.videoFailed(surfaceID: UInt16(round), at: date(Double(round))) {
             sent += 1
         }
-        requests.surfacesDeleted([UInt16(round)], at: date(Double(round) + 0.1))
+        requests.surfacesDeleted([UInt16(round)])
     }
     #expect(sent == RDPKeyframeRequests.maximumUnansweredRequests)
     #expect(!requests.isWaiting)
     let laterAsks = requests.videoFailed(surfaceID: 9, at: date(60))
     #expect(laterAsks)
+}
+
+/// Windows Server 2025 answers each request with a new surface of the same ID, Windows 11 with one
+/// of another. Its video shows, so what fails there next asks again, however soon.
+@Test(arguments: [0, 1] as [UInt16])
+func keyframeRequestsStartAfreshOnceTheirAnswerShows(idStep: UInt16) {
+    var requests = RDPKeyframeRequests()
+    let start = Date()
+    for round in 0 ..< 8 {
+        let surfaceID = UInt16(round) * idStep
+        let asks = requests.videoFailed(surfaceID: surfaceID, at: start.addingTimeInterval(Double(round) * 4))
+        #expect(asks, "failure \(round + 1)")
+        requests.surfacesDeleted([surfaceID])
+        requests.videoShown(surfaceID: surfaceID + idStep)
+    }
+}
+
+/// Every answer makes both surfaces anew: one shows its video, the other never does, and stops
+/// asking.
+@Test func keyframeRequestsStopForASurfaceBesideOneThatShows() {
+    var requests = RDPKeyframeRequests()
+    let start = Date()
+    var sent = 0
+    for step in 0 ..< 600 {
+        if requests.videoFailed(surfaceID: 1, at: start.addingTimeInterval(Double(step) / 5)) {
+            sent += 1
+            requests.surfacesDeleted([1, 2])
+        }
+        requests.videoShown(surfaceID: 2)
+    }
+    #expect(sent == RDPKeyframeRequests.maximumUnansweredRequests)
 }
 
 /// A failed decode is not shown but goes on, a cancelled one ends the session.
