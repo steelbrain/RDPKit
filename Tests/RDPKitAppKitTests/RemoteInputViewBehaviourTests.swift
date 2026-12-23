@@ -526,6 +526,37 @@ final class RemoteInputViewBehaviourTests: XCTestCase {
         XCTAssertEqual(unfocused.recorder.events, [])
     }
 
+    func testAClickInAPanelThatIsNotKeyKeepsTheModifiersOfTheKeyWindow() {
+        // Shift goes down in the main window, then the click goes to a remote menu's panel, which
+        // leaves the keyboard with the main window. A synchronize resets the server's keys
+        // ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5), so one from the panel's view would drop the Shift.
+        let harness = makeHarness()
+        let shift = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | UInt(NX_DEVICELSHIFTKEYMASK))
+        harness.view.flagsChanged(with: flagsEvent(keyCode: UInt16(kVK_Shift), flags: shift))
+        let panel = TestWindow(isKey: false)
+        let menu = RDPRemoteInputView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        menu.pointMapping = makeViewport(frameSize: CGSize(width: 200, height: 100), in: menu)
+        panel.contentView = menu
+        panel.makeFirstResponder(menu)
+        menu.inputSession = harness.recorder
+        panel.makeFirstResponder(nil)
+        menu.mouseDown(with: mouseEvent(.leftMouseDown, location: NSPoint(x: 10, y: 90), flags: shift))
+        menu.mouseUp(with: mouseEvent(.leftMouseUp, location: NSPoint(x: 10, y: 90), flags: shift))
+
+        XCTAssertEqual(panel.firstResponder, menu)
+        XCTAssertEqual(harness.recorder.events, [
+            .keyboard(scancode: RDPKeyboardScancode(code: 0x2A), isReleased: false),
+            .pointerButton(button: .left, isDown: true, x: 10, y: 10),
+            .pointerButton(button: .left, isDown: false, x: 10, y: 10),
+        ])
+
+        // Once the panel has the keyboard, its view synchronizes.
+        harness.recorder.events.removeAll()
+        panel.isKey = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+        XCTAssertEqual(harness.recorder.events.first, .synchronize(toggleFlags: currentToggleFlags))
+    }
+
     func testNewInputSessionWhileFocusedIsSynchronized() {
         let harness = makeHarness()
         let nextSession = InputEventRecorder()

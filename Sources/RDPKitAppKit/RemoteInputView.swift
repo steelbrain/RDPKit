@@ -33,7 +33,8 @@ extension RDPInputSession: RDPInputEventSending {}
 ///   loses focus, its window resigns key or a menu opens, with no session too;
 /// - a button goes up only if the server saw it go down, and a drag past the shown desktop
 ///   stops on its edge;
-/// - the toggle keys are synchronized when the view gains focus ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5),
+/// - the toggle keys are synchronized when the view gains the keyboard, as first responder of the
+///   key window ([MS-RDPBCGR] 2.2.8.1.1.3.1.1.5),
 ///   and again when an event shows a Caps Lock change the view missed, or after the server
 ///   says its Caps Lock changed away from the Mac's (`serverToggleKeys`).
 ///
@@ -99,7 +100,7 @@ public final class RDPRemoteInputView: NSView {
         }
         didSet {
             if inputSession != nil, inputSession !== oldValue, window?.firstResponder === self {
-                synchronizeToggleKeys(NSEvent.modifierFlags)
+                synchronizeToggleKeysIfKey()
             }
         }
     }
@@ -173,7 +174,7 @@ public final class RDPRemoteInputView: NSView {
     override public func becomeFirstResponder() -> Bool {
         let didBecomeFirstResponder = super.becomeFirstResponder()
         if didBecomeFirstResponder {
-            synchronizeToggleKeys(NSEvent.modifierFlags)
+            synchronizeToggleKeysIfKey()
         }
         return didBecomeFirstResponder
     }
@@ -453,7 +454,7 @@ public final class RDPRemoteInputView: NSView {
 
     @objc private func windowDidBecomeKey(_: Notification) {
         if window?.firstResponder === self {
-            synchronizeToggleKeys(NSEvent.modifierFlags)
+            sendInput(toggleKeySynchronizationEvents(NSEvent.modifierFlags))
         }
     }
 
@@ -583,9 +584,14 @@ public final class RDPRemoteInputView: NSView {
     }
 
     /// MS-RDPBCGR 2.2.8.1.1.3.1.1.5: on focus gain, send the toggle-key state followed by the
-    /// keys still held, since the server's state may have changed while focus was elsewhere.
-    private func synchronizeToggleKeys(_ modifierFlags: NSEvent.ModifierFlags) {
-        sendInput(toggleKeySynchronizationEvents(modifierFlags))
+    /// keys still held, since the server's state may have changed while focus was elsewhere. The
+    /// server lets go of all other keys, so a view whose window is not key, such as a RemoteApp's
+    /// menu in a panel, leaves it until the window is: the key window's view may hold some.
+    private func synchronizeToggleKeysIfKey() {
+        guard window?.isKeyWindow == true else {
+            return
+        }
+        sendInput(toggleKeySynchronizationEvents(NSEvent.modifierFlags))
     }
 
     private func toggleKeySynchronizationEvents(_ modifierFlags: NSEvent.ModifierFlags) -> [RDPSlowPathInputEvent] {
