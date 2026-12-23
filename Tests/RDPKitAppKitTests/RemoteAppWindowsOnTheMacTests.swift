@@ -1126,7 +1126,23 @@ struct RemoteAppWindowsOnTheMac {
         #expect(window.constrainFrameRect(outside, to: NSScreen.screens.first) == outside)
         // An assistive app closes it, say.
         #expect(window.delegate?.windowShouldClose?(window) == false)
-        #expect(session.server.asked == ["close 1"])
+        #expect(session.server.takeAsked() == ["close 1"])
+    }
+
+    /// The app closes all its windows, say. Only the server can end the program, which would run on
+    /// unseen with its window gone from the Mac.
+    @Test func aWindowTheAppClosesStaysUntilTheServerClosesIt() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        let window = try #require(session.nsWindow(1))
+        _ = session.server.takeAsked()
+        window.close()
+        #expect(window.isVisible)
+        #expect(session.server.takeAsked() == ["close 1"])
+        session.handle(.windowDeleted(id: 1))
+        #expect(!window.isVisible)
+        #expect(session.server.takeAsked().isEmpty)
     }
 }
 

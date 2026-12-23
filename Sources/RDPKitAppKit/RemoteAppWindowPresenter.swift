@@ -45,6 +45,17 @@ class RDPRemoteAppNSWindow: NSWindow {
         frameRect
     }
 
+    /// The app closes the window, as when it closes all of its own. The server is asked, as for any
+    /// other close: gone from the Mac alone, the window could not be brought back, and its program
+    /// would run on unseen.
+    override func close() {
+        if let onCommand {
+            onCommand(.close)
+        } else {
+            super.close()
+        }
+    }
+
     // AppKit looks for the buttons of a title bar for these three.
     override func performClose(_: Any?) {
         onCommand?(.close)
@@ -260,6 +271,8 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     func close() {
+        // First, or the server would be asked to close it.
+        window.onCommand = nil
         window.delegate = nil
         inputView.inputSession = nil
         window.parent?.removeChildWindow(window)
