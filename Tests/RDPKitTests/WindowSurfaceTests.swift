@@ -975,17 +975,24 @@ private func anOpaqueWindowScalesItsVideo(video: WindowVideo) throws {
     }
 }
 
-/// `decode(_:)` gives a bitmap frame's image without composing it, so it crops the surface.
-@Test func aWindowsDecodedImageIsItsPartOfTheSurface() throws {
+/// `decode(_:)` gives a frame's image without composing it, so it crops the update to the part of
+/// the surface the window shows.
+@Test(arguments: [
+    ("a bitmap", nil, [60, 50]),
+    ("video", .square64, [60, 50]),
+    ("video of its middle", RDPGFXRect16(left: 16, top: 32, right: 48, bottom: 64), [32, 18]),
+    ("video beside what it shows", RDPGFXRect16(left: 32, top: 60, right: 64, bottom: 64), [32, 4]),
+] as [(String, RDPGFXRect16?, [Int])])
+func aWindowsDecodedImageIsItsPartOfTheSurface(update: String, videoRect: RDPGFXRect16?, size: [Int]) throws {
+    let unit = try greys(100)[0]
     let session = try show([
         [
-            resetGraphics(width: 8, height: 8),
-            createSurface(1, width: 4, height: 4),
-            fill(1, red),
-            mapToWindow(surface: 1, window: 5, width: 3, height: 2),
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            videoRect.map { video(1, unit, $0) } ?? fill(1, red),
+            mapToWindow(surface: 1, window: 5, width: 60, height: 50),
         ],
     ])
     let image = try RDPVideoToolboxFrameDecoder().decode(try #require(session.snapshots.first))
-    #expect(image.width == 3)
-    #expect(image.height == 2)
+    #expect([image.width, image.height] == size)
 }

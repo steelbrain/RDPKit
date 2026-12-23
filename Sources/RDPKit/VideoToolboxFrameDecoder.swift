@@ -39,7 +39,8 @@ public final class RDPVideoToolboxFrameDecoder {
     }
 
     /// Decodes `frame` into the picture it shows: the top-left `width` x `height` of the
-    /// coded picture, which can be larger. See ``decodeDetailed(_:)`` for the snapshots it takes.
+    /// coded picture, which can be larger, or what of that is in the part of the surface its
+    /// window shows. See ``decodeDetailed(_:)`` for the snapshots it takes.
     public func decode(_ frame: RDPGraphicsFrameSnapshot) throws -> CGImage {
         var imageBuffer = try decodeDetailed(frame).imageBuffer
         if frame.contentKind == .bitmap, frame.windowMapping?.hasAlpha != true {
@@ -53,12 +54,16 @@ public final class RDPVideoToolboxFrameDecoder {
         }
         let ciImage = CIImage(cvImageBuffer: imageBuffer)
         let extent = ciImage.extent
-        // A window's bitmap is its whole surface, of which the window can show less.
-        let mapping = frame.contentKind == .bitmap ? frame.windowMapping : nil
-        let width = CGFloat(min(frame.width, mapping?.width ?? .max))
-        let height = CGFloat(min(frame.height, mapping?.height ?? .max))
+        let updated = frame.destinationRect
+        var width = Int(updated.width)
+        var height = Int(updated.height)
+        // An update can be larger than what its window shows of the surface. One all outside it stays whole.
+        if let window = frame.windowMapping, window.width > updated.left, window.height > updated.top {
+            width = min(width, Int(window.width - updated.left))
+            height = min(height, Int(window.height - updated.top))
+        }
         // Core Image counts rows from the bottom.
-        let shown = CGRect(x: extent.minX, y: extent.maxY - height, width: width, height: height)
+        let shown = CGRect(x: extent.minX, y: extent.maxY - CGFloat(height), width: CGFloat(width), height: CGFloat(height))
             .intersection(extent)
         guard let image = imageContext.createCGImage(ciImage, from: shown) else {
             throw RDPVideoDecodeError.imageConversionFailed
