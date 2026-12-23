@@ -110,6 +110,22 @@ func connectionDisplayName(identity: RDPConnectionIdentity, remoteApp: Connectio
 }
 
 extension ConnectionProfile {
+    /// A connection to a RemoteApp is stored with its host under another name, so that a build from
+    /// before RemoteApp cannot read it. It keeps such a connection as it is, where one that it took
+    /// for another to the desktop would go once a connection is saved under that account.
+    private enum RemoteAppKeys: String, CodingKey {
+        case host = "remoteAppHost"
+    }
+
+    /// `element`, what is stored of this profile, with the host under the one name it has there.
+    fileprivate func namingHost(in element: [String: Any]) -> [String: Any] {
+        var element = element
+        let isRemoteApp = remoteApp.launch != nil
+        element[CodingKeys.host.stringValue] = isRemoteApp ? nil : host
+        element[RemoteAppKeys.host.stringValue] = isRemoteApp ? host : nil
+        return element
+    }
+
     /// Decodes profiles other RDPClient builds wrote, older or newer: a field that is missing,
     /// or that this build cannot read, such as a graphics profile it does not know, takes the
     /// value a new connection starts with. Only the ID and host are required.
@@ -119,7 +135,8 @@ extension ConnectionProfile {
             (try? container.decodeIfPresent(T.self, forKey: key)) ?? defaultValue
         }
         id = try container.decode(UUID.self, forKey: .id)
-        host = try container.decode(String.self, forKey: .host)
+        host = try container.decodeIfPresent(String.self, forKey: .host)
+            ?? decoder.container(keyedBy: RemoteAppKeys.self).decode(String.self, forKey: .host)
         port = value(.port, default: 3389)
         username = value(.username, default: "")
         domain = value(.domain, default: "")
@@ -143,6 +160,17 @@ struct ConnectionProfileList: Equatable {
     /// Stored profiles it cannot read, such as ones a newer build wrote. They stay stored as
     /// they are.
     var unreadableCount = 0
+
+    /// Whether the password saved for `account` is there for other connections than the one saved with
+    /// `id`, which does not remember it: that there is one then says nothing of that one's choice.
+    func isPasswordOnlyForOthers(than id: UUID?, account: KeychainCredentialKey) -> Bool {
+        guard let profile = profiles.first(where: { $0.id == id }), !profile.rememberPassword,
+              KeychainCredentialKey(identity: profile.identity) == account
+        else {
+            return false
+        }
+        return !profiles(rememberingPasswordBeside: profile).isEmpty
+    }
 
     /// The other profiles for `profile`'s account on the same server, which share its saved
     /// password: those with the same `credentialAccountName`, such as one for the desktop and one
@@ -326,9 +354,9 @@ struct ConnectionProfileStore {
             if let previous = stored[index].json as? [String: Any] {
                 element = previous.merging(element) { _, new in new }
             }
-            stored[index] = StoredProfile(json: element, profile: profile)
+            stored[index] = StoredProfile(json: profile.namingHost(in: element), profile: profile)
         } else {
-            stored.append(StoredProfile(json: element, profile: profile))
+            stored.append(StoredProfile(json: profile.namingHost(in: element), profile: profile))
         }
         stored.removeAll { $0.profile.map { replacedIDs.contains($0.id) } == true }
         try write(stored)

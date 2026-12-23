@@ -250,12 +250,14 @@ private func answer(
     _ savedPassword: String?,
     asked: RememberedPasswordChoice,
     current: RememberedPasswordChoice? = nil,
-    keepsEnteredPassword: Bool = false
+    keepsEnteredPassword: Bool = false,
+    isPasswordOnlyForOthers: Bool = false
 ) throws -> (choice: RememberedPasswordChoice, loaded: Bool) {
     let request = try RememberedPasswordRequest(
         key: key(username: "anees"),
         asked: asked,
-        keepsEnteredPassword: keepsEnteredPassword
+        keepsEnteredPassword: keepsEnteredPassword,
+        isPasswordOnlyForOthers: isPasswordOnlyForOthers
     )
     var filled = current ?? asked
     let loaded = request.fill(&filled, with: savedPassword)
@@ -278,6 +280,11 @@ private func answer(
     #expect(draft.loaded == false)
     let emptyDraft = try answer("secret", asked: choice("", remember: false), keepsEnteredPassword: true)
     #expect(emptyDraft.choice == choice("secret", remember: true))
+
+    // Another connection remembers it, and this one is saved without: it fills in all the same.
+    let others = try answer("secret", asked: choice("", remember: false), isPasswordOnlyForOthers: true)
+    #expect(others.choice == choice("secret", remember: false))
+    #expect(others.loaded)
 }
 
 /// The user unticked Remember, or typed a password, after changing the account but before

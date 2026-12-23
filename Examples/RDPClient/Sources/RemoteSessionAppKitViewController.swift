@@ -487,12 +487,18 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
         cancelButton.isEnabled = isConnecting
     }
 
+    /// Whether windows of the session's program have shown: a server need not send its desktop's
+    /// picture too.
+    private var hasShownProgram: Bool {
+        remoteAppWindows.map { [.windows, .noWindow].contains($0.phase) } == true
+    }
+
     private func renderDetail() {
         let frame = previewFrame ?? report?.firstDesktopFrame.map(RDPFrameMetadata.init)
         let status = RDPRemoteSessionAppKitStatus(
             reportStatus: report?.status,
             sessionEndReason: sessionEndReason,
-            hasPresentedFrame: hasPresentedFrame,
+            hasPresentedFrame: hasPresentedFrame || hasShownProgram,
             isConnecting: isConnecting,
             startingProgram: remoteAppWindows?.phase == .starting ? remoteApp.name : nil
         )
@@ -927,8 +933,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                         // After the report's first frame had its chance to be shown.
                         controller.sessionEndReason = RDPSessionEndReason(
                             report: nextReport,
-                            showedDesktop: controller.hasPresentedFrame
-                                || controller.remoteAppWindows.map { [.windows, .noWindow].contains($0.phase) } == true
+                            showedDesktop: controller.hasPresentedFrame || controller.hasShownProgram
                         )
                         controller.legacyCredSSPConsent.connectionEnded(report: nextReport)
                         if controller.remoteAppWindows?.phase == .noWindow, nextReport.failure == nil {

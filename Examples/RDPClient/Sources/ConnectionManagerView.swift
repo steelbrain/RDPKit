@@ -411,7 +411,13 @@ struct ConnectionManagerView: View {
 
     private func makeConnectionProfile() throws -> ConnectionProfile {
         let target = try RDPConnectionTarget(host: host, portText: port)
-        let desktopSize = try RDPDesktopSize(widthText: desktopWidth, heightText: desktopHeight)
+        let desktopSize: RDPDesktopSize
+        do {
+            desktopSize = try RDPDesktopSize(widthText: desktopWidth, heightText: desktopHeight)
+        } catch where enteredRemoteApp.launch != nil {
+            // The screen says how large a program's desktop is, and the fields are disabled.
+            desktopSize = try RDPDesktopSize(width: 1920, height: 1080)
+        }
 
         var profile = ConnectionProfile(
             id: selectedProfileID ?? UUID(),
@@ -465,7 +471,13 @@ struct ConnectionManagerView: View {
         keychainMessage = nil
         passwordAnswer = nil
         passwordRequest = credentialKey.map {
-            RememberedPasswordRequest(key: $0, asked: passwordChoice, keepsEnteredPassword: false)
+            RememberedPasswordRequest(
+                key: $0,
+                asked: passwordChoice,
+                keepsEnteredPassword: false,
+                isPasswordOnlyForOthers: ConnectionProfileList(profiles: profiles)
+                    .isPasswordOnlyForOthers(than: selectedProfileID, account: $0)
+            )
         }
         guard let key = passwordRequest?.key else {
             passwordLookup.cancel()

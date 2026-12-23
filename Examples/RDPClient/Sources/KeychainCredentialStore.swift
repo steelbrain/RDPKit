@@ -370,6 +370,10 @@ struct RememberedPasswordRequest: Equatable {
     let asked: RememberedPasswordChoice
     /// Keeps the password the form had then, and its Remember choice, over the saved one.
     let keepsEnteredPassword: Bool
+    /// Whether the form shows a saved connection that leaves remembering the account's password to
+    /// others (`ConnectionProfileList.isPasswordOnlyForOthers(than:account:)`), so that there is one
+    /// ticks nothing.
+    var isPasswordOnlyForOthers = false
 
     /// Fills Keychain's answer into `choice`, the form's choice now, and returns whether it took
     /// the saved password. A saved password replaces the form's and ticks Remember; none unticks
@@ -378,7 +382,8 @@ struct RememberedPasswordRequest: Equatable {
     func fill(_ choice: inout RememberedPasswordChoice, with savedPassword: String?) -> Bool {
         let keepsAskedPassword = keepsEnteredPassword && !asked.password.isEmpty
         let keepsPassword = keepsAskedPassword || choice.password != asked.password
-        let keepsRemember = keepsAskedPassword || choice.rememberPassword != asked.rememberPassword
+        let keepsRemember = keepsAskedPassword || isPasswordOnlyForOthers
+            || choice.rememberPassword != asked.rememberPassword
         guard let savedPassword else {
             if choice.password.isEmpty, !keepsRemember {
                 choice.rememberPassword = false

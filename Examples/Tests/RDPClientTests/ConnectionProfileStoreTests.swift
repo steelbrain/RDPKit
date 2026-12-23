@@ -217,6 +217,55 @@ private func profile(host: String) -> ConnectionProfile {
     #expect(try store.save(changed).profiles == [changed])
 }
 
+/// A build from before RemoteApp needs a host to read a connection. One to a RemoteApp it would take
+/// for another to the desktop, and delete with it.
+@Test func buildsWithoutRemoteAppCannotReadAConnectionToOne() throws {
+    let defaults = try TemporaryDefaults.make()
+    let store = ConnectionProfileStore(defaults: defaults)
+    func storedHosts() throws -> [String?] {
+        let element = try #require(try storedElements(in: defaults).first)
+        return [element["host"] as? String, element["remoteAppHost"] as? String]
+    }
+    var connection = profile(host: "desktop.example")
+    _ = try store.save(connection)
+    #expect(try storedHosts() == ["desktop.example", nil])
+
+    connection.remoteApp = ConnectionRemoteApp(program: "||notepad")
+    connection.host = "program.example"
+    #expect(try store.save(connection).profiles == [connection])
+    #expect(try storedHosts() == [nil, "program.example"])
+    #expect(try store.profiles().profiles == [connection])
+
+    connection.remoteApp = ConnectionRemoteApp()
+    connection.host = "desktop.example"
+    #expect(try store.save(connection).profiles == [connection])
+    #expect(try storedHosts() == ["desktop.example", nil])
+}
+
+/// The password saved for an account ticks Remember for a connection, unless that is saved with it
+/// off beside one that does remember it.
+@Test func aSavedPasswordCanBeThereForOtherConnectionsOnly() throws {
+    var desktop = profile(host: "desktop.example")
+    var notepad = profile(host: "desktop.example")
+    notepad.remoteApp = ConnectionRemoteApp(program: "||notepad")
+    notepad.rememberPassword = false
+    let account = try #require(KeychainCredentialKey(identity: desktop.identity))
+    let other = try #require(KeychainCredentialKey(identity: profile(host: "other.example").identity))
+    func isOnlyForOthers(than id: UUID?, account: KeychainCredentialKey) -> Bool {
+        ConnectionProfileList(profiles: [desktop, notepad]).isPasswordOnlyForOthers(than: id, account: account)
+    }
+
+    desktop.rememberPassword = true
+    #expect(isOnlyForOthers(than: notepad.id, account: account))
+    #expect(!isOnlyForOthers(than: desktop.id, account: account))
+    #expect(!isOnlyForOthers(than: nil, account: account))
+    // The form's account was changed since.
+    #expect(!isOnlyForOthers(than: notepad.id, account: other))
+    // No connection remembers it: it was saved as this one, or the other, connected.
+    desktop.rememberPassword = false
+    #expect(!isOnlyForOthers(than: notepad.id, account: account))
+}
+
 @Test func aStoredRemoteAppWithoutAScaleUsesTheMacs() throws {
     let stored = Data(#"{"program":"||notepad","arguments":"a.txt","workingDirectory":""}"#.utf8)
     #expect(try JSONDecoder().decode(ConnectionRemoteApp.self, from: stored)
