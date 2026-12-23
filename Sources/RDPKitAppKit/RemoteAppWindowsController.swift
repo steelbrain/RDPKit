@@ -165,6 +165,8 @@ public final class RDPRemoteAppWindowsController {
     /// A window of the app's that AppKit gave the keyboard when the session's window with it closed,
     /// until another window gets it.
     private weak var substituteKeyWindow: NSWindow?
+    /// Whether the session has the keyboard with no window to take it, for the next one that comes in.
+    private var isKeyboardFree = false
     private var finishTimer: RDPRemoteAppTimer?
     private var answerTimer: RDPRemoteAppTimer?
     private var observations: Set<AnyCancellable> = []
@@ -316,6 +318,7 @@ public final class RDPRemoteAppWindowsController {
         hasListedWindows = false
         arrangement = RDPRemoteAppWindowArrangement(untitledWindowTitle: untitledWindowTitle)
         hasShownWindow = false
+        isKeyboardFree = false
         showsSessionWindow = true
         isSessionWindowRequested = false
         refresh()
@@ -382,6 +385,7 @@ public final class RDPRemoteAppWindowsController {
         )
         if !isHidden {
             refreshSessionWindow()
+            giveFreeKeyboard()
         }
         scheduleFinish()
         updatePhase()
@@ -608,9 +612,13 @@ public final class RDPRemoteAppWindowsController {
         if hadKeyboard {
             substituteKeyWindow = mac.keyWindow.flatMap { isOwn($0) ? nil : $0 }
             arrangement.keyWindowClosed()
-            // A server that names no active window cannot say which one is next: AppKit has chosen.
-            if !arrangement.focus.isNamedByServer, let id = keyWindowID {
-                tellServer(ofKeyWindow: id, byClick: false)
+            // A server that names no active window cannot say which one is next: AppKit has chosen, or
+            // it is the next that comes in.
+            if !arrangement.focus.isNamedByServer {
+                if let id = keyWindowID {
+                    tellServer(ofKeyWindow: id, byClick: false)
+                }
+                isKeyboardFree = mac.keyWindow == nil
             }
         }
         return hadKeyboard
@@ -756,10 +764,21 @@ public final class RDPRemoteAppWindowsController {
         takeAway(sessionWindow) {
             sessionWindow.orderOut(nil)
         }
-        // AppKit may have given one of them the keyboard already.
-        guard hasKeyboard, let id = keyWindowID ?? idsFromFront.first, let front = presenters[id]?.window else {
+        isKeyboardFree = true
+    }
+
+    private func giveFreeKeyboard() {
+        // The user may have gone elsewhere since, and the session window may be back.
+        guard isKeyboardFree, hasKeyboard, sessionWindow == nil || !isSessionWindowIn else {
             return
         }
+        // AppKit may have given one of them the keyboard already. A menu does not take it.
+        guard let id = keyWindowID ?? idsFromFront.first(where: { arrangement.presentations[$0]?.isPopup == false }),
+              let front = presenters[id]?.window
+        else {
+            return
+        }
+        isKeyboardFree = false
         arrange {
             mac.makeKey(front)
         }

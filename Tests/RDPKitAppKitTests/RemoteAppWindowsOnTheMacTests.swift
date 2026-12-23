@@ -296,6 +296,79 @@ struct RemoteAppWindowsOnTheMac {
     }
 
     /// The first window comes in with its picture, which can be after the server activated it.
+    /// The first is a menu, or a tip, and the server names no active window, as xrdp never does.
+    @Test func theFirstWindowThatTakesTheKeyboardGetsIt() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        session.mac.choose(sessionWindow)
+        session.windows.sessionWindow = sessionWindow
+        try session.open(remoteWindow(1, "", style: 0x8000_0000, extendedStyle: 0x88))
+        #expect(sessionWindow.isVisible == false)
+        #expect(session.mac.keyWindow == nil)
+        try session.open(remoteWindow(2))
+        #expect(session.keyWindowID == 2)
+        #expect(session.server.takeAsked() == ["activate 2"])
+        // The next one leaves it there, unless the server activates it.
+        try session.open(remoteWindow(3))
+        #expect(session.keyWindowID == 2)
+        session.handle(.activeWindowChanged(id: 4))
+        try session.open(remoteWindow(4))
+        #expect(session.keyWindowID == 4)
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// The user asks for the session window while a menu is all there is.
+    @Test func theSessionWindowKeepsTheKeyboard() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        session.mac.choose(sessionWindow)
+        session.windows.sessionWindow = sessionWindow
+        try session.open(remoteWindow(1, "", style: 0x8000_0000, extendedStyle: 0x88))
+        session.windows.isSessionWindowRequested = true
+        #expect(session.mac.keyWindow === sessionWindow)
+        try session.open(remoteWindow(2))
+        #expect(session.mac.keyWindow === sessionWindow)
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// Such as a program's splash screen and its main window on xrdp, which names no active window.
+    @Test func theNextWindowGetsTheKeyboardOfTheLast() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        session.mac.choose(try #require(session.nsWindow(1)))
+        session.handle(.windowDeleted(id: 1))
+        #expect(session.mac.keyWindow == nil)
+        try session.open(remoteWindow(2))
+        #expect(session.keyWindowID == 2)
+        #expect(session.server.takeAsked() == ["activate 1", "activate 2"])
+
+        // Another one can have it by then.
+        session.handle(.windowDeleted(id: 2))
+        let settings = session.appWindow()
+        session.mac.choose(settings)
+        try session.open(remoteWindow(3))
+        #expect(session.mac.keyWindow === settings)
+    }
+
+    /// The user has gone to another window of the app's by then.
+    @Test func theFirstWindowTakesTheKeyboardFromNoOther() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        let settings = session.appWindow()
+        session.mac.choose(sessionWindow)
+        session.windows.sessionWindow = sessionWindow
+        settings.orderOut(nil)
+        try session.open(remoteWindow(1, "", style: 0x8000_0000, extendedStyle: 0x88))
+        session.mac.choose(settings)
+        try session.open(remoteWindow(2))
+        #expect(session.mac.keyWindow === settings)
+        #expect(session.server.asked.isEmpty)
+    }
+
     @Test func theServerIsNotToldOfTheWindowItActivatedItself() throws {
         let session = RemoteAppSessionOnTheMac()
         defer { session.end() }
