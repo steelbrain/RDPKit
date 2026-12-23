@@ -99,6 +99,22 @@ import Testing
     }
 }
 
+@Test func toolsAskTheServerForAScale() throws {
+    let options = try FirstFrameCaptureOptions.parse(["RDPFirstFrameCapture", "--host", "rdp.example.com", "--scale", "200"])
+    let configuration = try options.connection.configuration(credentials: nil, graphicsFrameCaptureLimit: 1)
+    #expect(configuration.scaleFactors == RDPDisplayScaleFactors(desktopScaleFactor: 200, deviceScaleFactor: 180))
+
+    let unscaled = try FirstFrameCaptureOptions.parse(["RDPFirstFrameCapture", "--host", "rdp.example.com"])
+    #expect(try unscaled.connection.configuration(credentials: nil, graphicsFrameCaptureLimit: 1).scaleFactors
+        == RDPDisplayScaleFactors(desktopScaleFactor: 100, deviceScaleFactor: 100))
+
+    for value in ["99", "501", "2x"] {
+        #expect(throws: RDPCommandLineError.invalidValue(option: "--scale", value: value, expected: "a percentage in 100...500")) {
+            try FirstFrameCaptureOptions.parse(["RDPFirstFrameCapture", "--scale", value])
+        }
+    }
+}
+
 @Test func frameBenchmarkParsesSizes() throws {
     let args = try RDPFrameBenchmark.parseArguments([
         "RDPFrameBenchmark", "--desktop-size", "1920x1080", "--display-resize", "2768X1492",

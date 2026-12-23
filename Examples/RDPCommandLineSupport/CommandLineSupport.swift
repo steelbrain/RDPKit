@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import RDPKit
 
@@ -105,6 +106,8 @@ public struct RDPCommandLineConnectionOptions: Equatable, Sendable {
     /// The desktop sizes RDPConnectionConfiguration keeps; it clamps any other.
     public static let desktopWidths: ClosedRange<UInt16> = 640 ... 8192
     public static let desktopHeights: ClosedRange<UInt16> = 480 ... 8192
+    /// The DesktopScaleFactor values of [MS-RDPBCGR] 2.2.1.3.2.
+    public static let scales = 100 ... 500
     static let legacyRSAKeyExchangeValues = "never|fallback|always"
 
     public var host: String?
@@ -115,6 +118,8 @@ public struct RDPCommandLineConnectionOptions: Equatable, Sendable {
     public var timeoutSeconds: Int
     public var desktopWidth: UInt16 = 1280
     public var desktopHeight: UInt16 = 720
+    /// How large the server is asked to draw, in percent: 200 for a Retina screen.
+    public var scale = 100
     public var graphicsCapabilityProfiles: [RDPGraphicsCapabilityProfile] = []
     public var hideCertificateWarnings = false
     /// `.never` by default, as in RDPConnectionConfiguration: RSA key exchange has no forward
@@ -153,6 +158,10 @@ public struct RDPCommandLineConnectionOptions: Equatable, Sendable {
         case "--desktop-height":
             desktopHeight = try arguments.value(for: option, expected: "\(Self.desktopHeights)") { text in
                 UInt16(text).flatMap { Self.desktopHeights.contains($0) ? $0 : nil }
+            }
+        case "--scale":
+            scale = try arguments.value(for: option, expected: "a percentage in \(Self.scales)") { text in
+                Int(text).flatMap { Self.scales.contains($0) ? $0 : nil }
             }
         case "--graphics-profile":
             let expected = RDPGraphicsCapabilityProfile.allCases.map(\.rawValue).joined(separator: "|")
@@ -216,6 +225,7 @@ public struct RDPCommandLineConnectionOptions: Equatable, Sendable {
             graphicsFrameCaptureLimit: graphicsFrameCaptureLimit,
             desktopWidth: desktopWidth,
             desktopHeight: desktopHeight,
+            scaleFactors: RDPDisplayScaleFactors(backingScaleFactor: CGFloat(scale) / 100),
             clipboardEnabled: clipboardEnabled,
             audioPlaybackEnabled: audioPlaybackEnabled,
             earlyUserAuthorizationEnabled: earlyUserAuthorizationEnabled,

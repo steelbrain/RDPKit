@@ -163,7 +163,7 @@ private enum RemoteAppCaptureTool {
 
     private static func printUsage() {
         print("""
-        Usage: RDPRemoteAppCapture --host <host> --program <path or ||alias> --output-directory <directory> [--arguments <arguments>] [--working-directory <directory>] [--settle-seconds 3] [--port 3389] [--username <name>] [--domain <domain>] [--password-env <env>] [--timeout-seconds 30] [--desktop-width 1280] [--desktop-height 720] [--graphics-profile automatic|avcThinClient|avc420|legacy] [--hide-certificate-warnings] [--legacy-rsa-key-exchange never|fallback|always]
+        Usage: RDPRemoteAppCapture --host <host> --program <path or ||alias> --output-directory <directory> [--arguments <arguments>] [--working-directory <directory>] [--settle-seconds 3] [--port 3389] [--username <name>] [--domain <domain>] [--password-env <env>] [--timeout-seconds 30] [--desktop-width 1280] [--desktop-height 720] [--scale 100] [--graphics-profile automatic|avcThinClient|avc420|legacy] [--hide-certificate-warnings] [--legacy-rsa-key-exchange never|fallback|always]
 
         Starts a program as a RemoteApp and prints what the server says of its windows.
         --settle-seconds after the first window shows, writes each window's picture as
