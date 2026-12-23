@@ -210,12 +210,15 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
     defer { windows.reset() }
     let size = screen.visibleFrame.size
     let scale = screen.backingScaleFactor
+    #expect(windows.desktop == nil)
     #expect(windows.show(on: screen) == RDPDisplayRequest(pointSize: size, backingScaleFactor: scale))
+    #expect(windows.desktop == RDPDisplayRequest(pointSize: size, backingScaleFactor: scale))
     windows.handle(.windowCreated(remoteWindow(1, title)))
     #expect(try nsWindow(title).frame.size == CGSize(width: 800 / scale, height: 600 / scale))
 
     #expect(windows.show(on: screen, isAtScreenScale: false) == RDPDisplayRequest(pointSize: size, backingScaleFactor: 1))
     #expect(try nsWindow(title).frame.size == CGSize(width: 800, height: 600))
+    #expect(windows.desktop == RDPDisplayRequest(pointSize: size, backingScaleFactor: 1))
 }
 
 /// Clicks reach the server's window under them only where the Mac has it in the same place. Without a

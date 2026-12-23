@@ -22,7 +22,8 @@ import RDPKit
 /// - `RDPLiveSession.Events`: `onFrameDecoded` to `present(_:)` and `onServerLayout` to
 ///   `updateLayout(_:)`;
 /// - `RDPSessionClient.run`: `onRemoteAppReady` to `attach(_:)`, `onRemoteAppEvent` to `handle(_:)`
-///   and `onInputReady` to `inputSession`, each through `RDPLiveSession.deliver(_:)`;
+///   and `onInputReady` to `inputSession`, each through `RDPLiveSession.deliver(_:)`, and
+///   `onDisplayControlReady` as `onDisplayChange` says;
 /// - `reset()` when the session ends.
 ///
 /// All windows stay on the one screen. Notification icons are not shown.
@@ -58,9 +59,14 @@ public final class RDPRemoteAppWindowsController {
     /// Called once the program's last window has been gone for `timeWithoutWindow`, for the app to
     /// disconnect.
     public var onFinish: (() -> Void)?
+    /// The desktop the windows are laid out for, which the server is to have: what
+    /// `show(on:isAtScreenScale:)` returned, or `onDisplayChange` was called with since.
+    public private(set) var desktop: RDPDisplayRequest?
     /// Called when the screen has changed its size or scale, or went away and the windows moved to
     /// the main one, with the desktop to ask the server for now, through
-    /// `RDPDisplayControlSession.send(_:)`: a window off the server's desktop takes no clicks.
+    /// `RDPDisplayControlSession.send(_:)`: a window off the server's desktop takes no clicks. That
+    /// session can come later than the change: once `onDisplayControlReady` hands it out, compare
+    /// `desktop` with what the connection has asked for.
     public var onDisplayChange: ((RDPDisplayRequest) -> Void)?
 
     // MARK: - The app's window for the session
@@ -662,8 +668,10 @@ public final class RDPRemoteAppWindowsController {
     private func layOut(on nsScreen: NSScreen) -> RDPDisplayRequest {
         screenNumber = nsScreen.number
         screen = place(of: nsScreen)
+        let desktop = RDPDisplayRequest(pointSize: screen.frame.size, backingScaleFactor: screen.pixelsPerPoint)
+        self.desktop = desktop
         refresh()
-        return RDPDisplayRequest(pointSize: screen.frame.size, backingScaleFactor: screen.pixelsPerPoint)
+        return desktop
     }
 
     private func place(of nsScreen: NSScreen) -> RDPRemoteAppScreen {
