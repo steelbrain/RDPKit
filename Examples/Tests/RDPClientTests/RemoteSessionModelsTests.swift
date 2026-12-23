@@ -45,6 +45,14 @@ private let bitmapFrame = RDPGraphicsFrameSnapshot(
     encodedVideoData: Data()
 )
 
+@Test func theFirstFrameOfARemoteAppsWindowIsNotTheDesktops() {
+    #expect(sessionReport(firstFrame: bitmapFrame).firstDesktopFrame == bitmapFrame)
+
+    var windowFrame = bitmapFrame
+    windowFrame.windowMapping = RDPGraphicsWindowMapping(windowID: 1, width: 600, height: 480)
+    #expect(sessionReport(firstFrame: windowFrame).firstDesktopFrame == nil)
+}
+
 @Test func aSessionThatShowedFramesSaysWhyItEnded() {
     let logoff = RDPSessionEndReason(report: sessionReport(firstFrame: bitmapFrame, errorInfo: 0x0000_000C), showedDesktop: true)
     #expect(logoff.kind == .ended)

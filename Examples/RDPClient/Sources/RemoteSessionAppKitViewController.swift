@@ -488,7 +488,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
     }
 
     private func renderDetail() {
-        let frame = previewFrame ?? report?.rdpGraphicsFirstFrame.map(RDPFrameMetadata.init)
+        let frame = previewFrame ?? report?.firstDesktopFrame.map(RDPFrameMetadata.init)
         let status = RDPRemoteSessionAppKitStatus(
             reportStatus: report?.status,
             sessionEndReason: sessionEndReason,
@@ -877,7 +877,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                     // The report's first frame is shown only when the session presented none.
                     let firstFrameDecodeResult = (nextReport.presentedFrameCount ?? 0) > 0
                         ? nil
-                        : nextReport.rdpGraphicsFirstFrame.map(decodeReportFirstFrame)
+                        : nextReport.firstDesktopFrame.map(decodeReportFirstFrame)
                     recipient.deliver { controller in
                         controller.framePresenter.flush()
                         controller.publishRenderMetricsSnapshotIfNeeded(force: true)
@@ -898,7 +898,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                             sha256: nextReport.certificateSHA256
                         )
                         if controller.previewFrame == nil {
-                            controller.previewFrame = nextReport.rdpGraphicsFirstFrame.map(RDPFrameMetadata.init)
+                            controller.previewFrame = nextReport.firstDesktopFrame.map(RDPFrameMetadata.init)
                         }
                         if controller.hasPresentedFrame == false,
                            let firstFrameDecodeResult
@@ -926,6 +926,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                         controller.sessionEndReason = RDPSessionEndReason(
                             report: nextReport,
                             showedDesktop: controller.hasPresentedFrame
+                                || controller.remoteAppWindows?.hadWindow == true
                         )
                         controller.legacyCredSSPConsent.connectionEnded(report: nextReport)
                         if controller.remoteAppWindows?.isFinished == true, nextReport.failure == nil {

@@ -108,6 +108,11 @@ final class RemoteAppWindowsController: NSObject {
         controllers.values.contains(where: \.isIn)
     }
 
+    /// Whether the session had a window to show, of which the session window presents no picture.
+    var hadWindow: Bool {
+        model.hadWindow
+    }
+
     /// Whether the program's last window has closed: a session that ends now is no surprise.
     var isFinished: Bool {
         model.isFinished

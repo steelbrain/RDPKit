@@ -15,6 +15,13 @@ enum RDPReportFirstFrameDecodeResult: @unchecked Sendable {
     case failed(receivedAt: Date, errorDescription: String)
 }
 
+extension RDPConnectionReport {
+    /// The first frame, unless it is the picture of a RemoteApp's window.
+    var firstDesktopFrame: RDPGraphicsFrameSnapshot? {
+        rdpGraphicsFirstFrame.flatMap { $0.windowMapping == nil ? $0 : nil }
+    }
+}
+
 func decodeReportFirstFrame(_ frame: RDPGraphicsFrameSnapshot) -> RDPReportFirstFrameDecodeResult {
     autoreleasepool {
         let receivedAt = Date()
