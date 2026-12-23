@@ -2474,16 +2474,19 @@ private enum MockKRDPFixtures {
         Data([0x2E, 0x07, 0x00, flags, 0x00, 0x00, 0x04])
     }
 
-    /// A New Window order ([MS-RDPERP] 2.2.1.3.1.2.1) with a ShowState and a title.
+    /// A New Window order ([MS-RDPERP] 2.2.1.3.1.2.1) with a ShowState, a title and a size of 8x8.
     static func newWindowOrder(id: UInt32, title: String) -> Data {
         let title = utf16LittleEndian(title)
         var data = Data([0x2E])
-        data.appendLittleEndianUInt16(UInt16(14 + title.count))
-        data.appendLittleEndianUInt32(0x1100_0014)
+        data.appendLittleEndianUInt16(UInt16(22 + title.count))
+        data.appendLittleEndianUInt32(0x1100_0414)
         data.appendLittleEndianUInt32(id)
         data.appendUInt8(0x05)
         data.appendLittleEndianUInt16(UInt16(title.count))
-        return data + title
+        data += title
+        data.appendLittleEndianUInt32(8)
+        data.appendLittleEndianUInt32(8)
+        return data
     }
 
     /// A fast-path Orders update ([MS-RDPEGDI] 2.2.2.2).

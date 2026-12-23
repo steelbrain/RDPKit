@@ -137,6 +137,10 @@ private final class RemoteAppHarness {
 
     /// A fast-path Orders update's data.
     func receiveOrders(_ hexes: String...) throws {
+        try receiveOrders(hexes)
+    }
+
+    func receiveOrders(_ hexes: [String]) throws {
         var data = Data()
         data.appendLittleEndianUInt16(UInt16(hexes.count))
         for hex in hexes {
@@ -161,10 +165,17 @@ private let synchronizationCompleted = "2e 07 00 04 00 00 04"
 /// prompt; and the desktop watched again.
 private let desktopNotMonitored = "2e 07 00 01 00 00 04"
 private let desktopMonitored = "2e 07 00 02 00 00 04"
-/// Window 1, new and shown; window 2, new and hidden.
-private let shownWindow = "2e 0c 00 10 00 00 11 01 00 00 00 05"
+/// Window 1, new and shown at 64x32; window 2, new and hidden.
+private let shownWindow = "2e 14 00 10 04 00 11 01 00 00 00 05 40 00 00 00 20 00 00 00"
 private let hiddenWindow = "2e 0c 00 10 00 00 11 02 00 00 00 00"
 private let shownWindowDeleted = "2e 0b 00 00 00 00 21 01 00 00 00"
+/// Windows of the server's own that Windows Server 2025 sends before any program runs, as the live
+/// run decoded them: owner, styles, state, place and size. The first two are shown, at a size of 0x0.
+private let windowsServerWindows = [
+    "2e 24 00 18 0c 00 11 a2 00 01 00 00 00 00 80 88 00 00 08 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "2e 24 00 18 0c 00 11 2a 00 02 00 00 00 00 80 08 00 00 08 05 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+    "2e 24 00 18 0c 00 11 a6 00 01 00 00 00 00 80 80 00 00 08 00 0f 00 00 00 00 00 00 00 f1 04 00 00 04 00 00 00",
+]
 
 /// The order types of what the client sends on a handshake, before a launch.
 private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03]
@@ -274,6 +285,40 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     try empty.receiveOrders(synchronizationBegan, hiddenWindow)
     try empty.receiveLaunchResult(3)
     #expect(throws: RDPConnectionError.self) { try empty.receiveOrders(synchronizationCompleted) }
+}
+
+@Test func serversOwnWindowsAreNothingToSee() throws {
+    let failed = try RemoteAppHarness()
+    try failed.receive(handshake)
+    try failed.receiveOrders([synchronizationBegan] + windowsServerWindows + [synchronizationCompleted])
+    #expect(failed.takeEvents().count == 6)
+    #expect(!failed.connection.countsFramesForCapture)
+    #expect(throws: RDPConnectionError.self) { try failed.receiveLaunchResult(5) }
+
+    let joinings: [(inout RDPConnectionConfiguration) -> Void] = [
+        { $0.autoReconnectCookie = RDPAutoReconnectCookie(logonID: 1, arcRandomBits: Data(count: 16)) },
+        { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen },
+    ]
+    for configure in joinings {
+        let harness = try RemoteAppHarness(configure: configure)
+        try harness.receive(handshake)
+        try harness.receiveOrders([synchronizationBegan] + windowsServerWindows + [synchronizationCompleted])
+        // Nor one that is cloaked, or that its program has not sized yet.
+        try harness.receive("15 00 09 00 a6 00 01 00 01")
+        try harness.receiveOrders("2e 0c 00 10 00 00 01 a6 00 01 00 05", "2e 0c 00 10 00 00 11 05 00 00 00 05")
+        #expect(try harness.sentOrderTypes() == startOrderTypes)
+        try harness.passDeadline()
+        #expect(try harness.sentOrderTypes() == [0x01])
+    }
+    // Once it has a size, that window is there.
+    let joined = try RemoteAppHarness(configure: joinings[1])
+    try joined.receive(handshake)
+    try joined.receiveOrders([synchronizationBegan] + windowsServerWindows + ["2e 0c 00 10 00 00 11 05 00 00 00 05"])
+    #expect(!joined.connection.countsFramesForCapture)
+    try joined.receiveOrders("2e 13 00 00 04 00 01 05 00 00 00 40 00 00 00 20 00 00 00", synchronizationCompleted)
+    #expect(joined.connection.countsFramesForCapture)
+    #expect(joined.wait == nil)
+    #expect(try joined.sentOrderTypes() == startOrderTypes)
 }
 
 @Test func failedLaunchOfAnotherProgramIsOnlyAnEvent() throws {
@@ -679,7 +724,7 @@ private func xrdpDemandActive(width: UInt16, height: UInt16) -> Data {
     bitmap += hexData("00 00 01 00 01 00 00 00 01 00 00 00")
     let sets = bitmap + hexData("17 00 08 00 03 00 00 00 18 00 0b 00 02 00 00 00 03 0c 00")
     var data = Data()
-    data.appendLittleEndianUInt16(UInt16(22 + sets.count))
+    data.appendLittleEndianUInt16(UInt16(26 + sets.count))
     data += hexData("11 00 ea 03 ea 03 01 00 04 00")
     data.appendLittleEndianUInt16(UInt16(4 + sets.count))
     data += hexData("52 44 50 00 03 00 00 00")
@@ -1046,6 +1091,7 @@ private extension [RDPRemoteAppEvent] {
     _ = harness.takeEvents()
     var window = RDPRemoteAppWindow(id: 1)
     window.showState = .normal
+    window.size = .init(width: 64, height: 32)
 
     try harness.receive("0a 00 18 00 01 00 00 00 48 06 b8 04 00 00 00 00 70 00 1b 00 4c 06 bc 04")
     window.sizeLimits = RDPRemoteAppWindow.SizeLimits(

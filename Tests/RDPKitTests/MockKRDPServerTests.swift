@@ -3243,6 +3243,7 @@ struct MockKRDPServerTests {
         var window = RDPRemoteAppWindow(id: 0x0003_0024)
         window.showState = .normal
         window.title = "Untitled - Notepad"
+        window.size = RDPRemoteAppSize(width: 8, height: 8)
         let result = RDPRemoteAppLaunchResult(program: "||Notepad", code: .success)
         #expect(events.value == [
             .launchCompleted(result),

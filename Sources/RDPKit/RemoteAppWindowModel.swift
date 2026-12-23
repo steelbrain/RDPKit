@@ -52,10 +52,14 @@ struct RDPRemoteAppWindowModel {
     /// Why the last order's picture was left out, when the rest of the order counts.
     private(set) var pictureError: Error?
 
-    /// Whether there is nothing of the server's to see: no window but hidden ones, and no
-    /// notification icon.
+    /// Whether there is nothing of the server's to see: no notification icon, and no window but
+    /// hidden, cloaked and empty ones. Before any program runs, Windows Server 2025 sends two of its
+    /// own as shown at a size of 0x0 (observed live).
     var showsNothing: Bool {
-        notificationIcons.isEmpty && entries.values.allSatisfy { $0.window.showState == .hidden }
+        notificationIcons.isEmpty && entries.values.allSatisfy { entry in
+            let window = entry.window
+            return window.showState == .hidden || window.isCloaked || window.size.width == 0 || window.size.height == 0
+        }
     }
 
     func window(_ id: UInt32) -> RDPRemoteAppWindow? {
