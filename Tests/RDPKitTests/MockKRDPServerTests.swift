@@ -2390,8 +2390,8 @@ struct MockKRDPServerTests {
         #expect(frames.map(\.deletedSurfaceIDs) == [[], [], [2], [3]])
     }
 
-    /// A deletion maps only the deleted surface's queued updates early; the others are mapped
-    /// as the frame ends, after a mapping that came later in it.
+    /// A deletion takes only the deleted surface's queued updates off the output, which the frame
+    /// ends without; the others are mapped as it ends, after a mapping that came later in it.
     @Test func clientMapsUpdatesOfOtherSurfacesAtTheFrameEndAfterADeletion() throws {
         let observed = Locked(Observed())
         let report = try runMock(.init(graphicsBehavior: .mapSurfaceAfterDeletingAnotherInTheFrame), client: {
@@ -2404,7 +2404,7 @@ struct MockKRDPServerTests {
         let frames = observed.value.frames
         #expect(frames.map(\.contentKind) == [.video, .video, .surfaceCopy])
         #expect(frames.map(\.surfaceID) == [3, 2, 1])
-        #expect(frames.map { $0.surfaceRect != nil } == [true, true, true])
+        #expect(frames.map { $0.surfaceRect != nil } == [true, false, true])
     }
 
     /// A hidden surface's video goes to the decoder from a keyframe on: before one it has

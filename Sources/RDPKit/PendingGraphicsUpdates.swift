@@ -3,8 +3,7 @@ import Foundation
 /// An update for the decoder, held until its RDPGFX frame ends.
 enum RDPPendingGraphicsUpdate {
     case frame(RDPGraphicsFrameSnapshot)
-    /// A frame mapped already: one for a surface deleted later in the frame is mapped as the
-    /// surface was.
+    /// A frame mapped already: one for a surface deleted later in the frame, which shows nowhere.
     case resolved(RDPGraphicsFrameSnapshot)
     case deletedSurface(UInt16)
     /// One of the decoder's cache entries, evicted or refilled without it.

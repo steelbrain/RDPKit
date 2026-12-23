@@ -246,6 +246,28 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
     #expect(desktop.isGrey(100, 15, 15) && desktop.isGrey(100, 48, 48))
 }
 
+/// A surface its frame deletes shows nothing, though a copy out of it does.
+@Test(arguments: [false, true])
+func aSurfaceDeletedInTheFrameThatDrewItDoesNotShow(inWindow: Bool) throws {
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
+    let session = try show([
+        [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), mapToOutput(1), video(1, try greys(100)[0])],
+        [
+            createSurface(2, width: 64, height: 64),
+            inWindow ? mapToWindow(surface: 2, window: 5, width: 64, height: 64) : mapToOutput(2),
+            video(2, try greys(200)[0]),
+            copySurface(2, to: 1, corner, at: [(0, 0)]),
+            deleteSurface(2),
+        ],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.map(\.frame.surfaceID) == [1, 1])
+    let desktop = try #require(session.pictures.last)
+    #expect(desktop.isGrey(200, 0, 0) && desktop.isGrey(200, 31, 31))
+    #expect(desktop.isGrey(100, 32, 0) && desktop.isGrey(100, 0, 32) && desktop.isGrey(100, 63, 63))
+}
+
 /// A surface shown nowhere gets a keyframe and the video that goes on from it in one frame, and the
 /// decoder has both, from whichever update on it holds the surface.
 @Test(arguments: [

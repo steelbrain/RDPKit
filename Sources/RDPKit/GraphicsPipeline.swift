@@ -222,11 +222,19 @@ extension RDPClientConnection {
     }
 
     /// Settles what is queued for a surface the server is deleting, while it is still there. The
-    /// updates writing it that no later copy reads have nowhere to go; the others are mapped as
-    /// the surface is now.
+    /// updates writing it that no later copy reads have nowhere to go; the others only give the
+    /// copies their pixels, as the frame ends without the surface.
     private func settlePendingGraphicsUpdates(beforeDeleting surfaceID: UInt16, compositor: RDPGFXSurfaceCompositor) {
         let held = heldVideo(ofSurfaces: [surfaceID], frameID: graphicsFrameTracker.activeFrameID, compositor: compositor)
-        pendingGraphicsUpdates.settle(beforeDeleting: surfaceID, held: held) { mapped($0, compositor: compositor) }
+        pendingGraphicsUpdates.settle(beforeDeleting: surfaceID, held: held) { update in
+            guard case var .resolved(frame)? = mapped(update, compositor: compositor) else {
+                return nil
+            }
+            frame.surfaceRect = nil
+            frame.mappedOutputRect = nil
+            frame.windowMapping = nil
+            return .resolved(frame)
+        }
     }
 
     /// Drops the queued updates, keeping the deletions and evictions for the next snapshot.
@@ -294,8 +302,6 @@ extension RDPClientConnection {
             if frame.contentKind != .video, frame.surfaceCopy.map({ $0.destination == .surface(frame.surfaceID) }) ?? true {
                 completedSurfaceIDs.insert(frame.surfaceID)
             }
-            // What came before it was drawn on another surface.
-            completedSurfaceIDs.subtract(frame.deletedSurfaceIDs)
         }
         return frames
     }
