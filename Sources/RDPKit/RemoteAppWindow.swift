@@ -131,12 +131,19 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     ///
     /// Of more than 256 rectangles, the one around them all takes their place.
     public var visibleRegion: [RDPRemoteAppRect] = []
-    /// The top-left corner of the window's client area on the desktop, from Windows; Weston and
-    /// xrdp send 0,0 for every window.
+    /// ClientOffset as the server sent it. In [MS-RDPERP] 2.2.1.3.1.2.1 it is the place of the
+    /// window's client area on the desktop, but no server tested sends that, so place nothing by it.
+    ///
+    /// Windows sends ``origin`` plus ``clientAreaDelta``, which it does not count from the window
+    /// either. Windows Server 2025 had 394,271 for a window at 200,120 whose client area was at
+    /// 201,151 (observed live); the capture in 4.1.1.1 is alike. Weston and xrdp send 0,0.
     public var clientAreaOrigin = RDPRemoteAppPoint(x: 0, y: 0)
     /// Windows never sends it ([MS-RDPERP] note 3).
     public var clientAreaSize: RDPRemoteAppSize?
-    /// The client area's top-left corner, from the window's.
+    /// WindowClientDelta as the server sent it. In [MS-RDPERP] it is the client area's top-left corner
+    /// from the window's, but Windows counts it from the desktop's and, on Windows Server 2025, leaves
+    /// out the left and top ``resizeMargins``: 194,151 for the window above, with margins of 7 and 0,
+    /// where 1,31 was right. It has 0 for what would be negative. Weston and xrdp send 0,0.
     public var clientAreaDelta = RDPRemoteAppPoint(x: 0, y: 0)
     /// The top-level window this one is in. Windows never sends it ([MS-RDPERP] note 5).
     public var rootParentID: UInt32?

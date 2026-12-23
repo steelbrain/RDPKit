@@ -119,6 +119,31 @@ extension RDPRemoteAppWindowModel {
     #expect(window.ownerID == nil)
 }
 
+/// What Windows Server 2025 sent for a window with its client area at 201,151 on the desktop, and as
+/// it was moved to 300,200. Neither field is what [MS-RDPERP] has it as, and both stay as they came.
+@Test func clientAreaIsWhereWindowsSaysItIs() throws {
+    var model = RDPRemoteAppWindowModel()
+    _ = try model.apply(hexData("""
+    2e 66 00 9e df 00 19 f4 00 02 00 00 00 00 00 00 00 0f 00 00 00 04 00 05 00 00
+    8a 01 00 00 0f 01 00 00 07 00 00 00 07 00 00 00 00 00 00 00 07 00 00 00
+    c8 00 00 00 78 00 00 00 c2 00 00 00 97 00 00 00 e2 01 00 00 60 01 00 00
+    01 00 00 00 00 00 e2 01 60 01 c8 00 00 00 78 00 00 00 01 00 00 00 00 00 e2 01 60 01
+    """))
+    let window = try #require(model.window(0x0002_00F4))
+    #expect(window.origin == .init(x: 200, y: 120))
+    #expect(window.clientAreaDelta == .init(x: 194, y: 151))
+    #expect(window.clientAreaOrigin == .init(x: 394, y: 271))
+
+    _ = try model.apply(hexData("""
+    2e 2b 00 00 d8 00 01 f4 00 02 00 52 02 00 00 af 01 00 00 2c 01 00 00 c8 00 00 00
+    26 01 00 00 e7 00 00 00 2c 01 00 00 c8 00 00 00
+    """))
+    let moved = try #require(model.window(0x0002_00F4))
+    #expect(moved.origin == .init(x: 300, y: 200))
+    #expect(moved.clientAreaDelta == .init(x: 294, y: 231))
+    #expect(moved.clientAreaOrigin == .init(x: 594, y: 431))
+}
+
 /// Every field, each with a value of its own, so a field read out of turn shows.
 @Test func windowOrderFieldsAreReadInWireOrder() throws {
     var body = uint32(0x0101) // OWNER
