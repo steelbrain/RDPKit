@@ -361,20 +361,24 @@ struct RDPRemoteAppWindowArrangement {
     /// before it: AppKit moves a window's dialogs along with it, so they are placed after it.
     var idsFromParents: [UInt32] {
         let presentations = presentations
-        var remaining = Array(idsFromFront(of: presentations).reversed())
-        var ids: [UInt32] = []
-        while !remaining.isEmpty {
-            let next = remaining.filter { id in
-                presentations[id]?.parentID.map { !remaining.contains($0) } ?? true
+        // How many windows each belongs to, itself or through others.
+        var depths: [UInt32: Int] = [:]
+        for id in presentations.keys {
+            var chain: [UInt32] = []
+            var next: UInt32? = id
+            // Parents have no cycles.
+            while let id = next, depths[id] == nil {
+                chain.append(id)
+                next = presentations[id]?.parentID
             }
-            // Parents have no cycles; one would go round for ever here.
-            guard !next.isEmpty else {
-                return ids + remaining
+            var depth = next.flatMap { depths[$0] }.map { $0 + 1 } ?? 0
+            for id in chain.reversed() {
+                depths[id] = depth
+                depth += 1
             }
-            ids += next
-            remaining.removeAll(where: next.contains)
         }
-        return ids
+        let levels = Dictionary(grouping: idsFromFront(of: presentations).reversed()) { depths[$0] ?? 0 }
+        return levels.sorted { $0.key < $1.key }.flatMap(\.value)
     }
 
     /// One the server has yet to put in its order is new, and in front.
