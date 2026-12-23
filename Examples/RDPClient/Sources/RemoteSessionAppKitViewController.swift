@@ -59,7 +59,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
     private let remoteApp: ConnectionRemoteApp
     /// The program's windows, in a RemoteApp session; this window then has the desktop's picture
     /// and the connection's status while there are none.
-    let remoteAppWindows: RemoteAppWindowsController?
+    let remoteAppWindows: RDPRemoteAppWindowsController?
     private var audioMessage: String?
     private var remoteAudioPlayer = RDPAudioPlayer()
     private var report: RDPConnectionReport?
@@ -157,7 +157,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
         usesMacLayoutForText = draft.usesMacLayoutForText
         remoteApp = draft.remoteApp
         remoteAppWindows = draft.remoteApp.launch.map { _ in
-            RemoteAppWindowsController(programName: draft.remoteApp.name)
+            RDPRemoteAppWindowsController(untitledWindowTitle: draft.remoteApp.name)
         }
         remoteAppWindows?.usesMacLayoutForText = draft.usesMacLayoutForText
         super.init(nibName: nil, bundle: nil)
@@ -196,7 +196,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
         }
         didClose = true
         // This window stays closed as the program's windows go.
-        remoteAppWindows?.desktopWindow = nil
+        remoteAppWindows?.sessionWindow = nil
         diagnosticsTask?.cancel()
         clipboardPollingTask?.cancel()
         passwordLookup.cancel()
@@ -494,7 +494,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
             sessionEndReason: sessionEndReason,
             hasPresentedFrame: hasPresentedFrame,
             isConnecting: isConnecting,
-            startingProgram: remoteAppWindows?.isStarting == true ? remoteApp.name : nil
+            startingProgram: remoteAppWindows?.phase == .starting ? remoteApp.name : nil
         )
         let certificateNotice = certificateNoticeState()
         detailView.render(
@@ -755,8 +755,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
         keyboard = RDPMacKeyboardLayout.current()
         let connectDesktop: RDPConnectDesktop
         if let remoteAppWindows, let screen = view.window?.screen ?? NSScreen.main {
-            remoteAppWindows.show(on: screen)
-            connectDesktop = RDPConnectDesktop(screen: RDPRemoteAppScreen(screen))
+            connectDesktop = RDPConnectDesktop(remoteAppWindows.show(on: screen))
         } else {
             connectDesktop = RDPConnectDesktop(
                 fieldSize: requestedDesktopSize,
@@ -926,10 +925,10 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                         controller.sessionEndReason = RDPSessionEndReason(
                             report: nextReport,
                             showedDesktop: controller.hasPresentedFrame
-                                || controller.remoteAppWindows?.hadWindow == true
+                                || controller.remoteAppWindows.map { [.windows, .noWindow].contains($0.phase) } == true
                         )
                         controller.legacyCredSSPConsent.connectionEnded(report: nextReport)
-                        if controller.remoteAppWindows?.isFinished == true, nextReport.failure == nil {
+                        if controller.remoteAppWindows?.phase == .noWindow, nextReport.failure == nil {
                             // The program's last window had closed: there is nothing left to say.
                             controller.view.window?.close()
                             return
@@ -992,7 +991,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                 },
                 onRemoteAppEvent: { event in
                     recipient.deliver { controller in
-                        controller.handleRemoteAppEvent(event)
+                        controller.remoteAppWindows?.handle(event)
                     }
                 },
                 onClipboardReady: { session in
@@ -1652,7 +1651,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
     func toggleSessionControls() {
         controlsVisible = !areControlsShown
         // While the program's windows show, this window comes and goes with its controls.
-        remoteAppWindows?.isDesktopRequested = controlsVisible && remoteAppWindows?.hasWindows == true
+        remoteAppWindows?.isSessionWindowRequested = controlsVisible && remoteAppWindows?.phase == .windows
         render()
     }
 
@@ -1665,6 +1664,8 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
     // MARK: - RemoteApp
 
     private func configureRemoteAppWindows() {
+        remoteAppWindows?.missingPictureText =
+            "The server has sent no picture of this window. Minimize it and bring it back to get one."
         remoteAppWindows?.onKeyWindowChange = { [weak self] in
             guard let self else {
                 return
@@ -1675,45 +1676,31 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                 withdrawSessionCommands()
             }
         }
+        remoteAppWindows?.onPhaseChange = { [weak self] in
+            self?.render()
+        }
         remoteAppWindows?.onFinish = { [weak self] in
             self?.view.window?.close()
         }
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(screenParametersChanged(_:)),
-            name: NSApplication.didChangeScreenParametersNotification,
-            object: nil
-        )
-    }
-
-    private func handleRemoteAppEvent(_ event: RDPRemoteAppEvent) {
-        let wasStarting = remoteAppWindows?.isStarting
-        remoteAppWindows?.handle(event)
-        if remoteAppWindows?.isStarting != wasStarting {
-            render()
+        remoteAppWindows?.onDisplayChange = { [weak self] request in
+            guard let self, isConnecting else {
+                return
+            }
+            requestedDesktop = RDPConnectDesktop(request)
+            if displayControlSession != nil {
+                applyDisplayRequestToActiveSession(request)
+            }
         }
     }
 
     /// The close button of this window, while the user has it beside the program's windows, closes
     /// it alone. Returns whether it did.
     func closesOnlyDesktop() -> Bool {
-        guard let remoteAppWindows, remoteAppWindows.isDesktopRequested, remoteAppWindows.hasWindows else {
+        guard let remoteAppWindows, remoteAppWindows.isSessionWindowRequested, remoteAppWindows.phase == .windows else {
             return false
         }
         toggleSessionControls()
         return true
-    }
-
-    /// The screen the program's windows are on changed its size or scale, or went away: the desktop
-    /// follows, as a window off the server's desktop could not be reached.
-    @objc private func screenParametersChanged(_: Notification) {
-        guard let remoteAppWindows, isConnecting, let screen = remoteAppWindows.followScreen() else {
-            return
-        }
-        requestedDesktop = RDPConnectDesktop(screen: screen)
-        if displayControlSession != nil {
-            applyDisplayRequestToActiveSession(screen.displayRequest)
-        }
     }
 
     /// After a refused sign-in: shows the credential fields, with the one to fix selected.

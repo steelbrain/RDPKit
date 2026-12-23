@@ -33,7 +33,7 @@ final class RDPRemoteSessionWindowController: NSWindowController, NSWindowDelega
             preferredScreen: preferredScreen,
             fillsScreen: sessionController.remoteAppWindows == nil
         )
-        sessionController.remoteAppWindows?.desktopWindow = window
+        sessionController.remoteAppWindows?.sessionWindow = window
 
         super.init(window: window)
         window.delegate = self

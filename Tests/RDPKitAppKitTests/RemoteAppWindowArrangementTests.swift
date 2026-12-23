@@ -1,7 +1,7 @@
+#if os(macOS)
 import Foundation
-@testable import RDPClient
 import RDPKit
-import RDPKitAppKit
+@testable import RDPKitAppKit
 import Testing
 
 /// Styles as Windows Server 2025 sends them for a main window, a dialog and a menu of a test program
@@ -31,8 +31,8 @@ private func window(
     return window
 }
 
-private func model(_ windows: [RDPRemoteAppWindow], order: [UInt32] = []) -> RemoteAppWindowModel {
-    var model = RemoteAppWindowModel(untitledWindowTitle: "Notepad")
+private func model(_ windows: [RDPRemoteAppWindow], order: [UInt32] = []) -> RDPRemoteAppWindowArrangement {
+    var model = RDPRemoteAppWindowArrangement(untitledWindowTitle: "Notepad")
     for window in windows {
         model.apply(.windowCreated(window))
     }
@@ -66,7 +66,7 @@ private final class Told<State> {
     ]).presentations
 
     #expect(Set(shown.keys) == [1, 5])
-    #expect(shown[1] == RemoteAppWindowPresentation(
+    #expect(shown[1] == RDPRemoteAppWindowPresentation(
         title: "Untitled - Notepad", parentID: nil, isPopup: false, isListed: true, isMinimized: false
     ))
     #expect(shown[5]?.isMinimized == true)
@@ -301,7 +301,7 @@ private final class Told<State> {
 // MARK: - Minimizing
 
 @Test func minimizingGoesBothWaysOnce() {
-    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    let notepad = Told(RDPRemoteAppMinimizing(isMinimized: false))
     #expect(notepad.asked { $0.comesIn() } == false)
     // The server minimizes the window; AppKit then says it is.
     #expect(notepad.asked { $0.serverSays(true, isIn: true) })
@@ -318,7 +318,7 @@ private final class Told<State> {
 /// AppKit reports both only after its animations, when the server has long changed its mind. Told of
 /// them, the server would minimize the window and restore it again.
 @Test func aWindowTheServerMinimizesAndRestoresAtOnceIsNoNewsToIt() {
-    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    let notepad = Told(RDPRemoteAppMinimizing(isMinimized: false))
     #expect(notepad.asked { $0.serverSays(true, isIn: true) })
     #expect(notepad.asked { $0.serverSays(false, isIn: true) })
     #expect(notepad.asked { $0.windowChanged(to: true) } == false)
@@ -329,7 +329,7 @@ private final class Told<State> {
 
 /// AppKit takes a window that is ordered on its way to the Dock out of it again.
 @Test func aWindowOnItsWayToTheDockOrBackIsLeftAlone() {
-    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    let notepad = Told(RDPRemoteAppMinimizing(isMinimized: false))
     #expect(notepad.state.isOnScreen)
     #expect(notepad.asked { $0.serverSays(true, isIn: true) })
     #expect(notepad.state.isOnScreen == false)
@@ -342,20 +342,20 @@ private final class Told<State> {
 }
 
 @Test func aWindowMinimizedBeforeItComesInGoesToTheDock() {
-    let notepad = Told(RemoteAppMinimizing(isMinimized: true))
+    let notepad = Told(RDPRemoteAppMinimizing(isMinimized: true))
     #expect(notepad.asked { $0.comesIn() })
     #expect(notepad.asked { $0.serverSays(false, isIn: true) })
     #expect(notepad.asked { $0.windowChanged(to: true) } == false)
     #expect(notepad.asked { $0.windowChanged(to: false) } == false)
 
     // Restored before that, it comes in as any other.
-    let other = Told(RemoteAppMinimizing(isMinimized: true))
+    let other = Told(RDPRemoteAppMinimizing(isMinimized: true))
     #expect(other.asked { $0.serverSays(false, isIn: false) } == false)
     #expect(other.asked { $0.comesIn() } == false)
 }
 
 @Test func restoringAWindowJustMinimizedHereReachesTheServer() {
-    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    let notepad = Told(RDPRemoteAppMinimizing(isMinimized: false))
     #expect(notepad.asked { $0.windowChanged(to: true) })
     #expect(notepad.asked { $0.windowChanged(to: false) })
     // Its answers, in turn, end where the user did.
@@ -366,7 +366,7 @@ private final class Told<State> {
 // MARK: - The window with the desktop
 
 @Test func theDesktopShowsWhileThereIsNoWindowToShow() {
-    var notepad = RemoteAppWindowModel(untitledWindowTitle: "Notepad")
+    var notepad = RDPRemoteAppWindowArrangement(untitledWindowTitle: "Notepad")
     func shows(_ isShown: Bool, visible: Bool, requested: Bool = false) -> Bool {
         notepad.showsDesktop(isShown: isShown, hasVisibleWindow: visible, isRequested: requested)
     }
@@ -404,12 +404,4 @@ private final class Told<State> {
     notepad.apply(.windowUpdated(window(2, state: .hidden)))
     #expect(notepad.isFinished)
 }
-
-@Test func aRemoteAppsDesktopIsTheScreensAtItsScale() {
-    let screen = RDPRemoteAppScreen(frame: CGRect(x: 0, y: 90, width: 1728, height: 960), pixelsPerPoint: 2)
-    let desktop = RDPConnectDesktop(screen: screen)
-
-    #expect(desktop.label == "3456x1920")
-    #expect(desktop.scaleFactors.desktopScaleFactor == 200)
-    #expect(desktop.displayRequest == screen.displayRequest)
-}
+#endif

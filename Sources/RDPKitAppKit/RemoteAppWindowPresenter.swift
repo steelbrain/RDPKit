@@ -1,10 +1,10 @@
+#if os(macOS)
 import AppKit
 import RDPKit
-import RDPKitAppKit
 
 /// The `NSWindow` of one remote window. The server draws all of it, its title bar and buttons too,
 /// so it has no title bar of its own, and what the user asks of it goes to the server.
-final class RemoteAppNSWindow: NSWindow {
+final class RDPRemoteAppNSWindow: NSWindow {
     /// A menu leaves the keyboard with the window it belongs to.
     var takesKeyboard = true
     /// Sends what the File and Window menus ask to the server, whose answer changes this window: a
@@ -70,13 +70,14 @@ final class RemoteAppNSWindow: NSWindow {
 
 /// Shows one remote window in an `NSWindow`: its picture, at its place on the screen, with the
 /// mouse and keyboard going to the server.
+@available(macOS 14, *)
 @MainActor
-final class RemoteAppWindowController: NSObject, NSWindowDelegate {
+final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     /// How long a window waits for its first picture before it shows without one.
     static let timeForPicture: Duration = .seconds(2)
 
     let id: UInt32
-    let window = RemoteAppNSWindow()
+    let window = RDPRemoteAppNSWindow()
     private(set) var remoteWindow: RDPRemoteAppWindow
     /// Whether the `NSWindow` has a picture to show, as none has at first.
     private(set) var hasPicture = false
@@ -103,22 +104,25 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
     }
 
     private let videoView = RDPRemoteDesktopVideoView(frame: .zero)
-    private let presenter: RDPFramePresenter
+    private let framePresenter: RDPFramePresenter
     /// Whether `timeForPicture` has gone by without one.
     private var hasWaited = false
     /// Shows the title in place of a picture. Windows Server 2025 sends none of a window opened while
     /// no client was connected until it is minimized and restored (observed live).
     private let placeholder = NSBox(frame: .zero)
     private let placeholderText = NSTextField(wrappingLabelWithString: "")
-    private var minimizing: RemoteAppMinimizing
+    private let missingPictureText: String?
+    private var minimizing: RDPRemoteAppMinimizing
     /// Where the server has the window, on the Mac's screen.
     private var placedFrame: CGRect?
 
-    init(_ remoteWindow: RDPRemoteAppWindow) {
+    /// `missingPictureText` goes under the title of a window whose picture does not come.
+    init(_ remoteWindow: RDPRemoteAppWindow, missingPictureText: String?) {
         id = remoteWindow.id
         self.remoteWindow = remoteWindow
-        minimizing = RemoteAppMinimizing(isMinimized: remoteWindow.showState == .minimized)
-        presenter = RDPFramePresenter(videoView: videoView)
+        self.missingPictureText = missingPictureText
+        minimizing = RDPRemoteAppMinimizing(isMinimized: remoteWindow.showState == .minimized)
+        framePresenter = RDPFramePresenter(videoView: videoView)
         super.init()
         let contentView = NSView(frame: .zero)
         window.contentView = contentView
@@ -128,13 +132,13 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
         placeholder.contentViewMargins = NSSize(width: 16, height: 12)
         placeholder.contentView = placeholderText
         // The input view in front, as it takes the mouse for all of the window.
-        for view in [videoView, presenter.clockView, placeholder, inputView] as [NSView] {
+        for view in [videoView, framePresenter.clockView, placeholder, inputView] as [NSView] {
             view.autoresizingMask = [.width, .height]
             contentView.addSubview(view)
         }
         window.makeFirstResponder(inputView)
         window.delegate = self
-        presenter.onShow = { [weak self] _ in
+        framePresenter.onShow = { [weak self] _ in
             self?.notePicture()
         }
     }
@@ -143,7 +147,7 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
     /// show pictures from now on, and is to be handed the latest ones.
     func update(
         _ remoteWindow: RDPRemoteAppWindow,
-        as presentation: RemoteAppWindowPresentation,
+        as presentation: RDPRemoteAppWindowPresentation,
         isEnhanced: Bool,
         layout: RDPServerLayout?,
         screen: RDPRemoteAppScreen
@@ -194,12 +198,12 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
     /// Shows a picture of the window, among those of the desktop and of all windows.
     func present(_ presentation: RDPDecodedFramePresentation) {
         if inputView.pointMapping != nil {
-            presenter.present(presentation)
+            framePresenter.present(presentation)
         }
     }
 
     /// Whether the window can come in as `presentation`.
-    func isReady(as presentation: RemoteAppWindowPresentation) -> Bool {
+    func isReady(as presentation: RDPRemoteAppWindowPresentation) -> Bool {
         hasPicture || minimizing.isMinimized || (hasWaited && presentation.showsWithoutPicture)
     }
 
@@ -303,9 +307,9 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
             .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize),
             .foregroundColor: NSColor.labelColor,
         ])
-        if hasWaited {
+        if hasWaited, let missingPictureText {
             text.append(NSAttributedString(
-                string: "\nThe server has sent no picture of this window. Minimize it and bring it back to get one.",
+                string: "\n\(missingPictureText)",
                 attributes: [
                     .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
                     .foregroundColor: NSColor.secondaryLabelColor,
@@ -365,3 +369,4 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
         onMove?(window.frame)
     }
 }
+#endif

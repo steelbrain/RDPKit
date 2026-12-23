@@ -1,0 +1,658 @@
+#if os(macOS)
+import AppKit
+import Combine
+import RDPKit
+
+/// Shows the windows of a RemoteApp session on the Mac, each in an `NSWindow` of the app, so all of
+/// them are under its one Dock icon and in its Window menu, the Dock icon's menu, Command-Tab and
+/// Command-`. Closing, minimizing and zooming a window go to the server, whose answer changes it
+/// here; which window is active, in front or minimized follows whichever side changed it last.
+///
+/// Make one for each session. Before connecting, give it the screen, which answers with the desktop
+/// to ask the server for; then hand it what the session reports:
+///
+/// ```swift
+/// let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "WordPad")
+/// let display = windows.show(on: nsScreen)
+/// configuration.desktopWidth = UInt16(display.width)
+/// configuration.desktopHeight = UInt16(display.height)
+/// configuration.scaleFactors = display.scaleFactors
+/// ```
+///
+/// - `RDPLiveSession.Events`: `onFrameDecoded` to `present(_:)` and `onServerLayout` to
+///   `updateLayout(_:)`;
+/// - `RDPSessionClient.run`: `onRemoteAppReady` to `attach(_:)`, `onRemoteAppEvent` to `handle(_:)`
+///   and `onInputReady` to `inputSession`, each through `RDPLiveSession.deliver(_:)`;
+/// - `reset()` when the session ends.
+///
+/// All windows stay on the one screen. Notification icons are not shown.
+@available(macOS 14, *)
+@MainActor
+public final class RDPRemoteAppWindowsController {
+    /// What there is to see of the session.
+    public enum Phase: Equatable, Sendable {
+        /// The program has shown no window yet.
+        case starting
+        /// Windows of the program show, or are in the Dock.
+        case windows
+        /// The server has its desktop up, with a logon or lock screen or an administrator prompt,
+        /// and no windows: the user needs the desktop's picture to go on.
+        case desktop
+        /// The program's windows have gone. Another can follow, as after a splash screen, or the
+        /// program has ended, which no server says: `onFinish` tells when none came for a while.
+        case noWindow
+    }
+
+    // MARK: - The session's life
+
+    /// An app with a window of its own for the desktop's picture shows it from the start and in
+    /// `.desktop`, hides it in `.windows`, and leaves it as it is in between; for `sessionWindow` this
+    /// does so.
+    public private(set) var phase = Phase.starting
+    /// Called when `phase` has changed.
+    public var onPhaseChange: (() -> Void)?
+    /// How long the program can be without a window before `onFinish`; 20 seconds unless set, after
+    /// which Windows ends such a session itself. A program can close its splash screen a while before
+    /// it opens its main window.
+    public var timeWithoutWindow: Duration = .seconds(20)
+    /// Called once the program's last window has been gone for `timeWithoutWindow`, for the app to
+    /// disconnect.
+    public var onFinish: (() -> Void)?
+    /// Called when the screen has changed its size or scale, or went away and the windows moved to
+    /// the main one, with the desktop to ask the server for now, through
+    /// `RDPDisplayControlSession.send(_:)`: a window off the server's desktop takes no clicks.
+    public var onDisplayChange: ((RDPDisplayRequest) -> Void)?
+
+    // MARK: - The app's window for the session
+
+    /// The app's own window with the desktop's picture and the connection's status, if it has one.
+    /// This orders it out while the program's windows show and brings it back in `Phase.desktop`, with
+    /// the keyboard if the session had it. Set it to nil before closing it for good.
+    public weak var sessionWindow: NSWindow?
+    /// Whether `sessionWindow` shows beside the program's windows too, as when the user asks for its
+    /// controls.
+    public var isSessionWindowRequested = false {
+        didSet {
+            if isSessionWindowRequested != oldValue {
+                refresh()
+            }
+        }
+    }
+
+    // MARK: - Input
+
+    /// Where the windows' keyboard, mouse and scroll input goes; nil sends nothing.
+    public var inputSession: (any RDPInputEventSending)? {
+        didSet {
+            updateInputViews()
+        }
+    }
+
+    /// `RDPRemoteInputView.keyboard`, for all windows.
+    public var keyboard = RDPKeyboard.unitedStates {
+        didSet {
+            updateInputViews()
+        }
+    }
+
+    /// `RDPRemoteInputView.usesMacLayoutForText`, for all windows.
+    public var usesMacLayoutForText = false {
+        didSet {
+            updateInputViews()
+        }
+    }
+
+    /// `RDPRemoteInputView.claimsCommandShortcuts`, for all windows.
+    public var claimsCommandShortcuts = false {
+        didSet {
+            updateInputViews()
+        }
+    }
+
+    /// Whether one of the program's windows has the keyboard, so the app's commands for a session are
+    /// for this one.
+    public var hasKeyWindow: Bool {
+        presenters.values.contains(where: \.window.isKeyWindow)
+    }
+
+    /// Called when a window of the program got the keyboard or lost it.
+    public var onKeyWindowChange: (() -> Void)?
+
+    // MARK: - Words
+
+    /// What a window without a picture says under its title, such as how to get one: Windows Server
+    /// 2025 sends none of a window opened while no client was connected, until the window is
+    /// minimized and brought back. Nil, as it is unless set, shows the title alone.
+    public var missingPictureText: String?
+    private let untitledWindowTitle: String
+
+    // MARK: -
+
+    private var arrangement: RDPRemoteAppWindowArrangement
+    private var server: (any RDPRemoteAppWindowServer)?
+    private var presenters: [UInt32: RDPRemoteAppWindowPresenter] = [:]
+    private var layout: RDPServerLayout?
+    /// The latest pictures, of the desktop under nil and of each window: a server sends one only when
+    /// it changes, and a window can be made after it came.
+    private(set) var latestFrames: [UInt64?: RDPDecodedFramePresentation] = [:]
+    /// The screen the server's desktop is laid over.
+    private var screen = RDPRemoteAppScreen(frame: .zero, pixelsPerPoint: 1)
+    private var screenNumber: NSNumber?
+    private var isAtScreenScale = true
+    /// Whether a window came in or the server said its order since `order()`.
+    private var needsOrdering = false
+    private var showsSessionWindow = true
+    private var isSessionWindowIn = true
+    private var hasShownWindow = false
+    /// While this moves windows, what AppKit reports of them is no doing of the user's.
+    private var isArranging = false
+    /// A window of the app's that AppKit gave the keyboard when the session's window with it closed.
+    private weak var substituteKeyWindow: NSWindow?
+    private var finishTask: Task<Void, Never>?
+    private var observations: Set<AnyCancellable> = []
+
+    /// `untitledWindowTitle` is what the Window menu and the Dock call a window without a title, as
+    /// most are for a moment at first: the program's name, say.
+    public init(untitledWindowTitle: String) {
+        self.untitledWindowTitle = untitledWindowTitle
+        arrangement = RDPRemoteAppWindowArrangement(untitledWindowTitle: untitledWindowTitle)
+        let center = NotificationCenter.default
+        center.publisher(for: NSApplication.didUnhideNotification).sink { [weak self] _ in
+            self?.refresh()
+        }.store(in: &observations)
+        center.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in
+            self?.followScreen()
+        }.store(in: &observations)
+    }
+
+    deinit {
+        let presenters = presenters
+        guard !presenters.isEmpty else {
+            return
+        }
+        // AppKit keeps windows on the screen, and the last reference can go on any thread.
+        Task { @MainActor in
+            presenters.values.forEach { $0.close() }
+        }
+    }
+
+    // MARK: - What the app hands over
+
+    /// Lays the server's desktop over `screen`, without the menu bar and the Dock, so a window
+    /// maximized on the server stays clear of them. Returns the desktop to connect with, or to ask for
+    /// through Display Control when a session runs: as large as that, at the screen's scale.
+    ///
+    /// `isAtScreenScale` is false for a server that draws at 100 % whatever it is asked for, as xrdp
+    /// does: its windows would show at half their size on a Retina screen. The desktop then has the
+    /// screen's size in points, and macOS enlarges the picture.
+    @discardableResult
+    public func show(on screen: NSScreen, isAtScreenScale: Bool = true) -> RDPDisplayRequest {
+        self.isAtScreenScale = isAtScreenScale
+        return layOut(on: screen)
+    }
+
+    /// Takes the session whose windows these are, from `onRemoteAppReady`.
+    public func attach(_ session: RDPRemoteAppSession) {
+        attach(session as any RDPRemoteAppWindowServer)
+    }
+
+    func attach(_ server: any RDPRemoteAppWindowServer) {
+        self.server = server
+        refresh()
+    }
+
+    /// Takes what the server says of its windows, from `onRemoteAppEvent`, in turn.
+    public func handle(_ event: RDPRemoteAppEvent) {
+        arrangement.apply(event)
+        switch event {
+        case let .windowDeleted(id):
+            latestFrames[UInt64(id)] = nil
+        case .synchronizationCompleted:
+            // Windows sends a picture as large as the desktop of a window it never lists.
+            latestFrames = latestFrames.filter { id, _ in
+                id.map { id in arrangement.windows.keys.contains { $0 == id } } ?? true
+            }
+        case .windowOrderChanged, .activeWindowChanged:
+            needsOrdering = true
+        default:
+            break
+        }
+        refresh()
+    }
+
+    /// Takes how the server lays out its desktop, from `RDPLiveSession.Events.onServerLayout`.
+    public func updateLayout(_ layout: RDPServerLayout) {
+        self.layout = layout
+        refresh()
+    }
+
+    /// Shows a frame in the windows it has pixels of. Hand over every frame, those of the desktop
+    /// too: in some sessions the windows are parts of it.
+    public func present(_ presentation: RDPDecodedFramePresentation) {
+        let oldLayout = completeLayout
+        latestFrames[presentation.frame.windowMapping?.windowID] = presentation
+        for presenter in presenters.values {
+            presenter.present(presentation)
+        }
+        if completeLayout != oldLayout {
+            refresh()
+        }
+    }
+
+    /// The session has ended, or another begins: all its windows go, and `sessionWindow` comes back.
+    public func reset() {
+        finishTask?.cancel()
+        finishTask = nil
+        for presenter in presenters.values {
+            remove(presenter)
+        }
+        server = nil
+        inputSession = nil
+        layout = nil
+        latestFrames = [:]
+        arrangement = RDPRemoteAppWindowArrangement(untitledWindowTitle: untitledWindowTitle)
+        hasShownWindow = false
+        showsSessionWindow = true
+        isSessionWindowRequested = false
+        refresh()
+    }
+
+    /// What a click on the Dock icon does beyond bringing the app's windows forward, for
+    /// `NSApplicationDelegate.applicationShouldHandleReopen(_:hasVisibleWindows:)` to return. macOS
+    /// restores a window from the Dock only when none of the app's shows, and one that is no remote
+    /// window may. So this restores the remote window used last, of all sessions, when all of them are
+    /// minimized, and returns false then.
+    public static func shouldHandleReopen() -> Bool {
+        let remoteWindows = NSApp.windows.compactMap { $0 as? RDPRemoteAppNSWindow }
+        guard !remoteWindows.contains(where: \.isVisible),
+              let lastUsed = remoteWindows.filter(\.isMiniaturized).max(by: { $0.lastUsed < $1.lastUsed })
+        else {
+            return true
+        }
+        lastUsed.deminiaturize(nil)
+        return false
+    }
+
+    // MARK: - Windows
+
+    /// Whether windows of the program show, or are in the Dock.
+    private var hasWindows: Bool {
+        presenters.values.contains(where: \.isIn)
+    }
+
+    /// `layout` with the size of the desktop, which without the graphics channel only the desktop's
+    /// picture has: each frame shows all of it then.
+    private var completeLayout: RDPServerLayout? {
+        guard var layout else {
+            return nil
+        }
+        if layout.graphicsOutputRect == nil, let frame = latestFrames[nil]?.frame {
+            layout.graphicsOutputRect = RDPFrameRect(left: 0, top: 0, right: frame.width, bottom: frame.height)
+        }
+        return layout
+    }
+
+    /// Brings the `NSWindow`s to what the arrangement says. While the app is hidden that waits, as
+    /// AppKit unhides an app that brings in a window.
+    private func refresh() {
+        let isHidden = NSApplication.shared.isHidden
+        if !isHidden {
+            refreshWindows()
+        }
+        showsSessionWindow = arrangement.showsDesktop(
+            isShown: showsSessionWindow,
+            hasVisibleWindow: hasWindows,
+            isRequested: isSessionWindowRequested
+        )
+        if !isHidden {
+            refreshSessionWindow()
+        }
+        scheduleFinish()
+        updatePhase()
+    }
+
+    private func updatePhase() {
+        hasShownWindow = hasShownWindow || hasWindows
+        let newPhase: Phase = if arrangement.isDesktopMonitored == false {
+            .desktop
+        } else if hasWindows {
+            .windows
+        } else if hasShownWindow || arrangement.isFinished {
+            .noWindow
+        } else {
+            .starting
+        }
+        if newPhase != phase {
+            phase = newPhase
+            onPhaseChange?()
+        }
+    }
+
+    private func refreshWindows() {
+        let presentations = arrangement.presentations
+        for presenter in presenters.values where presentations[presenter.id] == nil {
+            remove(presenter)
+        }
+        let ids = arrangement.idsFromParents
+        arrange {
+            for id in ids {
+                if let window = arrangement.windows[id], let presentation = presentations[id] {
+                    update(window, as: presentation)
+                }
+            }
+            attachAndShow(ids, as: presentations)
+            order()
+        }
+        followServer()
+    }
+
+    private func arrange(_ change: () -> Void) {
+        let wasArranging = isArranging
+        isArranging = true
+        change()
+        isArranging = wasArranging
+    }
+
+    private func update(_ window: RDPRemoteAppWindow, as presentation: RDPRemoteAppWindowPresentation) {
+        let presenter = presenters[window.id] ?? makePresenter(for: window)
+        presenters[window.id] = presenter
+        let canShowPictures = presenter.update(
+            window,
+            as: presentation,
+            isEnhanced: server?.isEnhanced == true,
+            layout: completeLayout,
+            screen: screen
+        )
+        if canShowPictures {
+            for frame in latestFrames.values {
+                presenter.present(frame)
+            }
+        }
+    }
+
+    private func makePresenter(for remoteWindow: RDPRemoteAppWindow) -> RDPRemoteAppWindowPresenter {
+        let id = remoteWindow.id
+        let presenter = RDPRemoteAppWindowPresenter(remoteWindow, missingPictureText: missingPictureText)
+        updateInputView(of: presenter)
+        presenter.onReady = { [weak self] in
+            // Not while `refresh` hands the window its first picture.
+            DispatchQueue.main.async {
+                self?.refresh()
+            }
+        }
+        presenter.onMinimized = { [weak self] in
+            self?.needsOrdering = true
+            self?.refresh()
+        }
+        presenter.onCommand = { [weak self] command in
+            self?.server?.perform(command, onWindow: id)
+        }
+        presenter.onBecomeKey = { [weak self] byClick in
+            self?.windowBecameKey(id, byClick: byClick)
+        }
+        presenter.onResignKey = { [weak self] in
+            self?.windowResignedKey()
+        }
+        presenter.onMove = { [weak self] frame in
+            self?.windowMoved(id, to: frame)
+        }
+        return presenter
+    }
+
+    private func updateInputViews() {
+        presenters.values.forEach(updateInputView(of:))
+    }
+
+    private func updateInputView(of presenter: RDPRemoteAppWindowPresenter) {
+        let view = presenter.inputView
+        view.keyboard = keyboard
+        view.usesMacLayoutForText = usesMacLayoutForText
+        view.claimsCommandShortcuts = claimsCommandShortcuts
+        // Setting it releases the keys and buttons the old one holds.
+        if view.inputSession !== inputSession {
+            view.inputSession = inputSession
+        }
+    }
+
+    private func remove(_ presenter: RDPRemoteAppWindowPresenter) {
+        presenters[presenter.id] = nil
+        takeAway(presenter.window) {
+            presenter.close()
+        }
+    }
+
+    /// Attaches dialogs and menus to the windows they belong to, which keeps them in front, and
+    /// brings in the windows that are ready.
+    private func attachAndShow(_ ids: [UInt32], as presentations: [UInt32: RDPRemoteAppWindowPresentation]) {
+        func parentWindow(of id: UInt32) -> NSWindow? {
+            presentations[id]?.parentID.flatMap { presenters[$0]?.window }
+        }
+        // Belonging to a window that is not on the screen would take it off there.
+        func isParentOnScreen(of id: UInt32) -> Bool {
+            presentations[id]?.parentID.flatMap { presenters[$0]?.isOnScreen } ?? false
+        }
+        // First, so that two windows that change places are never each other's child.
+        for (id, presenter) in presenters {
+            if let parent = presenter.window.parent, parent !== parentWindow(of: id) {
+                parent.removeChildWindow(presenter.window)
+            }
+        }
+        for id in ids {
+            guard let presenter = presenters[id], let presentation = presentations[id],
+                  presenter.isReady(as: presentation)
+            else {
+                continue
+            }
+            let parent = isParentOnScreen(of: id) ? parentWindow(of: id) : nil
+            if !presenter.isIn {
+                presenter.show(in: parent)
+                needsOrdering = true
+            } else if let parent, presenter.isOnScreen, presenter.window.parent == nil {
+                parent.addChildWindow(presenter.window, ordered: .above)
+            }
+            presenter.list(as: presentation.isListed ? presentation.title : nil)
+        }
+    }
+
+    /// Puts the windows in the server's order. Dialogs and menus come along with their parents.
+    private func order() {
+        guard needsOrdering else {
+            return
+        }
+        needsOrdering = false
+        for move in arrangement.reordering(of: idsFromFront) {
+            if let window = presenters[move.id]?.window, let other = presenters[move.behind]?.window {
+                window.order(.below, relativeTo: other.windowNumber)
+            }
+        }
+    }
+
+    /// The windows on the screen that belong to no other, from front to back.
+    private var idsFromFront: [UInt32] {
+        let shown = presenters.values.filter(\.isOnScreen)
+        let ids = Dictionary(uniqueKeysWithValues: shown.map { (ObjectIdentifier($0.window), $0.id) })
+        return NSApp.orderedWindows.compactMap { window in
+            window.isVisible && window.parent == nil ? ids[ObjectIdentifier(window)] : nil
+        }
+    }
+
+    // MARK: - Focus
+
+    /// Whether the user is with this session, so that a window its server activates gets the
+    /// keyboard rather than taking it from another window.
+    private var hasKeyboard: Bool {
+        guard NSApp.isActive else {
+            return false
+        }
+        guard let keyWindow = NSApp.keyWindow else {
+            return true
+        }
+        return isOwn(keyWindow) || keyWindow === substituteKeyWindow
+    }
+
+    private func isOwn(_ window: NSWindow) -> Bool {
+        window === sessionWindow || presenters.values.contains { $0.window === window }
+    }
+
+    /// Takes one of the session's windows off the screen. The keyboard AppKit then gives another of
+    /// the app's windows is still the session's.
+    private func takeAway(_ window: NSWindow, by close: () -> Void) {
+        let hadKeyboard = window.isKeyWindow
+        arrange(close)
+        if hadKeyboard {
+            substituteKeyWindow = NSApp.keyWindow
+            arrangement.keyWindowClosed()
+        }
+    }
+
+    /// Brings the window the server activated to the front, once it is there.
+    private func followServer() {
+        guard let id = arrangement.windowToActivate, let presenter = presenters[id], presenter.isIn,
+              presenter.isOnScreen || presenter.isInDock
+        else {
+            return
+        }
+        arrangement.followedServer()
+        if hasKeyboard, presenter.isOnScreen {
+            arrange {
+                presenter.window.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    private func windowBecameKey(_ id: UInt32, byClick: Bool) {
+        if !isArranging {
+            substituteKeyWindow = nil
+            if arrangement.windowBecameKey(id, byClick: byClick) {
+                server?.setActive(true, window: id)
+            }
+        }
+        onKeyWindowChange?()
+    }
+
+    private func windowResignedKey() {
+        // AppKit says which window has the keyboard next only after this.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else {
+                return
+            }
+            let isWithSession = NSApp.keyWindow.map { self.isOwn($0) || $0 === self.substituteKeyWindow } ?? false
+            if !isWithSession, let id = arrangement.keyboardLeft() {
+                server?.setActive(false, window: id)
+            }
+            onKeyWindowChange?()
+        }
+    }
+
+    // MARK: - Places
+
+    private func layOut(on nsScreen: NSScreen) -> RDPDisplayRequest {
+        screenNumber = nsScreen.number
+        screen = place(of: nsScreen)
+        refresh()
+        return RDPDisplayRequest(pointSize: screen.frame.size, backingScaleFactor: screen.pixelsPerPoint)
+    }
+
+    private func place(of nsScreen: NSScreen) -> RDPRemoteAppScreen {
+        RDPRemoteAppScreen(
+            frame: nsScreen.visibleFrame,
+            pixelsPerPoint: isAtScreenScale ? nsScreen.backingScaleFactor : 1
+        )
+    }
+
+    /// After a change of the Mac's screens: stays on the same one, or goes to the main one once that
+    /// is gone.
+    private func followScreen() {
+        let screens = NSScreen.screens
+        guard screenNumber != nil,
+              let next = screens.first(where: { $0.number == screenNumber }) ?? screens.first,
+              place(of: next) != screen
+        else {
+            return
+        }
+        onDisplayChange?(layOut(on: next))
+    }
+
+    /// Something other than the server moved the window, such as a window manager.
+    private func windowMoved(_ id: UInt32, to frame: CGRect) {
+        // macOS moves the windows of a screen that goes away: `screen` follows, and they with it.
+        let isOnScreen = NSScreen.screens.contains { place(of: $0) == screen }
+        guard !isArranging, isOnScreen, let server, let window = arrangement.windows[id] else {
+            return
+        }
+        let target = screen.place(of: window, movedTo: frame)
+        server.moveWindow(window, to: target.origin, size: target.size, isSnapped: false)
+    }
+
+    // MARK: - The session window
+
+    private func refreshSessionWindow() {
+        guard let sessionWindow, isSessionWindowIn != showsSessionWindow else {
+            return
+        }
+        isSessionWindowIn = showsSessionWindow
+        if isSessionWindowIn {
+            hasKeyboard ? sessionWindow.makeKeyAndOrderFront(nil) : sessionWindow.orderFront(nil)
+            return
+        }
+        takeAway(sessionWindow) {
+            sessionWindow.orderOut(nil)
+        }
+        guard hasKeyboard, !hasKeyWindow, let front = idsFromFront.first.flatMap({ presenters[$0]?.window }) else {
+            return
+        }
+        if arrangement.windowToActivate == nil {
+            // The server activated none of the windows that come in its place, and is told of this one.
+            front.makeKey()
+        } else {
+            // The one it activated gets the keyboard once it has its picture.
+            arrange {
+                front.makeKey()
+            }
+        }
+    }
+
+    private func scheduleFinish() {
+        guard arrangement.isFinished else {
+            finishTask?.cancel()
+            finishTask = nil
+            return
+        }
+        if finishTask == nil {
+            finishTask = Task { [weak self, timeWithoutWindow] in
+                try? await Task.sleep(for: timeWithoutWindow)
+                guard !Task.isCancelled else {
+                    return
+                }
+                self?.onFinish?()
+            }
+        }
+    }
+}
+
+/// What the windows of a RemoteApp session ask of its server: `RDPRemoteAppSession`, or a test's
+/// stand-in.
+protocol RDPRemoteAppWindowServer: AnyObject {
+    var isEnhanced: Bool { get }
+    @discardableResult
+    func setActive(_ isActive: Bool, window id: UInt32) -> Bool
+    @discardableResult
+    func perform(_ command: RDPRemoteAppSession.WindowCommand, onWindow id: UInt32) -> Bool
+    @discardableResult
+    func moveWindow(
+        _ window: RDPRemoteAppWindow,
+        to origin: RDPRemoteAppPoint,
+        size: RDPRemoteAppSize,
+        isSnapped: Bool
+    ) -> Bool
+}
+
+extension RDPRemoteAppSession: RDPRemoteAppWindowServer {}
+
+extension NSScreen {
+    /// Tells this screen from the others for as long as it is connected.
+    fileprivate var number: NSNumber? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+    }
+}
+#endif

@@ -1,8 +1,9 @@
+#if os(macOS)
 import Foundation
 import RDPKit
 
-/// What the Mac shows for one remote window: the decisions of `RemoteAppWindowModel`.
-struct RemoteAppWindowPresentation: Equatable {
+/// What the Mac shows for one remote window: the decisions of `RDPRemoteAppWindowArrangement`.
+struct RDPRemoteAppWindowPresentation: Equatable {
     var title: String
     /// The remote window it belongs to and stays in front of, as a dialog or a menu does.
     var parentID: UInt32?
@@ -22,8 +23,8 @@ struct RemoteAppWindowPresentation: Equatable {
 
 /// The windows of a RemoteApp session as its server tells of them, and what follows for the Mac:
 /// which of them get an `NSWindow` and of what kind, their order, and which one has the keyboard.
-/// It decides and touches no window, `RemoteAppWindowsController` does.
-struct RemoteAppWindowModel {
+/// It decides and touches no window, `RDPRemoteAppWindowsController` does.
+struct RDPRemoteAppWindowArrangement {
     /// The title of a window that has none, as most have for a moment at first.
     var untitledWindowTitle: String
     private(set) var windows: [UInt32: RDPRemoteAppWindow] = [:]
@@ -33,7 +34,7 @@ struct RemoteAppWindowModel {
     private(set) var isDesktopMonitored: Bool?
     /// Whether there has been a window to show.
     private(set) var hadWindow = false
-    private(set) var focus = RemoteAppFocus()
+    private(set) var focus = RDPRemoteAppFocus()
 
     init(untitledWindowTitle: String) {
         self.untitledWindowTitle = untitledWindowTitle
@@ -59,7 +60,7 @@ struct RemoteAppWindowModel {
 
     /// The windows that get an `NSWindow`. The others are hidden, or of no size, as two of Windows'
     /// own are in every session.
-    var presentations: [UInt32: RemoteAppWindowPresentation] {
+    var presentations: [UInt32: RDPRemoteAppWindowPresentation] {
         windows.filter { isShown($0.value) }.mapValues(presentation(of:))
     }
 
@@ -67,10 +68,10 @@ struct RemoteAppWindowModel {
         window.showState != .hidden && !window.isCloaked && window.size.width > 0 && window.size.height > 0
     }
 
-    private func presentation(of window: RDPRemoteAppWindow) -> RemoteAppWindowPresentation {
+    private func presentation(of window: RDPRemoteAppWindow) -> RDPRemoteAppWindowPresentation {
         let parentID = parentID(of: window)
         let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return RemoteAppWindowPresentation(
+        return RDPRemoteAppWindowPresentation(
             title: title.isEmpty ? untitledWindowTitle : title,
             parentID: parentID,
             isPopup: parentID != nil && isPopup(window),
@@ -222,7 +223,7 @@ struct RemoteAppWindowModel {
         return isShown && !hasVisibleWindow
     }
 
-    /// Whether the last window has closed. RDPClient shows no notification icons, so it does not
+    /// Whether the last window has closed. No notification icons are shown, so this does not
     /// wait for a program that has only one of those left.
     var isFinished: Bool {
         hadWindow && isDesktopMonitored != false && presentations.isEmpty
@@ -232,7 +233,7 @@ struct RemoteAppWindowModel {
 /// Which of the session's windows is active, as the server and the Mac tell each other. Either can
 /// switch at any time, and the server's answer to a switch comes after the user may have made the
 /// next one: going back to it would have the two undo each other.
-struct RemoteAppFocus {
+struct RDPRemoteAppFocus {
     /// The window the server has active.
     private(set) var activeWindowID: UInt32?
     /// The windows the server was told to activate and has not answered for.
@@ -266,7 +267,7 @@ struct RemoteAppFocus {
 
     fileprivate mutating func keyboardLeft() -> UInt32? {
         let id = requestedWindowIDs.last ?? activeWindowID
-        self = RemoteAppFocus()
+        self = RDPRemoteAppFocus()
         return id
     }
 
@@ -284,7 +285,7 @@ struct RemoteAppFocus {
 }
 
 /// Whether a remote window is minimized, as the server and the Mac tell each other.
-struct RemoteAppMinimizing {
+struct RDPRemoteAppMinimizing {
     /// What the server said last.
     private(set) var isMinimized: Bool
     /// Whether the window here is in the Dock, or will be once AppKit has done all it was asked.
@@ -355,3 +356,4 @@ private enum WindowStyle {
     static let toolWindow: UInt32 = 0x0000_0080
     static let noActivate: UInt32 = 0x0800_0000
 }
+#endif

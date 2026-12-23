@@ -1,6 +1,5 @@
 import AppKit
 import RDPKit
-import RDPKitAppKit
 
 struct RDPSessionEndReason: Equatable {
     enum Kind: Equatable {
@@ -340,10 +339,8 @@ struct RDPConnectDesktop: Equatable {
     var size: RDPDesktopSize
     var scaleFactors = RDPDisplayScaleFactors(backingScaleFactor: 1)
 
-    /// A RemoteApp's: as large as `screen`, at its scale, for the program's windows to have their
-    /// normal size there.
-    init(screen: RDPRemoteAppScreen) {
-        let request = screen.displayRequest
+    /// A RemoteApp's: what `RDPRemoteAppWindowsController` asks for.
+    init(_ request: RDPDisplayRequest) {
         size = RDPDesktopSize(request)
         scaleFactors = request.scaleFactors
     }
