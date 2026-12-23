@@ -149,7 +149,8 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     }
 
     /// Minimizes, closes or otherwise commands a window. The server's events show the outcome: a
-    /// window told to close can stay to ask about unsaved changes.
+    /// window told to close can stay to ask about unsaved changes. Windows Server 2025 can ignore a
+    /// command in the first seconds after a client has joined a session (observed live).
     @discardableResult
     public func perform(_ command: WindowCommand, onWindow id: UInt32) -> Bool {
         lock.withLock {
@@ -278,6 +279,10 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
 
     /// Tells the server that a window is hidden on this device though it stays open, such as on
     /// another desktop, or shows again. False also when the server does not support it.
+    ///
+    /// To the next connection, if that is without ``RDPRemoteAppFeatures/windowCloaking``, Windows
+    /// Server 2025 lists such a window as hidden (observed live), and
+    /// ``RDPRemoteAppLaunchCondition/ifNoWindowIsOpen`` launches the program beside it.
     @discardableResult
     public func setCloaked(_ isCloaked: Bool, window id: UInt32) -> Bool {
         guard serverSupportsCloaking else {
