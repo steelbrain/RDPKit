@@ -196,13 +196,28 @@ extension RDPClientConnection {
         guard !compositor.isOnDecoder(surfaceID: surfaceID) else {
             return
         }
-        let video = pendingGraphicsUpdates.filter { $0.isVideo(surfaceID: surfaceID) }.compactMap(\.video)
+        let video = pendingVideo(ofSurface: surfaceID)
         compositor.giveDecoderVideo(
             copiedFrom: surfaceID,
             in: rect,
-            pendingVideo: video,
+            pendingVideo: video + stagedVideo(copiedTo: surfaceID),
             stagedVideo: copy.map { isStaged($0, video: video) } == true ? video : []
         )
+    }
+
+    private func pendingVideo(ofSurface surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
+        pendingGraphicsUpdates.filter { $0.isVideo(surfaceID: surfaceID) }.compactMap(\.video)
+    }
+
+    /// The current frame's video that its staged copies so far bring to a surface.
+    private func stagedVideo(copiedTo surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
+        let sourceIDs = Set(pendingGraphicsUpdates.compactMap { update -> UInt16? in
+            guard case let .stagedVideoCopy(copy) = update, copy.destinationSurfaceID == surfaceID else {
+                return nil
+            }
+            return copy.sourceSurfaceID
+        })
+        return sourceIDs.sorted().flatMap(pendingVideo)
     }
 
     /// Whether a staged copy brings the frame's `video` everywhere `copy` puts it: the decoder of

@@ -174,8 +174,11 @@ func videoSentBeforeItsSurfaceIsMappedShows(inWindow: Bool) throws {
 
 /// Video on a surface that shows nowhere stays there: a later frame's copies bring it, as do
 /// copies of more than their own frame's video changed, to several places, further left than the
-/// video was, through the cache, and within the surface.
-@Test(arguments: ["later", "with newer video", "twice", "in two copies", "left", "from the cache", "within the surface"])
+/// video was, through the cache, within the surface, and over another one that shows nowhere.
+@Test(arguments: [
+    "later", "with newer video", "twice", "in two copies", "left", "from the cache", "within the surface",
+    "over another", "over another and the cache", "over another, later",
+])
 func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
     let units = try greys(150, 200)
     let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
@@ -194,6 +197,21 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
         ]]
     case "left": [[video(9, units[0]), copySurface(9, to: 1, RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64), at: [(16, 16)])]]
     case "from the cache": [[video(9, units[0]), cache(9, slot: 1, corner), restore(slot: 1, to: 1, at: [(16, 16)])]]
+    case "over another": [[
+            video(9, units[0]),
+            copySurface(9, to: 8, .square64, at: [(0, 0)]),
+            copySurface(8, to: 1, corner, at: [(16, 16)]),
+        ]]
+    case "over another and the cache": [[
+            video(9, units[0]),
+            copySurface(9, to: 8, .square64, at: [(0, 0)]),
+            cache(8, slot: 1, corner),
+            restore(slot: 1, to: 1, at: [(16, 16)]),
+        ]]
+    case "over another, later": [
+            [video(9, units[0]), copySurface(9, to: 8, .square64, at: [(0, 0)])],
+            [copySurface(8, to: 1, corner, at: [(16, 16)])],
+        ]
     default: [
             [video(9, units[0], region: corner), copySurface(9, to: 9, corner, at: [(32, 32)])],
             [copySurface(9, to: 1, RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64), at: [(16, 16)])],
@@ -205,6 +223,7 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
             createSurface(1, width: 64, height: 64),
             mapToOutput(1),
             video(1, try greys(100)[0]),
+            createSurface(8, width: 64, height: 64),
             createSurface(9, width: 64, height: 64),
         ],
     ] + copies)
