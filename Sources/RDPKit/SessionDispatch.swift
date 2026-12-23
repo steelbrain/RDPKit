@@ -233,7 +233,10 @@ extension RDPClientConnection {
             let layout = monitors.boundingBoxLayout
             report.rdpMonitorLayout = layout.monitors
             report.rdpMonitorLayoutIssues = layout.issues
-            displayLayouts.noteMonitorLayout(layout)
+            displayLayouts.noteMonitorLayout(monitors.outputLayout(
+                width: UInt32(desktopWidth),
+                height: UInt32(desktopHeight)
+            ))
             try updateRemoteAppPrimaryPlace()
         }
         if let update = shareData.graphicsUpdate {

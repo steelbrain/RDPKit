@@ -129,7 +129,7 @@ extension [RDPFrameRect] {
 /// [MS-RDPBCGR] 2.2.12.1). A client shows one monitor by drawing only its rectangle of the
 /// graphics output.
 public struct RDPRemoteMonitor: Encodable, Equatable, Sendable {
-    /// Where the monitor is in the graphics output.
+    /// Where the monitor is in the graphics output, or without RDPGFX on the desktop.
     public var rect: RDPFrameRect
     /// Whether this is the primary monitor, whose top-left is the desktop's origin.
     public var isPrimary: Bool
@@ -146,7 +146,7 @@ public struct RDPRemoteMonitor: Encodable, Equatable, Sendable {
 }
 
 /// How the server lays out its graphics as of a frame: its monitors, what is off about them,
-/// and its ResetGraphics count, which changes each time it lays them out again.
+/// and its ResetGraphics count, which changes each time it lays them out again with RDPGFX.
 public struct RDPServerLayout: Equatable, Sendable {
     /// The frame's ``RDPGraphicsFrameSnapshot/monitors``.
     public var monitors: [RDPRemoteMonitor]
@@ -155,7 +155,7 @@ public struct RDPServerLayout: Equatable, Sendable {
     /// The frame's ``RDPGraphicsFrameSnapshot/graphicsResetCount``.
     public var graphicsResetCount: UInt32
     /// The frame's ``RDPGraphicsFrameSnapshot/graphicsOutputRect``, the desktop when a server
-    /// lists no monitors.
+    /// lists no monitors. nil without RDPGFX, where each frame is the whole desktop.
     public var graphicsOutputRect: RDPFrameRect?
 
     public init(
@@ -181,8 +181,8 @@ public struct RDPServerLayout: Equatable, Sendable {
 }
 
 /// What is off about a server's monitor layout once its monitors are placed in the graphics
-/// output; empty for a layout RDPKit took as sent that covers the output with one primary
-/// monitor and no overlap.
+/// output, or without RDPGFX on the desktop; empty for a layout RDPKit took as sent that covers
+/// the output with one primary monitor and no overlap.
 public struct RDPRemoteMonitorLayoutIssues: OptionSet, Encodable, Hashable, Sendable {
     public let rawValue: UInt8
 
@@ -235,13 +235,22 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     public var pixelFormat: UInt8
     public var graphicsOutputRect: RDPFrameRect?
     /// The server's monitors in the graphics output, as its last ResetGraphics laid them out
-    /// ([MS-RDPEGFX] 2.2.2.14). Empty before one, and for updates outside RDPGFX.
+    /// ([MS-RDPEGFX] 2.2.2.14). In an update outside RDPGFX, where they are on the desktop, which
+    /// the frame shows all of, as the Monitor Layout PDU after the last Demand Active has them
+    /// ([MS-RDPBCGR] 2.2.12.1).
+    ///
+    /// Empty when the server named none: before a ResetGraphics; without RDPGFX from a server that
+    /// knows no such PDU, or for a client that asked for none, which takes
+    /// ``RDPConnectionConfiguration/monitorLayout`` or
+    /// ``RDPConnectionConfiguration/receivesServerMonitorLayout``. Take the desktop for one monitor
+    /// then, whatever layout was asked for, as a server that knows no several monitors makes it
+    /// that.
     public var monitors: [RDPRemoteMonitor]
     /// What is off about ``monitors`` as the server laid them out.
     public var monitorLayoutIssues: RDPRemoteMonitorLayoutIssues
     /// How many ResetGraphics PDUs the connection had when it handed out this frame, wrapping:
     /// a frame whose count differs from the previous one's comes after the server laid out its
-    /// graphics again, even to the same size and monitors. 0 before one and outside RDPGFX.
+    /// graphics again, even to the same size and monitors. 0 before one, as without RDPGFX.
     public var graphicsResetCount: UInt32
     /// Where the surface is in the graphics output. Nil with a ``graphicsOutputRect`` for a
     /// surface not mapped to the output: a decoder keeps the update for later copies out of

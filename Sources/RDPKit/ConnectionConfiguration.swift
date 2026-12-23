@@ -97,7 +97,9 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// monitors the server sends. Windows 11 and gnome-remote-desktop 51 send the desktop they
     /// make; KRdp 6.8.1 sends the one the client asked for, 1280x720, while streaming a
     /// 3840x2400 monitor (observed live), so with RDPGFX a frame's
-    /// ``RDPGraphicsFrameSnapshot/monitors`` are the ones to trust.
+    /// ``RDPGraphicsFrameSnapshot/monitors`` are the ones to trust. Without RDPGFX frames carry the
+    /// PDU's, so set this in an app that asks for several monitors through Display Control alone:
+    /// xrdp 0.10.1 makes them for any client, but names them only to one that asked for the PDU.
     public var receivesServerMonitorLayout: Bool
     /// Asks the server for a keyframe after video fails to decode, which Windows 11 and
     /// gnome-remote-desktop send no other way: once the frame handler throws

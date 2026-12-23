@@ -132,9 +132,9 @@ public struct RDPConnectionReport: Encodable, Equatable, Sendable {
     /// ``RDPConnectionConfiguration/receivesServerMonitorLayout``, and an ``RDPLiveConnectionReport``'s
     /// snapshot holds it as soon as it arrives. Windows 11 and gnome-remote-desktop 51 send it
     /// right after each Demand Active, so before `onInputReady` hands out that activation's
-    /// input session (observed live). In a session without RDPGFX, whose frames carry no
-    /// monitors, Windows 11 sends a new one when a Display Control layout reactivates it; a
-    /// layout RDPGFX carries comes in frames' monitors instead.
+    /// input session (observed live). In a session without RDPGFX, whose frames carry these
+    /// monitors, cut to the desktop, Windows 11 and xrdp 0.10.1 send a new one when a Display
+    /// Control layout reactivates it; a layout RDPGFX carries comes in frames' monitors instead.
     public var rdpMonitorLayout: [RDPRemoteMonitor]?
     /// What is off about ``rdpMonitorLayout`` as the server laid it out, in its bounding box.
     public var rdpMonitorLayoutIssues: RDPRemoteMonitorLayoutIssues?

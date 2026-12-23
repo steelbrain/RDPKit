@@ -573,6 +573,10 @@ extension RDPMonitorLayout {
         return placements(self) == placements(other)
     }
 
+    func hasDesktopSize(width: UInt16, height: UInt16) -> Bool {
+        desktopWidth == width && desktopHeight == height
+    }
+
     /// Where the primary monitor, whose own top left is 0,0, is from the desktop's.
     var primaryRect: RDPFrameRect? {
         monitors.first(where: \.isPrimary).map { primary in
@@ -602,12 +606,17 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     private let onSent: (@Sendable (RDPMonitorLayout) -> Void)?
     private let lock = NSLock()
     private var sentLayout: RDPMonitorLayout?
-    /// The layouts sent that no ResetGraphics has answered yet, oldest first.
+    /// The layouts sent that the server has not answered yet, oldest first.
     private var unansweredLayouts: [RDPMonitorLayout] = []
     private var resetCount: UInt32 = 0
-    private var monitors: [RDPRemoteMonitor] = []
-    private var monitorLayoutIssues: RDPRemoteMonitorLayoutIssues = []
+    /// The monitors of the latest ResetGraphics, in its graphics output.
+    private var outputLayout = RDPOutputMonitorLayout()
     private var outputRect: RDPFrameRect?
+    /// The monitors of the latest Monitor Layout PDU, on the desktop: those of the pictures outside
+    /// RDPGFX.
+    private var desktopLayout = RDPOutputMonitorLayout()
+    /// Whether a Demand Active has set the desktop and nothing has shown its monitors since.
+    private var isDesktopNew = false
     private var primaryRect: RDPFrameRect?
 
     /// `onSent` is told of each layout a session sends, as `RDPDisplayControlTestServer`
@@ -627,7 +636,7 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
         lock.withLock { sentLayout }
     }
 
-    /// Whether no ResetGraphics has answered ``lastSentLayout`` yet.
+    /// Whether the server has not answered ``lastSentLayout`` yet.
     var isLastSentLayoutPending: Bool {
         lock.withLock { !unansweredLayouts.isEmpty }
     }
@@ -637,8 +646,15 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
         lock.withLock { resetCount }
     }
 
-    var serverMonitors: (monitors: [RDPRemoteMonitor], issues: RDPRemoteMonitorLayoutIssues) {
-        lock.withLock { (monitors, monitorLayoutIssues) }
+    /// The ResetGraphics' monitors once there has been one: KRdp 6.8.1 streams another desktop than
+    /// its Monitor Layout PDU has (observed live).
+    var serverLayout: RDPOutputMonitorLayout {
+        lock.withLock { latestLayout }
+    }
+
+    /// To be called with the lock held.
+    private var latestLayout: RDPOutputMonitorLayout {
+        resetCount == 0 ? desktopLayout : outputLayout
     }
 
     /// Records a layout sent. One with the same monitors as the layout before it, still
@@ -668,12 +684,12 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     /// scale it asked for; or the server's one monitor at the scale that layout asked for its
     /// primary monitor. A ResetGraphics that lists no monitors, as [MS-RDPEGFX] 2.2.2.14 allows
     /// (it bounds monitorCount only from above), has a desktop of the graphics output's size,
-    /// one monitor. nil before any ResetGraphics, for several monitors other than the ones last
+    /// one monitor. nil before the server names any monitor, for several other than the ones last
     /// asked for, whose scales the server never says and a guess could change, or when Display
     /// Control cannot ask for them exactly, such as for a monitor of odd width.
     func keyframeRequestLayout() -> RDPMonitorLayout? {
-        let (sent, isPending, listed, issues, outputRect) = lock.withLock {
-            (sentLayout, !unansweredLayouts.isEmpty, self.monitors, monitorLayoutIssues, self.outputRect)
+        let (sent, isPending, latest, outputRect) = lock.withLock {
+            (sentLayout, !unansweredLayouts.isEmpty, latestLayout, self.outputRect)
         }
         if isPending, let sent {
             return sent
@@ -684,7 +700,7 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
             desktopScaleFactor: primary?.desktopScaleFactor ?? 100,
             deviceScaleFactor: primary?.deviceScaleFactor ?? 100
         )
-        guard let server = Self.serverLayout(listed: listed, issues: issues, outputRect: outputRect, scaleFactors: scaleFactors) else {
+        guard let server = Self.monitorLayout(latest, outputRect: outputRect, scaleFactors: scaleFactors) else {
             return nil
         }
         if server.placesTheSameMonitors(as: asked) {
@@ -704,51 +720,84 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
         monitors: [RDPRemoteMonitor],
         issues: RDPRemoteMonitorLayoutIssues
     ) -> UInt32 {
-        let laidOut = Self.serverLayout(
-            listed: monitors,
-            issues: issues,
-            outputRect: outputRect,
-            scaleFactors: RDPDisplayScaleFactors(desktopScaleFactor: 100, deviceScaleFactor: 100)
-        )
+        let layout = RDPOutputMonitorLayout(monitors: monitors, issues: issues)
+        let laidOut = Self.monitorLayout(layout, outputRect: outputRect)
         return lock.withLock {
             self.outputRect = outputRect
-            self.monitors = monitors
-            monitorLayoutIssues = issues
+            outputLayout = layout
             resetCount &+= 1
-            notePrimaryMonitor(of: monitors, issues: issues)
-            if let laidOut, let answered = unansweredLayouts.firstIndex(where: { $0.placesTheSameMonitors(as: laidOut) }) {
-                unansweredLayouts.removeFirst(answered + 1)
-            } else if !unansweredLayouts.isEmpty {
-                unansweredLayouts.removeFirst()
-            }
+            notePrimaryMonitor(of: layout)
+            answerLayout { laidOut?.placesTheSameMonitors(as: $0) == true }
             return resetCount
         }
     }
 
-    /// Records the monitors of a Monitor Layout PDU, for ``primaryMonitorRect`` alone.
+    /// Records the monitors of a Monitor Layout PDU, where they are on the desktop. Without RDPGFX
+    /// it answers a layout as a ResetGraphics does: Windows 11 and xrdp 0.10.1 send one right after
+    /// each Demand Active, with which they answer a layout then (observed live).
     func noteMonitorLayout(_ layout: RDPOutputMonitorLayout) {
-        lock.withLock { notePrimaryMonitor(of: layout.monitors, issues: layout.issues) }
+        guard !layout.isEmpty else {
+            return
+        }
+        let laidOut = Self.monitorLayout(layout, outputRect: nil)
+        lock.withLock {
+            desktopLayout = layout
+            isDesktopNew = false
+            notePrimaryMonitor(of: layout)
+            if resetCount == 0 {
+                answerLayout { laidOut?.placesTheSameMonitors(as: $0) == true }
+            }
+        }
     }
 
-    /// Records the desktop size a Demand Active sets. It is all that tells of the monitors without
-    /// RDPGFX and a Monitor Layout PDU: they are those of the latest layout asked for whose desktop
-    /// has that size, or else one.
+    /// Records the desktop size a Demand Active sets. The Monitor Layout PDU or picture that follows
+    /// says which monitors are on it: ``desktopLayoutOfPicture(width:height:)``.
+    ///
+    /// Until then, ``primaryMonitorRect`` is that of the latest layout asked for whose desktop has
+    /// that size, or else nil.
     func noteDesktopSize(width: UInt16, height: UInt16) {
         lock.withLock {
+            isDesktopNew = true
             guard resetCount == 0 else {
                 return
             }
-            primaryRect = (unansweredLayouts.reversed() + [connectLayout])
-                .first { $0.desktopWidth == width && $0.desktopHeight == height }?
-                .primaryRect
+            let asked = unansweredLayouts.reversed() + [sentLayout, connectLayout].compactMap { $0 }
+            primaryRect = asked.first { $0.hasDesktopSize(width: width, height: height) }?.primaryRect
+        }
+    }
+
+    /// The server's monitors on a picture of the desktop outside RDPGFX; none when no Monitor Layout
+    /// PDU has named them since the Demand Active, which then answers a layout by its size. That the
+    /// size is one asked for with several monitors does not say that the server has them: one that
+    /// knows no Client Monitor Data makes one monitor of it.
+    func desktopLayoutOfPicture(width: UInt16, height: UInt16) -> RDPOutputMonitorLayout {
+        lock.withLock {
+            if isDesktopNew {
+                isDesktopNew = false
+                desktopLayout = RDPOutputMonitorLayout()
+                if resetCount == 0 {
+                    answerLayout { $0.hasDesktopSize(width: width, height: height) }
+                }
+            }
+            return desktopLayout
+        }
+    }
+
+    /// To be called with the lock held. The server answers the first unanswered layout that
+    /// `isAnswered` says it laid out, or else the oldest.
+    private func answerLayout(_ isAnswered: (RDPMonitorLayout) -> Bool) {
+        if let answered = unansweredLayouts.firstIndex(where: isAnswered) {
+            unansweredLayouts.removeFirst(answered + 1)
+        } else if !unansweredLayouts.isEmpty {
+            unansweredLayouts.removeFirst()
         }
     }
 
     /// To be called with the lock held. Monitors none of which is the primary say nothing.
-    private func notePrimaryMonitor(of monitors: [RDPRemoteMonitor], issues: RDPRemoteMonitorLayoutIssues) {
-        if let primary = monitors.first(where: \.isPrimary) {
+    private func notePrimaryMonitor(of layout: RDPOutputMonitorLayout) {
+        if let primary = layout.monitors.first(where: \.isPrimary) {
             primaryRect = primary.rect
-        } else if monitors.isEmpty, issues.isEmpty {
+        } else if layout.isEmpty {
             primaryRect = nil
         }
     }
@@ -756,16 +805,15 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     /// The server's desktop as a layout at `scaleFactors`: its monitors or, when it listed
     /// none rather than RDPKit leaving them all out, one of its graphics output's size. nil
     /// when Display Control cannot ask for it exactly.
-    private static func serverLayout(
-        listed: [RDPRemoteMonitor],
-        issues: RDPRemoteMonitorLayoutIssues,
+    private static func monitorLayout(
+        _ layout: RDPOutputMonitorLayout,
         outputRect: RDPFrameRect?,
-        scaleFactors: RDPDisplayScaleFactors
+        scaleFactors: RDPDisplayScaleFactors = RDPDisplayScaleFactors(desktopScaleFactor: 100, deviceScaleFactor: 100)
     ) -> RDPMonitorLayout? {
-        let monitors = if listed.isEmpty, issues.isEmpty, let outputRect {
+        let monitors = if layout.isEmpty, let outputRect {
             [RDPRemoteMonitor(rect: outputRect, isPrimary: true)]
         } else {
-            listed
+            layout.monitors
         }
         return try? RDPMonitorLayout(remoteMonitors: monitors, scaleFactors: scaleFactors)
     }
@@ -814,22 +862,23 @@ public final class RDPDisplayControlSession: Sendable {
     }
 
     /// The server's monitors in the graphics output, as its latest ResetGraphics laid them out
-    /// ([MS-RDPEGFX] 2.2.2.14), which the frames after it carry as
-    /// ``RDPGraphicsFrameSnapshot/monitors``. When `onDisplayControlReady` hands out the
-    /// session they are already the first frame's, so a client can choose between one monitor
-    /// and the server's several before sending a layout. Empty before a ResetGraphics and in a
-    /// session without RDPGFX. Read from any thread.
+    /// ([MS-RDPEGFX] 2.2.2.14), or in a session without RDPGFX on the desktop, as its latest
+    /// Monitor Layout PDU has them ([MS-RDPBCGR] 2.2.12.1). The frames after it carry them as
+    /// ``RDPGraphicsFrameSnapshot/monitors``, which says when there are none. When
+    /// `onDisplayControlReady` hands out the session they are already the first frame's, so a
+    /// client can choose between one monitor and the server's several before sending a layout.
+    /// Read from any thread.
     public var serverMonitors: [RDPRemoteMonitor] {
-        layouts.serverMonitors.monitors
+        layouts.serverLayout.monitors
     }
 
     /// What is off about ``serverMonitors``, as a frame's
     /// ``RDPGraphicsFrameSnapshot/monitorLayoutIssues`` says.
     public var serverMonitorLayoutIssues: RDPRemoteMonitorLayoutIssues {
-        layouts.serverMonitors.issues
+        layouts.serverLayout.issues
     }
 
-    /// Whether ``lastSentLayout`` went out and no ResetGraphics has answered it yet, for a
+    /// Whether ``lastSentLayout`` went out and the server has not answered it yet, for a
     /// client that waits for the server to take a layout before it sends the next, or that
     /// must not count the server's monitors as the answer yet. A ResetGraphics answers the
     /// first layout still unanswered whose monitors it lays out, and every one sent before
@@ -837,14 +886,20 @@ public final class RDPDisplayControlSession: Sendable {
     /// changed the layout asked for or reset graphics on its own. So a ResetGraphics for an
     /// earlier layout, sent before the server took the last one, leaves the last one pending.
     /// A server that ignores layouts, as KRdp 6.8.1 does, leaves them pending until it resets
-    /// graphics for other reasons, once for each. Read from any thread.
+    /// graphics for other reasons, once for each.
+    ///
+    /// Without RDPGFX the server answers with a Demand Active, and the layout is answered with the
+    /// Monitor Layout PDU that follows, or, when none does, with the first picture, by its size.
+    /// xrdp 0.10.1 ignores a layout whose desktop has the size of the one there is, and Windows one
+    /// whose monitors touch only at a corner (both observed live). Read from any thread.
     public var isLastSentLayoutPending: Bool {
         layouts.isLastSentLayoutPending
     }
 
     /// How many ResetGraphics PDUs ([MS-RDPEGFX] 2.2.2.14) the connection has had, as frames'
     /// ``RDPGraphicsFrameSnapshot/graphicsResetCount`` say: a change shows the server laid out
-    /// its graphics again, also to the same size and monitors. Read from any thread.
+    /// its graphics again, also to the same size and monitors. 0 without RDPGFX. Read from any
+    /// thread.
     public var graphicsResetCount: UInt32 {
         layouts.graphicsResetCount
     }

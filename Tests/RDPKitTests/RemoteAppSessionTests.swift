@@ -803,7 +803,7 @@ private let soundData = "07 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0
 // MARK: Where xrdp counts places from
 
 /// The primary monitor of 1280x800 with one of 800x600 at `left`,`top`.
-private func layoutWithMonitor(left: Int32, top: Int32) throws -> RDPMonitorLayout {
+func layoutWithMonitor(left: Int32, top: Int32) throws -> RDPMonitorLayout {
     try RDPMonitorLayout(monitors: [
         .singlePrimary(width: 1_280, height: 800),
         RDPDisplayControlMonitorLayout(left: left, top: top, width: 800, height: 600),
@@ -828,7 +828,7 @@ private func xrdpWindow(_ id: UInt32, x: Int32, y: Int32) -> String {
 }
 
 /// A Demand Active with xrdp's RemoteApp capability sets and a desktop of `width` x `height`.
-private func xrdpDemandActive(width: UInt16, height: UInt16) -> Data {
+func xrdpDemandActive(width: UInt16, height: UInt16) -> Data {
     var bitmap = hexData("02 00 1c 00 20 00 01 00 01 00 01 00")
     bitmap.appendLittleEndianUInt16(width)
     bitmap.appendLittleEndianUInt16(height)
@@ -844,7 +844,7 @@ private func xrdpDemandActive(width: UInt16, height: UInt16) -> Data {
     return mcsSendDataIndication(channelID: 1_003, userData: data)
 }
 
-private func monitorDefinitions(_ layout: RDPMonitorLayout) -> Data {
+func monitorDefinitions(_ layout: RDPMonitorLayout) -> Data {
     var data = Data()
     data.appendLittleEndianUInt32(UInt32(layout.monitors.count))
     for monitor in layout.monitors {
@@ -853,12 +853,17 @@ private func monitorDefinitions(_ layout: RDPMonitorLayout) -> Data {
     return data
 }
 
-private func monitorLayoutPDU(_ layout: RDPMonitorLayout) -> Data {
+func monitorLayoutPDU(_ layout: RDPMonitorLayout) -> Data {
+    monitorLayoutPDU(definitions: monitorDefinitions(layout))
+}
+
+/// `definitions` starts with their count.
+func monitorLayoutPDU(definitions: Data) -> Data {
     mcsSendDataIndication(channelID: 1_003, userData: rdpShareDataPDUData(
         shareID: 0x0001_03EA,
         pduSource: 0,
         pduType2: 0x37,
-        payload: monitorDefinitions(layout)
+        payload: definitions
     ))
 }
 

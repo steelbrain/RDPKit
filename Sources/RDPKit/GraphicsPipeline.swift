@@ -566,7 +566,7 @@ extension RDPClientConnection {
     }
 
     private func updatePrimarySurface(_ update: () throws -> [RDPGraphicsFrameSnapshot]) throws {
-        let frames: [RDPGraphicsFrameSnapshot]
+        var frames: [RDPGraphicsFrameSnapshot]
         do {
             frames = try update()
         } catch {
@@ -577,7 +577,15 @@ extension RDPClientConnection {
             appendWarning(code: "graphics-decode-error", message: String(describing: error))
             return
         }
-        let countsFrames = countsFramesForCapture && !frames.isEmpty
+        guard !frames.isEmpty else {
+            return
+        }
+        let layout = displayLayouts.desktopLayoutOfPicture(width: desktopWidth, height: desktopHeight)
+        for index in frames.indices {
+            frames[index].monitors = layout.monitors
+            frames[index].monitorLayoutIssues = layout.issues
+        }
+        let countsFrames = countsFramesForCapture
         let isShown = try deliver(frames)
         if targetFrameCount == nil ? isShown : countsFrames {
             startPhase(awaitingFrame: true)

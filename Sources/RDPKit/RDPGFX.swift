@@ -369,8 +369,13 @@ extension RDPMonitorDefinition {
 
 /// A server's monitors where they are in its graphics output, and what is off about them.
 struct RDPOutputMonitorLayout: Equatable, Sendable {
-    var monitors: [RDPRemoteMonitor]
-    var issues: RDPRemoteMonitorLayoutIssues
+    var monitors: [RDPRemoteMonitor] = []
+    var issues: RDPRemoteMonitorLayoutIssues = []
+
+    /// Whether the server named no monitor, rather than none of those it named being in the output.
+    var isEmpty: Bool {
+        monitors.isEmpty && issues.isEmpty
+    }
 }
 
 extension [RDPMonitorDefinition] {

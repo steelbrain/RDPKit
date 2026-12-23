@@ -85,6 +85,16 @@
   Windows wants it for them, and RDPKit answered the audio formats offered
   there; xrdp sends audio to any client that does, though the client's logon
   says it plays none. RDPKit now answers them only with audio on.
+- In a session without RDPGFX, as with xrdp at 24 bits per pixel, frames carry
+  the server's monitors: `RDPGraphicsFrameSnapshot.monitors` and
+  `monitorLayoutIssues`, and so `RDPServerLayout`, `RDPFrameMetadata` and
+  `RDPDisplayControlSession.serverMonitors`, come from the server's Monitor
+  Layout PDU there and follow each later one. They were empty, so an app that
+  shows one monitor per view, cut out of the frame by `RDPRemoteMonitor.rect`,
+  found none to show. A session that names no monitors still has none: the
+  desktop is one monitor then. `isLastSentLayoutPending` no longer stays true
+  for good in such a session either; the server's next activation answers the
+  layout.
 
 ### Additions
 
