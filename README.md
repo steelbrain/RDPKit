@@ -464,6 +464,14 @@ While `desktopMonitoringChanged(isMonitored: false)` was the last word, such as
 at a logon screen or a User Account Control prompt, there are no windows, and
 the user needs to see the desktop's picture to go on.
 
+`Examples/RDPClient` does all of this in three files to start from.
+`RemoteAppWindowModel` decides, without touching a window, which remote windows
+get an `NSWindow`, which are menus or belong to another window, which are listed
+and under what title, their order, and which has the keyboard when the user and
+the server both switch. `RemoteAppWindowController` is one window, and
+`RemoteAppWindowsController` keeps all of them in step with the server. The
+session window shows the desktop's picture in between.
+
 RemoteApp was checked live against Windows Server 2025, against the version of
 Weston in WSL (WSLg), which both send pictures for each window, and against
 xrdp 0.10.1, which sends parts of the desktop's picture. Windows starts only
@@ -753,6 +761,18 @@ The included app lets you save connections, store credentials and issued RDP
 client licenses in Keychain, review certificate warnings, control a remote
 desktop, toggle clipboard and audio support and typing with the Mac's layout,
 and open the Stats for Nerds window while a session is running.
+
+A connection with a program under RemoteApp shows that program's windows in
+place of the desktop. They are windows of RDPClient, under its one Dock icon:
+Command-Tab, Command-`, the Window menu and the Dock icon's menu lead to them,
+the menus under the windows' titles, such as "Untitled - Notepad", without
+dialogs and menus. Closing, minimizing and zooming go to the server, so a
+program can still ask about unsaved changes. The session window has the desktop's
+picture until the first window opens and at a logon screen, a lock or an
+administrator prompt, and shows why a program did not start; Session > Show
+Controls brings it back beside the windows. The connection ends 20 seconds after
+the last window closed. The windows stay on the screen the connection was started
+on, and notification icons are not shown.
 
 ### Performance Measurement
 

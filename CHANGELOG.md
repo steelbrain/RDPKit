@@ -225,6 +225,12 @@
 - `Examples/RDPRemoteAppCapture` starts a program as a RemoteApp, prints what
   the server says of its windows, saves each window's picture and closes them.
   Windows the session had before stay open.
+- RDPClient runs RemoteApps: a connection can name a program, with its arguments
+  and working directory, and is saved beside one to the same account's desktop.
+  Each of the program's windows is a window of RDPClient, under its one Dock icon
+  and in the Window and Dock menus by title. The session window shows the desktop
+  until the first window opens and at a logon screen, a lock or an administrator
+  prompt. The connection ends 20 seconds after the last window closed.
 - `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark` and
   `RDPRemoteAppCapture` take `--scale <percent>`, how large the server is asked
   to draw, 100 by default.
