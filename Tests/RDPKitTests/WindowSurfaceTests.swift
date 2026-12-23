@@ -268,7 +268,8 @@ func aSurfaceWithoutItsWindowShowsWhereItIsMappedNext(onOutput: Bool) throws {
 }
 
 /// microsoft/weston-mirror maps a window again outside any frame when only its scale changes
-/// (rdprail.c): it shows then, not with the next frame, which may be another window's.
+/// (rdprail.c): it shows then, not with the next frame, which may be another window's. A surface
+/// with nothing drawn on it gives the client nothing.
 @Test func aWindowMappedOutsideAFrameShowsAtOnce() throws {
     let session = try show([
         [
@@ -277,12 +278,18 @@ func aSurfaceWithoutItsWindowShowsWhereItIsMappedNext(onOutput: Bool) throws {
             fill(1, red),
             mapToWindow(surface: 1, window: 5, width: 4, height: 4, target: (4, 4)),
         ],
-        [mapToWindow(surface: 1, window: 5, width: 4, height: 4, target: (8, 8))],
+        [
+            createSurface(3, width: 2, height: 2),
+            mapToWindow(surface: 3, window: 7, width: 1, height: 1),
+            mapToWindow(surface: 3, window: 7, width: 2, height: 2),
+            mapToWindow(surface: 1, window: 5, width: 4, height: 4, target: (8, 8)),
+        ],
         [createSurface(2, width: 2, height: 2), fill(2, green)],
         [mapToWindow(surface: 2, window: 6, width: 2, height: 2), mapToWindow(surface: 1, window: 5, width: 4, height: 4)],
         [],
     ], outsideFrames: [1, 3])
 
+    #expect(session.snapshots.map(\.windowMapping?.windowID) == [5, 5, 6, 5])
     #expect(session.pictures.map(\.frame.frameID) == [1, nil, nil, nil])
     #expect(session.pictures.map(\.frame.windowMapping?.windowID) == [5, 5, 6, 5])
     #expect(session.pictures.map(\.size) == [[4, 4], [8, 8], [2, 2], [4, 4]])
@@ -897,9 +904,9 @@ private func anOpaqueWindowScalesItsVideo(video: WindowVideo) throws {
 // MARK: Memory
 
 /// The decoder keeps a window's pixel buffers until its surface goes, shows elsewhere or gives
-/// the window to another.
+/// the window to another, or until they take too much.
 @Test func windowsPicturesAreFreedWithTheirSurfaces() throws {
-    let compositor = RDPDecodedVideoSurfaceCompositor()
+    let compositor = RDPDecodedVideoSurfaceCompositor(maximumPictureByteCount: 3 * 16)
     @discardableResult
     func show(_ surfaceID: UInt16, window: UInt64?, target: UInt16? = nil, deleted: [UInt16] = []) throws -> RDPDecodedFramePresentation? {
         let rect = RDPFrameRect(left: 0, top: 0, right: 2, bottom: 2)
@@ -941,6 +948,12 @@ private func anOpaqueWindowScalesItsVideo(video: WindowVideo) throws {
     #expect(compositor.windowPictureCount == 1)
     try show(5, window: nil, deleted: [4])
     #expect(compositor.windowPictureCount == 0)
+    for window: UInt64 in 6 ... 8 {
+        try show(UInt16(window), window: window)
+    }
+    #expect(compositor.windowPictureCount == 3)
+    try show(9, window: 9)
+    #expect(compositor.windowPictureCount == 1)
 }
 
 // MARK: Consumers

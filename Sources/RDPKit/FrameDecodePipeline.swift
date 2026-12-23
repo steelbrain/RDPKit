@@ -154,6 +154,12 @@ final class RDPDecodedVideoSurfaceCompositor {
     private var windowPictures: [UInt16: WindowPicture] = [:]
     private let imageConverter = RDPDecodedImageBufferConverter()
     private let pixelBufferPool = RDPBGRAPixelBufferPool()
+    /// The most bytes the windows' pictures take, one of each.
+    private let maximumPictureByteCount: Int
+
+    init(maximumPictureByteCount: Int = RDPGFXSurfaceCompositor.maximumSurfaceByteCount) {
+        self.maximumPictureByteCount = maximumPictureByteCount
+    }
 
     /// Composes `frame` and returns what the graphics output shows, or, for a surface mapped to
     /// a window, that window's picture; nil for video of a surface mapped to neither, which
@@ -799,7 +805,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             ?? WindowPicture(windowID: mapping.windowID, byteCount: 0, pool: RDPBGRAPixelBufferPool())
         picture.byteCount = mapping.pictureByteCount
         let otherByteCount = windowPictures.values.reduce(0) { $0 + $1.byteCount }
-        if otherByteCount + picture.byteCount > RDPGFXSurfaceCompositor.maximumSurfaceByteCount {
+        if otherByteCount + picture.byteCount > maximumPictureByteCount {
             windowPictures.removeAll()
         }
         windowPictures[surfaceID] = picture
@@ -957,10 +963,7 @@ final class RDPDecodedVideoSurfaceCompositor {
             throw RDPBitmapFrameDecodeError.invalidBitmapLayout
         }
 
-        let isCovered = frame.destinationRect.left == 0
-            && frame.destinationRect.top == 0
-            && displayedSurface.width >= outputWidth
-            && displayedSurface.height >= outputHeight
+        let isCovered = RDPGFXRect16(frame.destinationRect).contains(RDPGFXRect16(outputRect))
         var output = try takeGraphicsOutput(width: outputWidth, height: outputHeight, isCovered: isCovered)
         blit(displayedSurface, destinationRect: frame.destinationRect, to: &output)
         graphicsOutput = .composed(output)

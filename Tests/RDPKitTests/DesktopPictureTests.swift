@@ -10,13 +10,14 @@ private let red: [UInt8] = [0, 0, 0xFF, 0xFF]
 
 /// Video that filled the desktop, as the decoder presented it, stays under what other surfaces
 /// draw after it, whatever became of its own surface.
-@Test(arguments: ["a bitmap", "video", "a bitmap after deletion", "video after deletion"])
+@Test(arguments: ["a bitmap", "a bitmap as large", "video", "a bitmap after deletion", "video after deletion"])
 func theDesktopKeepsVideoAroundAnotherSurface(drawing: String) throws {
     let small = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
+    let isLarge = drawing.hasSuffix("as large")
     let session = try show([
         [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), mapToOutput(1), video(1, try greys(100)[0])],
         (drawing.hasSuffix("deletion") ? [deleteSurface(1)] : []) + [
-            createSurface(2, width: 32, height: 32),
+            createSurface(2, width: isLarge ? 64 : 32, height: isLarge ? 64 : 32),
             mapToOutput(2, x: 16, y: 16),
             drawing.hasPrefix("video") ? video(2, try greys(200, size: 32)[0], small) : fill(2, [200, 200, 200, 0xFF]),
         ],
@@ -26,7 +27,7 @@ func theDesktopKeepsVideoAroundAnotherSurface(drawing: String) throws {
     #expect(session.pictures.count == 2)
     let desktop = try #require(session.pictures.last)
     #expect(desktop.isGrey(200, 16, 16) && desktop.isGrey(200, 47, 47))
-    #expect(desktop.isGrey(100, 0, 0) && desktop.isGrey(100, 15, 30) && desktop.isGrey(100, 63, 63))
+    #expect(desktop.isGrey(100, 0, 0) && desktop.isGrey(100, 15, 30) && desktop.isGrey(isLarge ? 200 : 100, 63, 63))
 }
 
 /// gnome-remote-desktop encodes video on a surface that shows nowhere and copies what changed
@@ -75,10 +76,75 @@ func aPartOfStagedVideoShowsOnlyWhereItIsCopied(inWindow: Bool, changed: RDPGFXR
         [video(9, units[1], region: left), copySurface(9, to: 1, left, at: [(0, 0)])],
         // In two copies, neither of which is the region.
         [video(9, units[2]), copySurface(9, to: 1, left, at: [(0, 0)]), copySurface(9, to: 1, right, at: [(32, 0)])],
+        // From a new surface under its ID, in the frame that had video on the old one too.
+        [
+            video(9, try greys(100)[0]),
+            deleteSurface(9),
+            createSurface(9, width: 64, height: 64),
+            video(9, try greys(50)[0]),
+            copySurface(9, to: 1, .square64, at: [(0, 0)]),
+        ],
     ])
 
     #expect(session.failures == [])
-    #expect(session.pictures.map(\.frame.contentKind) == [.video, .video, .video])
+    #expect(session.pictures.map(\.frame.contentKind) == [.video, .video, .video, .video])
+    #expect(session.pictures.last?.isGrey(50, 0, 0) == true)
+}
+
+/// Once a staging surface's video shows as decoded, a copy of part of what its next update changed
+/// changes no more than that, also by way of another surface; nor does a copy of all that the first
+/// update of a new surface under its ID changed, whose picture lacks the rest.
+@Test(arguments: ["a part", "a part by way of another", "a new surface's"])
+func stagedVideoLeavesWhatEarlierVideoShows(copied: String) throws {
+    let units = try greys(100, 200)
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
+    func copy(_ rect: RDPGFXRect16) -> [Data] {
+        copied == "a part by way of another"
+            ? [copySurface(9, to: 8, rect, at: [(0, 0)]), copySurface(8, to: 1, rect, at: [(0, 0)])]
+            : [copySurface(9, to: 1, rect, at: [(0, 0)])]
+    }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            createSurface(8, width: 64, height: 64),
+            createSurface(9, width: 64, height: 64),
+            video(9, units[0]),
+        ] + copy(.square64),
+        (copied == "a new surface's"
+            ? [deleteSurface(9), createSurface(9, width: 64, height: 64), video(9, try greys(200)[0], region: corner)]
+            : [video(9, units[1])]) + copy(corner),
+    ])
+
+    #expect(session.failures == [])
+    let desktop = try #require(session.pictures.last)
+    #expect(desktop.isGrey(200, 0, 0) && desktop.isGrey(200, 31, 31))
+    #expect(desktop.isGrey(100, 32, 0) && desktop.isGrey(100, 0, 32) && desktop.isGrey(100, 63, 63))
+}
+
+/// A frame's video covers what was drawn between the copies that bring it.
+@Test func stagedVideoCopiedLaterCoversWhatWasDrawnSince() throws {
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            createSurface(8, width: 64, height: 64),
+            video(8, try greys(50)[0]),
+            createSurface(9, width: 64, height: 64),
+        ],
+        [
+            video(9, try greys(200)[0]),
+            copySurface(9, to: 1, RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 64), at: [(0, 0)]),
+            copySurface(8, to: 1, RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8), at: [(48, 48)]),
+            copySurface(9, to: 1, RDPGFXRect16(left: 32, top: 0, right: 64, bottom: 64), at: [(32, 0)]),
+        ],
+    ])
+
+    #expect(session.failures == [])
+    let desktop = try #require(session.pictures.last)
+    #expect([0, 31, 32, 48, 55, 63].allSatisfy { desktop.isGrey(200, $0, $0) })
 }
 
 /// A surface keeps its size when it gets part of a larger update, and so its scale and its
@@ -147,8 +213,8 @@ func theDesktopsPictureIsOpaque(source: String) throws {
     #expect(pixel[3] == 0xFF)
 }
 
-/// Video that comes a frame or more before its surface is mapped shows once it is, and the
-/// video after it has a keyframe to go on from.
+/// Video that comes a frame or more before its surface is mapped shows once it is, only the last of
+/// it, and the video after it has a keyframe to go on from.
 @Test(arguments: [false, true])
 func videoSentBeforeItsSurfaceIsMappedShows(inWindow: Bool) throws {
     let units = try greys(20, 60, 100, 140)
@@ -163,6 +229,7 @@ func videoSentBeforeItsSurfaceIsMappedShows(inWindow: Bool) throws {
     ])
 
     #expect(session.failures == [])
+    #expect(session.pictures.map(\.frame.frameID) == (inWindow ? [3, 4, 5] : [3, 3, 4, 5]))
     #expect(session.pictures.last.map { $0.isGrey(140, 0, 0) && $0.isGrey(140, 63, 63) } == true)
     let mapped = try #require(session.pictures.last { $0.frame.frameID == 3 })
     #expect(mapped.pixel(7, 7) == red)
@@ -172,25 +239,48 @@ func videoSentBeforeItsSurfaceIsMappedShows(inWindow: Bool) throws {
     #expect(next.isGrey(60, 8, 8) && next.isGrey(100, 63, 63))
 }
 
+/// The frame that maps a surface shows its own video, and none of what came before that.
+@Test(arguments: [false, true])
+func videoSentBeforeItsSurfaceIsMappedShowsOnceWithMore(inWindow: Bool) throws {
+    let units = try greys(20, 60)
+    let session = try show([
+        [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), video(1, units[0])],
+        [inWindow ? mapToWindow(surface: 1, window: 5, width: 64, height: 64) : mapToOutput(1), video(1, units[1])],
+    ])
+
+    #expect(session.failures == [])
+    #expect(session.pictures.map { $0.isGrey(60, 0, 0) } == [true])
+}
+
 /// Video on a surface that shows nowhere stays there: a later frame's copies bring it, as do
 /// copies of more than their own frame's video changed, to several places, further left than the
-/// video was, through the cache, within the surface, and over another one that shows nowhere.
+/// video was, through the cache, within the surface, and over another one that shows nowhere. The
+/// decoder can have a stream of the desktop's own or not.
 @Test(arguments: [
-    "later", "with newer video", "with newer video everywhere", "with newer video, then deleted",
+    "later", "later, then deleted",
+    "with newer video", "with newer video, then deleted", "with newer video in part", "with a newer keyframe in part",
     "twice", "in two copies", "left", "from the cache", "within the surface",
-    "over another", "over another and the cache", "over another, later",
-])
-func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
+    "over another", "over another and the cache", "over another, later", "onto a new desktop",
+], [false, true])
+func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String, ontoVideo: Bool) throws {
     let units = try greys(150, 200)
     let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
     let strip = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 16)
     let copies: [[Data]] = switch how {
     case "later": [[video(9, units[0])], [copySurface(9, to: 1, corner, at: [(16, 16)])]]
-    case "with newer video": [
+    case "later, then deleted": [[video(9, units[0])], [copySurface(9, to: 1, corner, at: [(16, 16)]), deleteSurface(9)]]
+    case "with newer video in part", "with a newer keyframe in part": [
             [video(9, units[0])],
-            [video(9, units[1], region: RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)), copySurface(9, to: 1, corner, at: [(16, 16)])],
+            [
+                video(
+                    9,
+                    how == "with newer video in part" ? units[1] : try greys(200)[0],
+                    region: RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)
+                ),
+                copySurface(9, to: 1, corner, at: [(16, 16)]),
+            ],
         ]
-    case "with newer video everywhere": [[video(9, units[0])], [video(9, units[1]), copySurface(9, to: 1, corner, at: [(16, 16)])]]
+    case "with newer video": [[video(9, units[0])], [video(9, units[1]), copySurface(9, to: 1, corner, at: [(16, 16)])]]
     case "with newer video, then deleted": [[
             video(9, units[0]),
             copySurface(9, to: 9, corner, at: [(32, 32)]),
@@ -206,6 +296,15 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
         ]]
     case "left": [[video(9, units[0]), copySurface(9, to: 1, RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64), at: [(16, 16)])]]
     case "from the cache": [[video(9, units[0]), cache(9, slot: 1, corner), restore(slot: 1, to: 1, at: [(16, 16)])]]
+    case "onto a new desktop": [[
+            video(9, units[0]),
+            copySurface(9, to: 1, corner, at: [(16, 16)]),
+            deleteSurface(1),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            fill(1, [100, 100, 100, 0xFF]),
+            copySurface(9, to: 1, corner, at: [(16, 16)]),
+        ]]
     case "over another": [[
             video(9, units[0]),
             copySurface(9, to: 8, .square64, at: [(0, 0)]),
@@ -231,7 +330,7 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
             resetGraphics(width: 64, height: 64),
             createSurface(1, width: 64, height: 64),
             mapToOutput(1),
-            video(1, try greys(100)[0]),
+            ontoVideo ? video(1, try greys(100)[0]) : fill(1, [100, 100, 100, 0xFF]),
             createSurface(8, width: 64, height: 64),
             createSurface(9, width: 64, height: 64),
         ],
@@ -239,14 +338,15 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
 
     #expect(session.failures == [])
     let desktop = try #require(session.pictures.last)
-    let isNewer = how.hasPrefix("with newer video")
-    let rest = isNewer && how != "with newer video" ? 200 : 150
+    let isNewer = how.hasPrefix("with ")
+    let rest = isNewer && !how.hasSuffix("in part") ? 200 : 150
     #expect(desktop.isGrey(isNewer ? 200 : 150, 16, 16))
     #expect(desktop.isGrey(rest, 24, 24) && desktop.isGrey(rest, 47, 47))
     #expect(desktop.isGrey(100, 15, 15) && desktop.isGrey(100, 48, 48))
 }
 
-/// A surface its frame deletes shows nothing, though a copy out of it does.
+/// A surface its frame deletes shows nothing, though a copy out of it does, without which the
+/// decoder gets nothing of it.
 @Test(arguments: [false, true])
 func aSurfaceDeletedInTheFrameThatDrewItDoesNotShow(inWindow: Bool) throws {
     let corner = RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32)
@@ -259,9 +359,11 @@ func aSurfaceDeletedInTheFrameThatDrewItDoesNotShow(inWindow: Bool) throws {
             copySurface(2, to: 1, corner, at: [(0, 0)]),
             deleteSurface(2),
         ],
+        [createSurface(2, width: 64, height: 64), mapToOutput(2), video(2, try greys(200)[0]), deleteSurface(2)],
     ])
 
     #expect(session.failures == [])
+    #expect(session.snapshots.map(\.frameID) == [1, 2, 2])
     #expect(session.pictures.map(\.frame.surfaceID) == [1, 1])
     let desktop = try #require(session.pictures.last)
     #expect(desktop.isGrey(200, 0, 0) && desktop.isGrey(200, 31, 31))
@@ -362,8 +464,8 @@ func videoGoesOnFromItsFramesKeyframe(decoderHoldsIt: String) throws {
     #expect(changed == RDPFrameRect(left: 0, top: 64, right: 120, bottom: 72))
 }
 
-/// A copy the decoder cannot make, as its source's video did not decode, leaves the frame's
-/// earlier ones to show.
+/// A copy the decoder cannot make, as its source has alpha but its video did not decode, leaves the
+/// frame's earlier ones to show.
 @Test func aFramesCopiesShowThoughItsLastCannotBeMade() throws {
     let cell = RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)
     let session = try show([
@@ -375,6 +477,7 @@ func videoGoesOnFromItsFramesKeyframe(decoderHoldsIt: String) throws {
             fill(1, red, cell),
             createSurface(2, width: 64, height: 64),
             mapToWindow(surface: 2, window: 5, width: 64, height: 64),
+            alpha(2, width: 1, height: 1, [0x80]),
             video(2, try greys(200, 220)[1]),
         ],
         [
