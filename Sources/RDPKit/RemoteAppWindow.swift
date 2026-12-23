@@ -76,6 +76,8 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
             self.right = right
             self.bottom = bottom
         }
+
+        static let zero = ResizeMargins()
     }
 
     public enum Edge: UInt8, Sendable {

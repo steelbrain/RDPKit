@@ -482,9 +482,9 @@ extension RDPClientConnection {
                     recordRemoteAppWarning("notification icon without its picture: \(pictureError)")
                 }
                 let move = remoteApp?.model.moveToRepeat
-                if let move, let window = remoteApp?.model.window(move.windowID) {
+                if let move {
                     // Ahead of any move by which the app answers this order.
-                    remoteApp?.session?.repeatMove(move, margins: window.resizeMargins)
+                    remoteApp?.session?.repeatMove(move)
                 }
                 try deliverRemoteApp(events)
                 if move != nil {
@@ -531,10 +531,21 @@ extension RDPClientConnection {
         remoteApp.map { !$0.model.showsNothing } ?? true
     }
 
-    /// Moves the app made from any thread, which the window model takes over here, on the session's.
+    /// Moves and commands the app sent from any thread, which the window model takes over here, on
+    /// the session's.
     func deliverPendingRemoteAppMoves() throws {
-        for move in remoteApp?.session?.takePendingMoves() ?? [] {
-            try deliverRemoteApp(remoteApp?.model.moveWindow(move))
+        var actions = (remoteApp?.session?.takePendingActions() ?? [])[...]
+        while let action = actions.popFirst() {
+            switch action {
+            case let .command(windowID):
+                remoteApp?.model.forgetMove(ofWindow: windowID)
+            case let .move(move):
+                let events = remoteApp?.model.moveWindow(move)
+                if let move = remoteApp?.model.moveToRepeat, !actions.contains(where: { $0.windowID == move.windowID }) {
+                    remoteApp?.session?.repeatMove(move)
+                }
+                try deliverRemoteApp(events)
+            }
         }
     }
 

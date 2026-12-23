@@ -58,14 +58,14 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     private var systemParameters: [(type: UInt32, pdu: Data)] = []
     /// Where the server's desktop has the primary monitor's top left: 0,0 but on xrdp.
     private var primaryPlace = RDPRemoteAppPoint.zero
-    /// Moves sent that the window model does not have yet.
-    private var pendingMoves: [RDPRemoteAppWindowMove] = []
+    /// What was sent that the window model does not have yet.
+    private var pendingActions: [RDPRemoteAppWindowAction] = []
     /// The programs the app launched that the server has not answered for, and whether it has
     /// started one.
     private var unansweredPrograms: [String] = []
     private var latestLaunch = NIODeadline.now()
     private var hasStartedProgram = false
-    /// Has the session thread take ``takePendingMoves()``.
+    /// Has the session thread take ``takePendingActions()``.
     private let pendingMoveHandler: @Sendable () -> Void
 
     init(
@@ -152,7 +152,13 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// window told to close can stay to ask about unsaved changes.
     @discardableResult
     public func perform(_ command: WindowCommand, onWindow id: UInt32) -> Bool {
-        send(RDPRemoteAppClientPDU.systemCommand(windowID: id, command: command.rawValue))
+        lock.withLock {
+            guard send(RDPRemoteAppClientPDU.systemCommand(windowID: id, command: command.rawValue)) else {
+                return false
+            }
+            pendingActions.append(.command(windowID: id))
+            return true
+        }
     }
 
     /// Has places counted as the server does from now on.
@@ -184,8 +190,9 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// Move no menu or other popup: the version of Weston in WSL crashes on it.
     ///
     /// In the first seconds after a client has joined a session, Windows Server 2025 can ignore a
-    /// move or make the window smaller by margins it has not told yet (observed live). RDPKit then
-    /// sends the move again.
+    /// move or make the window smaller by margins it has not told yet (observed live). RDPKit sends
+    /// that move once more when the server tells them, unless something has happened to the window
+    /// since.
     ///
     /// What the server said before it got the move can still come after it, and puts the window
     /// back in the events. A server that confirms the move puts that right. After one that does
@@ -209,12 +216,13 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
                 windowID: window.id,
                 serverOrigin: origin + primaryPlace,
                 size: size,
+                margins: window.resizeMargins,
                 isSnapped: isSnapped
             )
-            guard send(move, margins: window.resizeMargins) else {
+            guard send(move) else {
                 return false
             }
-            pendingMoves.append(move)
+            pendingActions.append(.move(move))
             return true
         }
         if isSent {
@@ -223,21 +231,21 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         return isSent
     }
 
-    /// Sends a move again, unless the app has moved the window since. The window model takes it over
-    /// anew, as the server may have placed the window elsewhere meanwhile.
-    func repeatMove(_ move: RDPRemoteAppWindowMove, margins: RDPRemoteAppWindow.ResizeMargins) {
+    /// Sends a move again, unless the app has done something with the window since. The window model
+    /// takes it over anew, as the server may have placed the window elsewhere meanwhile.
+    func repeatMove(_ move: RDPRemoteAppWindowMove) {
         lock.withLock {
-            if !pendingMoves.contains(where: { $0.windowID == move.windowID }), send(move, margins: margins) {
-                pendingMoves.append(move)
+            if !pendingActions.contains(where: { $0.windowID == move.windowID }), send(move) {
+                pendingActions.append(.move(move))
             }
         }
     }
 
-    private func send(_ move: RDPRemoteAppWindowMove, margins: RDPRemoteAppWindow.ResizeMargins) -> Bool {
-        let left = Int64(move.serverOrigin.x) - Int64(margins.left)
-        let top = Int64(move.serverOrigin.y) - Int64(margins.top)
-        let right = Int64(move.serverOrigin.x) + Int64(move.size.width) + Int64(margins.right)
-        let bottom = Int64(move.serverOrigin.y) + Int64(move.size.height) + Int64(margins.bottom)
+    private func send(_ move: RDPRemoteAppWindowMove) -> Bool {
+        let left = Int64(move.serverOrigin.x) - Int64(move.margins.left)
+        let top = Int64(move.serverOrigin.y) - Int64(move.margins.top)
+        let right = Int64(move.serverOrigin.x) + Int64(move.size.width) + Int64(move.margins.right)
+        let bottom = Int64(move.serverOrigin.y) + Int64(move.size.height) + Int64(move.margins.bottom)
         return send(RDPRemoteAppClientPDU.windowMove(
             move.isSnapped && flags.contains(.snapArrange)
                 ? RDPRemoteAppOrderType.snapArrange
@@ -247,10 +255,10 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         ))
     }
 
-    func takePendingMoves() -> [RDPRemoteAppWindowMove] {
+    func takePendingActions() -> [RDPRemoteAppWindowAction] {
         lock.withLock {
-            defer { pendingMoves = [] }
-            return pendingMoves
+            defer { pendingActions = [] }
+            return pendingActions
         }
     }
 
