@@ -1197,6 +1197,9 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     private var isTLSEndClean: Bool
     /// What the gateway's close frame carried; the frames after it are ignored.
     private var closePayload: ByteBuffer?
+    /// What the gateway's latest ping carried that no pong has answered. Only that one is
+    /// answered, as RFC 6455 5.5.3 allows, so pings that come together take no more memory.
+    private var unansweredPing: ByteBuffer?
     private var sentClose = false
     private var ignoringFragmentedNonBinary = false
 
@@ -1228,13 +1231,7 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
                 context.fireChannelRead(wrapInboundOut(payload))
             }
         case .ping:
-            let pong = WebSocketFrame(
-                fin: true,
-                opcode: .pong,
-                maskKey: .random(),
-                data: frame.unmaskedData
-            )
-            context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
+            unansweredPing = frame.unmaskedData
         case .connectionClose:
             closePayload = frame.unmaskedData
         case .text:
@@ -1246,12 +1243,17 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
         }
     }
 
-    /// Closes the connection only once the round of reads that brought the close frame is
+    /// Answers the gateway only once the round of reads that brought its ping or close frame is
     /// complete: the inner TLS hands on what it decrypted then, such as the server's reason for
-    /// ending the session, sent just before.
+    /// ending the session, sent just before. It drops that when the channel closes first, as it
+    /// does at once when an answer finds the connection broken.
     func channelReadComplete(context: ChannelHandlerContext) {
         context.fireChannelReadComplete()
-        guard var payload = closePayload, !sentClose else {
+        guard var payload = closePayload else {
+            answerPing(context: context)
+            return
+        }
+        guard !sentClose else {
             return
         }
         sentClose = true
@@ -1270,6 +1272,16 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
         )
         context.writeAndFlush(wrapOutboundOut(reply), promise: nil)
         context.close(promise: nil)
+    }
+
+    /// A ping that came with the close frame goes unanswered (RFC 6455 5.5.2).
+    private func answerPing(context: ChannelHandlerContext) {
+        guard let data = unansweredPing else {
+            return
+        }
+        unansweredPing = nil
+        let pong = WebSocketFrame(fin: true, opcode: .pong, maskKey: .random(), data: data)
+        context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
     }
 
     /// A gateway's TLS that ends without a close_notify says nothing about the server. The

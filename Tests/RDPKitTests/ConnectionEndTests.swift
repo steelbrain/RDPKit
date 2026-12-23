@@ -101,17 +101,22 @@ func aDroppedConnectionIsReportedLost(route: TransportRoute, isFoundByAWrite: Bo
     #expect(connection.end().error is IOError)
 }
 
-/// So is one that a write below the reader finds dropped, such as the answer to a gateway's ping.
+/// So is one that a write below the reader finds dropped, such as the answer to a gateway's ping,
+/// and no message that came before the ping is lost: the last may be the server's reason for
+/// ending the session.
 @Test func aPongThatFindsTheConnectionDroppedReportsItLost() throws {
     let connection = try EstablishedConnection(route: .webSocket)
     defer { connection.shutDown() }
     try connection.whileClientWaits { server in
         let tunnel = try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self)
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
         tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .ping, data: ByteBuffer(string: "ping"))), promise: nil)
         closeSocket(server, resetting: true)
     }
 
-    #expect(connection.end().error is IOError)
+    let end = connection.end()
+    #expect(end.messageCount == 1)
+    #expect(end.error is IOError)
 }
 
 /// A server that closed the connection resets it for what the client still sends, so the next

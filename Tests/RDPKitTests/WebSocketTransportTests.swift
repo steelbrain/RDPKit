@@ -229,6 +229,27 @@ func webSocketTransportRejectsNon101UpgradeResponse(bindHost: String, urlHost: S
     #expect(pong.data.getBytes(at: pong.data.readerIndex, length: pong.data.readableBytes) == [0x70, 0x69])
 }
 
+/// Only the latest ping that came with a round of reads is answered, as RFC 6455 5.5.3 allows,
+/// and none once the gateway sent its close frame (5.5.2).
+@Test(arguments: [false, true])
+func webSocketFrameHandlerAnswersTheLatestPing(isClosing: Bool) throws {
+    let channel = EmbeddedChannel(handler: RDPWebSocketFrameHandler())
+    defer { _ = try? channel.finish() }
+
+    for payload in ["1", "2", "3"] {
+        channel.pipeline.fireChannelRead(WebSocketFrame(fin: true, opcode: .ping, data: ByteBuffer(string: payload)))
+    }
+    if isClosing {
+        channel.pipeline.fireChannelRead(WebSocketFrame(fin: true, opcode: .connectionClose, data: ByteBuffer()))
+    }
+    channel.pipeline.fireChannelReadComplete()
+
+    let answer = try #require(try channel.readOutbound(as: WebSocketFrame.self))
+    #expect(answer.opcode == (isClosing ? .connectionClose : .pong))
+    #expect(String(buffer: answer.data) == (isClosing ? "" : "3"))
+    #expect(try channel.readOutbound(as: WebSocketFrame.self) == nil)
+}
+
 // MARK: - Local NIO WebSocket test server helpers
 
 func startTestWebSocketServer(

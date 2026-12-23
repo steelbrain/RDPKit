@@ -62,8 +62,9 @@
 - Messages the server sent before the connection ended are no longer lost
   when a send finds it ended, such as the server's reason for ending the
   session. They were when RDPKit had stopped reading, with 64 messages
-  waiting or more data to send than the connection took, or when it read
-  them together with the socket's error.
+  waiting or more data to send than the connection took, when it read them
+  together with the socket's error, or when it answered a WebSocket gateway's
+  ping that came with them.
 - A WebSocket gateway that closes with a status code other than 1000 (normal
   closure), such as 1011 for an error of its own, ends the session as a lost
   connection, with the code and the gateway's text in `error`. It counted as
