@@ -433,6 +433,66 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.server.asked.isEmpty)
     }
 
+    /// xrdp 0.10.1 says of a window it was told to minimize that it is hidden, and so does Windows of a
+    /// program that goes to the notification area then (observed live). It went from the screen with no
+    /// way back, and the session ended while the program ran.
+    @Test func aWindowTheServerHidesToMinimizeItIsInTheDock() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        var isFinished = false
+        session.windows.onFinish = { isFinished = true }
+        try session.open(remoteWindow(1))
+        let window = try #require(session.nsWindow(1))
+        window.performMiniaturize(nil)
+        // As Windows does at first, before it hides the window.
+        var offTheDesktop = remoteWindow(1)
+        offTheDesktop.origin = RDPRemoteAppPoint(x: -63_986, y: -64_000)
+        session.handle(.windowUpdated(offTheDesktop))
+        session.handle(.windowUpdated(remoteWindow(1, state: .hidden)))
+        #expect(session.mac.animations.map(\.isMinimizing) == [true])
+        session.mac.finishAnimations()
+        #expect(session.windows.phase == .windows)
+        session.mac.pass(.seconds(60))
+        #expect(!isFinished)
+        // Its title can still change.
+        session.handle(.windowUpdated(remoteWindow(1, "Letter", state: .hidden)))
+        #expect(session.nsWindow(1) === window)
+        #expect(window.title == "Letter")
+
+        #expect(session.server.takeAsked() == ["minimize 1"])
+        session.mac.restore(window)
+        session.mac.finishAnimations()
+        #expect(session.server.takeAsked() == ["restore 1"])
+        session.handle(.windowUpdated(remoteWindow(1)))
+        #expect(session.shown == [1])
+        #expect(session.mac.animations.isEmpty)
+
+        // The program hides it by itself.
+        session.handle(.windowUpdated(remoteWindow(1, state: .hidden)))
+        #expect(session.nsWindow(1) == nil)
+        #expect(session.windows.phase == .noWindow)
+        session.mac.pass(.seconds(60))
+        #expect(isFinished)
+    }
+
+    /// Hiding is no answer to a request the server had left without one.
+    @Test func aWindowHiddenLaterOnIsNotTakenForAMinimizedOne() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        for id in [1, 2] as [UInt32] {
+            try session.open(remoteWindow(id))
+        }
+        try #require(session.nsWindow(1)).performMiniaturize(nil)
+        session.mac.pass(.seconds(2))
+        session.handle(.windowUpdated(remoteWindow(1, state: .hidden)))
+        #expect(session.nsWindow(1) == nil)
+
+        try #require(session.nsWindow(2)).performMiniaturize(nil)
+        session.handle(.windowUpdated(remoteWindow(2, state: .minimized)))
+        session.handle(.windowUpdated(remoteWindow(2, state: .hidden)))
+        #expect(session.nsWindow(2) == nil)
+    }
+
     /// AppKit shows a window again only if it was on the screen before it was minimized: it is there
     /// as a clear one.
     @Test func aWindowThatComesMinimizedIsNotSeenOnTheScreen() throws {

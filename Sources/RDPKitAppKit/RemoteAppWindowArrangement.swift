@@ -45,6 +45,10 @@ struct RDPRemoteAppWindowArrangement {
         focus.isWaiting
     }
 
+    /// The windows the server was told to minimize a moment ago.
+    private var minimizeRequests: Set<UInt32> = []
+    /// The windows it hid for that, which are minimized to the user.
+    private var hiddenAsMinimized: Set<UInt32> = []
     /// `RDPRemoteAppSession.roundsCorners`.
     var roundsCorners = false
 
@@ -55,10 +59,13 @@ struct RDPRemoteAppWindowArrangement {
     mutating func apply(_ event: RDPRemoteAppEvent) {
         switch event {
         case let .windowCreated(window), let .windowUpdated(window):
+            followMinimizing(to: window)
             windows[window.id] = window
             hadWindow = hadWindow || isShown(window)
         case let .windowDeleted(id):
             windows[id] = nil
+            minimizeRequests.remove(id)
+            hiddenAsMinimized.remove(id)
         case let .windowOrderChanged(order):
             self.order = order
         case let .activeWindowChanged(id):
@@ -77,7 +84,37 @@ struct RDPRemoteAppWindowArrangement {
     }
 
     private func isShown(_ window: RDPRemoteAppWindow) -> Bool {
-        window.showState != .hidden && !window.isCloaked && window.size.width > 0 && window.size.height > 0
+        (window.showState != .hidden || hiddenAsMinimized.contains(window.id))
+            && !window.isCloaked && window.size.width > 0 && window.size.height > 0
+    }
+
+    // MARK: - Minimizing
+
+    /// The server is told to minimize the window. It has `RDPRemoteAppFocus.timeToAnswer` to do so,
+    /// `minimizeRequestEnded(_:)` tells when that is over.
+    mutating func requestedMinimize(_ id: UInt32) {
+        minimizeRequests.insert(id)
+    }
+
+    mutating func minimizeRequestEnded(_ id: UInt32) {
+        minimizeRequests.remove(id)
+    }
+
+    /// xrdp 0.10.1 answers a request to minimize a window by saying that it is hidden, 12 ms later,
+    /// and one to restore it by saying that it is there again. So does Windows Server 2025 for a
+    /// program that goes to the notification area when it is minimized (both observed live). Taken at
+    /// their word they would leave the user nothing to bring the window back by, as notification icons
+    /// are not shown, and the program running unseen.
+    private mutating func followMinimizing(to window: RDPRemoteAppWindow) {
+        guard let before = windows[window.id], before.showState != window.showState else {
+            return
+        }
+        let wasRequested = minimizeRequests.remove(window.id) != nil
+        if window.showState != .hidden {
+            hiddenAsMinimized.remove(window.id)
+        } else if wasRequested, before.showState != .minimized {
+            hiddenAsMinimized.insert(window.id)
+        }
     }
 
     private func presentation(of window: RDPRemoteAppWindow) -> RDPRemoteAppWindowPresentation {
@@ -91,7 +128,7 @@ struct RDPRemoteAppWindowArrangement {
             // Windows says of dialogs and menus too that they have a taskbar button.
             isListed: window.hasTaskbarButton && parentID == nil
                 && window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) == 0,
-            isMinimized: window.showState == .minimized,
+            isMinimized: window.showState == .minimized || hiddenAsMinimized.contains(window.id),
             cornerRadius: cornerRadius(of: window)
         )
     }

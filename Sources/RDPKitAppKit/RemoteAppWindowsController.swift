@@ -400,7 +400,7 @@ public final class RDPRemoteAppWindowsController {
             self?.refresh()
         }
         presenter.onCommand = { [weak self] command in
-            self?.server?.perform(command, onWindow: id)
+            self?.perform(command, onWindow: id)
         }
         presenter.onBecomeKey = { [weak self] byClick in
             self?.windowBecameKey(id, byClick: byClick)
@@ -412,6 +412,16 @@ public final class RDPRemoteAppWindowsController {
             self?.windowMoved(id, to: frame)
         }
         return presenter
+    }
+
+    private func perform(_ command: RDPRemoteAppSession.WindowCommand, onWindow id: UInt32) {
+        if command == .minimize {
+            arrangement.requestedMinimize(id)
+            mac.after(RDPRemoteAppFocus.timeToAnswer) { [weak self] in
+                self?.arrangement.minimizeRequestEnded(id)
+            }
+        }
+        server?.perform(command, onWindow: id)
     }
 
     private func updateInputViews() {
