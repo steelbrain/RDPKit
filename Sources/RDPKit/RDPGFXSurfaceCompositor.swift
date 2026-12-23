@@ -59,6 +59,8 @@ final class RDPGFXSurfaceCompositor {
         var isOnDecoder = false
         /// Whether the decoder has this surface's video stream from a keyframe on.
         var decoderHasVideoStream = false
+        /// Whether it has once it gets the current frame's updates so far.
+        var decoderGetsVideoStream = false
         /// Video from before the decoder held this surface, from a keyframe on to the last, and the
         /// bytes it takes.
         private(set) var heldVideo: [RDPGraphicsFrameSnapshot] = []
@@ -67,8 +69,12 @@ final class RDPGFXSurfaceCompositor {
         private(set) var lacksVideo = false
 
         /// Holds `frame` for when the decoder gets this surface, unless there is no keyframe before
-        /// it or the surface's video would take more than `byteLimit`.
+        /// it, the surface's video would take more than `byteLimit`, or the decoder has it already.
         mutating func holdVideo(_ frame: RDPGraphicsFrameSnapshot, byteLimit: Int) {
+            guard !isOnDecoder else {
+                lacksVideo = true
+                return
+            }
             let isKeyframe = frame.startsWithParameterSet && frame.isVideoResyncFrame
             if isKeyframe, isAllVideo(in: frame) {
                 dropHeldVideo()
@@ -119,6 +125,11 @@ final class RDPGFXSurfaceCompositor {
             for region in frame.videoSurfaceRegions {
                 markWrittenByVideo(RDPGFXRect16(region))
             }
+        }
+
+        /// Notes that the decoder takes `frame`, video.
+        mutating func takeVideo(_ frame: RDPGraphicsFrameSnapshot) {
+            decoderHasVideoStream = true
             if lacksVideo, frame.startsWithParameterSet, isAllVideo(in: frame), frame.isVideoResyncFrame {
                 lacksVideo = false
             }
@@ -563,16 +574,9 @@ final class RDPGFXSurfaceCompositor {
     }
 
     /// Notes that `frame`, a video update, wrote its regions last. The compositor does not
-    /// decode video, so only the decoder holds those pixels; when the decoder holds the
-    /// surface, it has the surface's video stream from then on.
+    /// decode video, so only the decoder holds those pixels.
     func noteVideo(_ frame: RDPGraphicsFrameSnapshot) {
-        guard let index = surfaces.index(forKey: frame.surfaceID) else {
-            return
-        }
-        if surfaces.values[index].isOnDecoder {
-            surfaces.values[index].decoderHasVideoStream = true
-        }
-        surfaces.values[index].noteVideo(frame)
+        surfaces[frame.surfaceID]?.noteVideo(frame)
     }
 
     /// Snapshots every mapped surface with dirty rectangles. Unmapped surfaces, and surfaces
@@ -728,13 +732,13 @@ final class RDPGFXSurfaceCompositor {
         else {
             return false
         }
-        surfaces.values[index].decoderHasVideoStream = true
+        surfaces.values[index].takeVideo(frame)
         return true
     }
 
     /// Holds `frame`, a video update the decoder does not take, for when it gets the surface.
     func holdVideo(_ frame: RDPGraphicsFrameSnapshot) {
-        guard let index = surfaces.index(forKey: frame.surfaceID), !surfaces.values[index].isOnDecoder else {
+        guard let index = surfaces.index(forKey: frame.surfaceID) else {
             return
         }
         let otherByteCount = surfaces.values.reduce(0) { $0 + $1.heldVideoByteCount } - surfaces.values[index].heldVideoByteCount
@@ -768,6 +772,7 @@ final class RDPGFXSurfaceCompositor {
             return
         }
         surfaces.values[index].isOnDecoder = true
+        surfaces.values[index].decoderGetsVideoStream = pendingVideo.contains { $0.startsWithParameterSet && $0.isVideoResyncFrame }
     }
 
     /// Returns and forgets the video held for a surface the decoder holds now, for it to decode
@@ -797,14 +802,18 @@ final class RDPGFXSurfaceCompositor {
         }
     }
 
-    /// Whether the decoder drops `frame`, a video update, as it arrives: it holds the
+    /// Whether the decoder will drop `frame`, a video update that just arrived: it holds the
     /// unmapped surface without its video stream, and the update is no keyframe to start
     /// one with. Nothing changes then, here or on the decoder.
     func decoderDropsVideo(_ frame: RDPGraphicsFrameSnapshot) -> Bool {
-        guard let surface = surfaces[frame.surfaceID], surface.isOnDecoder else {
+        guard let index = surfaces.index(forKey: frame.surfaceID),
+              surfaces.values[index].isOnDecoder,
+              !surfaces.values[index].decoderGetsVideoStream
+        else {
             return false
         }
-        return !Self.decoderCanDecode(frame, on: surface)
+        surfaces.values[index].decoderGetsVideoStream = Self.decoderCanDecode(frame, on: surfaces.values[index])
+        return !surfaces.values[index].decoderGetsVideoStream
     }
 
     private static func decoderCanDecode(_ frame: RDPGraphicsFrameSnapshot, on surface: Surface) -> Bool {

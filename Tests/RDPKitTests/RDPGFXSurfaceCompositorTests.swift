@@ -657,6 +657,31 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
     #expect(try held([large], otherByteCount: half).lacking == [[1], []])
 }
 
+/// Video the decoder cannot decode on a surface it holds, shown nowhere, is missed there until a
+/// keyframe draws all of it.
+@Test func compositorKnowsTheVideoItsDecoderCouldNotDecode() throws {
+    let keyframe = h264Video(surfaceID: 1, nalUnitTypes: [7, 8, 5])
+    var partialKeyframe = keyframe
+    partialKeyframe.regionRects = [RDPFrameRect(left: 0, top: 0, right: 2, bottom: 2)]
+    for (next, lacking) in [(nil, [1]), (partialKeyframe, [1]), (keyframe, [])] as [(RDPGraphicsFrameSnapshot?, [UInt16])] {
+        let compositor = RDPGFXSurfaceCompositor(outputWidth: 4, outputHeight: 4)
+        try compositor.apply(createSurface(1, width: 4, height: 4))
+        try compositor.apply(mapToOutput(1))
+        try compositor.apply(mapToWindow(surface: 1, window: 5, width: 0, height: 0))
+        for unit in [h264Video(surfaceID: 1, nalUnitTypes: [1])] + (next.map { [$0] } ?? []) {
+            compositor.noteVideo(unit)
+            let isTaken = compositor.decoderTakesVideo(unit)
+            #expect(isTaken == unit.isVideoResyncFrame)
+            if !isTaken {
+                compositor.holdVideo(unit)
+            }
+        }
+        #expect(compositor.takeSurfacesLackingVideo() == [])
+        try compositor.apply(mapToOutput(1))
+        #expect(compositor.takeSurfacesLackingVideo() == lacking)
+    }
+}
+
 @Test func compositorCollapsesHeldBackDirtyRectsIntoBoundingBox() throws {
     let compositor = RDPGFXSurfaceCompositor()
     let clearCodec = RDPClearCodecDecoder()

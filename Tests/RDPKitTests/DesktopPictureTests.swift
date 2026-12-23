@@ -216,6 +216,38 @@ func videoOfAHiddenSurfaceShowsWhereItIsCopied(how: String) throws {
     #expect(desktop.isGrey(100, 15, 15) && desktop.isGrey(100, 48, 48))
 }
 
+/// A surface shown nowhere gets a keyframe and the video that goes on from it in one frame, and the
+/// decoder has both, from whichever update on it holds the surface.
+@Test(arguments: ["from a copy out of it", "from an earlier copy into it", "from a copy after video without a keyframe"])
+func videoGoesOnFromItsFramesKeyframe(decoderHoldsIt: String) throws {
+    let units = try greys(150, 180, 60)
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)
+    let copy = copySurface(1, to: 1, corner, at: [(16, 16)])
+    let frame: [Data] = switch decoderHoldsIt {
+    case "from a copy out of it": [video(1, units[0]), copy, video(1, units[1])]
+    case "from an earlier copy into it": [video(1, units[0]), video(1, units[1])]
+    default: [video(1, try greys(20, 40)[1]), video(1, units[0]), copy, video(1, units[1])]
+    }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(2, width: 64, height: 64),
+            mapToOutput(2),
+            video(2, try greys(100)[0]),
+            createSurface(1, width: 64, height: 64),
+        ],
+        decoderHoldsIt == "from an earlier copy into it" ? [copySurface(2, to: 1, corner, at: [(0, 0)])] : [],
+        frame,
+        [mapToWindow(surface: 1, window: 5, width: 64, height: 64)],
+        [video(1, units[2])],
+    ])
+
+    #expect(session.failures == [])
+    let window = session.pictures.filter { $0.frame.windowMapping != nil }
+    #expect(window.map { $0.isGrey(180, 40, 40) } == [true, false])
+    #expect(window.last?.isGrey(60, 40, 40) == true)
+}
+
 /// Each copy the decoder makes onto a scaled output composes the whole target, so a frame's
 /// copies make one picture, which names all they changed.
 @Test func aFramesCopiesOnAScaledOutputMakeOnePicture() throws {
