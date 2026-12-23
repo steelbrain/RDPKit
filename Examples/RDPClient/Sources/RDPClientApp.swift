@@ -28,6 +28,20 @@ private final class RDPClientAppDelegate: NSObject, NSApplicationDelegate {
         RDPRemoteSessionClipboard.removeStaleDownloadDirectories()
     }
 
+    /// A click on the Dock icon. macOS brings all of the app's windows forward by itself, but it
+    /// restores one from the Dock only when no other shows, and the Connections window may. So this
+    /// restores the remote window used last when all of them are minimized.
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        let remoteWindows = NSApp.windows.compactMap { $0 as? RemoteAppNSWindow }
+        guard !remoteWindows.contains(where: \.isVisible),
+              let lastUsed = remoteWindows.filter(\.isMiniaturized).max(by: { $0.lastUsed < $1.lastUsed })
+        else {
+            return true
+        }
+        lastUsed.deminiaturize(nil)
+        return false
+    }
+
     /// Ends each running session with its server before the process exits, waiting up to two
     /// seconds for them, so a server sees the session end rather than its connection drop.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
