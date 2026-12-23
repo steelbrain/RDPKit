@@ -407,6 +407,23 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.mac.keyWindow === settings)
     }
 
+    /// For the app's commands, which are for a session only while its window has the keyboard.
+    @Test func theAppIsToldWhenTheKeyboardComesAndGoes() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        settings.orderFront(nil)
+        var told: [Bool] = []
+        session.windows.onKeyWindowChange = { [windows = session.windows] in told.append(windows.hasKeyWindow) }
+        try session.open(remoteWindow(1))
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(told == [true])
+        // The window closes, and the keyboard goes to one of the app's.
+        session.handle(.windowDeleted(id: 1))
+        #expect(session.mac.keyWindow === settings)
+        #expect(told == [true, false])
+    }
+
     /// Windows Server 2025 makes one of several quick switches (observed live). One left waiting for
     /// its answer had a later switch of the program's taken for that: the Mac showed one window and
     /// what was typed went to another.

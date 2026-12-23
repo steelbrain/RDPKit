@@ -460,8 +460,12 @@ public final class RDPRemoteAppWindowsController {
 
     private func remove(_ presenter: RDPRemoteAppWindowPresenter) {
         presenters[presenter.id] = nil
-        takeAway(presenter.window) {
+        let hadKeyboard = takeAway(presenter.window) {
             presenter.close()
+        }
+        // One of the program's that got it has said so.
+        if hadKeyboard, !hasKeyWindow {
+            onKeyWindowChange?()
         }
     }
 
@@ -548,7 +552,9 @@ public final class RDPRemoteAppWindowsController {
 
     /// Takes one of the session's windows off the screen. The keyboard AppKit then gives another of
     /// the app's windows is still the session's.
-    private func takeAway(_ window: NSWindow, by close: () -> Void) {
+    /// Returns whether the window had the keyboard.
+    @discardableResult
+    private func takeAway(_ window: NSWindow, by close: () -> Void) -> Bool {
         let hadKeyboard = window === mac.keyWindow
         arrange(close)
         if hadKeyboard {
@@ -559,6 +565,7 @@ public final class RDPRemoteAppWindowsController {
                 tellServer(ofKeyWindow: id, byClick: false)
             }
         }
+        return hadKeyboard
     }
 
     /// Brings the window the server activated to the front, once it is there. One in the Dock may be
