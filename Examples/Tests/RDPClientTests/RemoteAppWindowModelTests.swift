@@ -1,0 +1,392 @@
+import Foundation
+@testable import RDPClient
+import RDPKit
+import Testing
+
+/// Styles as Windows Server 2025 sends them for a main window, a dialog and a menu of a test program
+/// (live, 2026-12-22), and as the Windows API has them for a message box and a tooltip.
+private enum Style {
+    static let main: (UInt32, UInt32) = (0x000F_0000, 0x0004_0000)
+    static let dialog: (UInt32, UInt32) = (0x000B_0000, 0x0004_0000)
+    static let menu: (UInt32, UInt32) = (0x8000_0000, 0x0000_0008)
+    static let messageBox: (UInt32, UInt32) = (0x8008_0000, 0x0000_0001)
+    static let toolTip: (UInt32, UInt32) = (0x8000_0000, 0x0800_00A8)
+}
+
+private func window(
+    _ id: UInt32,
+    _ title: String = "",
+    owner: UInt32? = nil,
+    style: (UInt32, UInt32) = Style.main,
+    state: RDPRemoteAppWindow.ShowState = .normal,
+    size: (UInt32, UInt32) = (480, 320)
+) -> RDPRemoteAppWindow {
+    var window = RDPRemoteAppWindow(id: id)
+    window.title = title
+    window.ownerID = owner
+    (window.style, window.extendedStyle) = style
+    window.showState = state
+    window.size = RDPRemoteAppSize(width: size.0, height: size.1)
+    return window
+}
+
+private func model(_ windows: [RDPRemoteAppWindow], order: [UInt32] = []) -> RemoteAppWindowModel {
+    var model = RemoteAppWindowModel(untitledWindowTitle: "Notepad")
+    for window in windows {
+        model.apply(.windowCreated(window))
+    }
+    model.apply(.windowOrderChanged(order))
+    return model
+}
+
+/// A state whose answers change it, which `#expect` takes only by reference.
+private final class Told<State> {
+    var state: State
+
+    init(_ state: State) {
+        self.state = state
+    }
+
+    func asked<Answer>(_ question: (inout State) -> Answer) -> Answer {
+        question(&state)
+    }
+}
+
+@Test func onlyWindowsToSeeGetAnNSWindow() {
+    var cloaked = window(4)
+    cloaked.isCloaked = true
+    // Windows' own two are shown at 0x0 in every session, and "Program Manager" is hidden.
+    let shown = model([
+        window(1, "Untitled - Notepad"),
+        window(2, size: (0, 0)),
+        window(3, "Program Manager", state: .hidden, size: (2560, 1440)),
+        cloaked,
+        window(5, "Minimized", state: .minimized),
+    ]).presentations
+
+    #expect(Set(shown.keys) == [1, 5])
+    #expect(shown[1] == RemoteAppWindowPresentation(
+        title: "Untitled - Notepad", parentID: nil, isPopup: false, isListed: true, isMinimized: false
+    ))
+    #expect(shown[5]?.isMinimized == true)
+}
+
+@Test func aWindowGoesWhenItIsHiddenOrDeleted() {
+    var notepad = model([window(1), window(2)])
+    notepad.apply(.windowUpdated(window(1, state: .hidden)))
+    notepad.apply(.windowDeleted(id: 2))
+
+    #expect(notepad.presentations.isEmpty)
+}
+
+@Test func dialogsAndMenusBelongToTheirWindowAndAreNotListed() throws {
+    let shown = model([
+        window(1, "Untitled - Notepad"),
+        window(2, "Save As", owner: 1, style: Style.dialog),
+        window(3, owner: 2, style: Style.menu),
+        window(4, "Notepad", owner: 1, style: Style.messageBox),
+        window(5, owner: 1, style: Style.toolTip),
+    ]).presentations
+
+    let children = try [2, 3, 4, 5].map { try #require(shown[$0]) }
+    #expect(children.map(\.parentID) == [1, 2, 1, 1])
+    #expect(children.map(\.isListed) == [false, false, false, false])
+    // The two that take no keyboard.
+    #expect(children.map(\.isPopup) == [false, true, false, true])
+}
+
+/// xrdp's main windows have an owner it never sends, and some programs keep a hidden window that
+/// owns their main one. On Windows neither has a taskbar button in its place.
+@Test func aWindowWhoseOwnerIsNotToSeeIsOneOfItsOwn() {
+    let shown = model([
+        window(1, "On xrdp", owner: 99),
+        window(2, "Hidden owner", state: .hidden),
+        window(3, "Main form", owner: 2),
+        // A menu on its own can take the keyboard, as nothing else would.
+        window(4, "Start", owner: 98, style: Style.menu),
+        // The nearest owner that shows, past one that does not.
+        window(5, owner: 3, style: Style.dialog, state: .hidden),
+        window(6, "Dialog", owner: 5, style: Style.dialog),
+    ]).presentations
+
+    #expect(shown[1]?.parentID == nil)
+    #expect(shown[1]?.isListed == true)
+    #expect(shown[3]?.parentID == nil)
+    #expect(shown[3]?.isListed == true)
+    #expect(shown[4]?.isPopup == false)
+    #expect(shown[6]?.parentID == 3)
+}
+
+/// AppKit refuses a window that is its own child, however many are in between.
+@Test func windowsThatOwnEachOtherHaveNoParent() {
+    let circle = model([
+        window(1, owner: 2),
+        window(2, owner: 3),
+        window(3, owner: 1),
+        window(4, owner: 1),
+        window(5, owner: 5),
+    ])
+
+    let shown = circle.presentations
+    #expect([1, 2, 3, 5].allSatisfy { shown[$0]?.parentID == nil })
+    #expect(shown[4]?.parentID == 1)
+    #expect(Set(circle.idsFromParents) == [1, 2, 3, 4, 5])
+}
+
+@Test func toolWindowsAndOnesTheServerLeavesOutAreNotListed() {
+    var withoutButton = window(2, "Inspector")
+    withoutButton.hasTaskbarButton = false
+    let shown = model([window(1, "Palette", style: (0x0008_0000, 0x0000_0080)), withoutButton]).presentations
+
+    #expect(shown[1]?.isListed == false)
+    #expect(shown[1]?.isPopup == false)
+    #expect(shown[2]?.isListed == false)
+}
+
+@Test func aWindowIsListedUnderItsLatestTitle() {
+    var notepad = model([window(1)])
+    #expect(notepad.presentations[1]?.title == "Notepad")
+    notepad.apply(.windowUpdated(window(1, " ")))
+    #expect(notepad.presentations[1]?.title == "Notepad")
+    notepad.apply(.windowUpdated(window(1, "*a.txt - Notepad")))
+    #expect(notepad.presentations[1]?.title == "*a.txt - Notepad")
+}
+
+@Test func windowsArePlacedFromBackToFrontAfterTheOnesTheyBelongTo() {
+    let windows = [
+        window(1), window(2), window(3, owner: 1, style: Style.dialog), window(4, owner: 3, style: Style.menu),
+        // Nothing said of its place yet: in front, as a new window is.
+        window(5),
+    ]
+    #expect(model(windows, order: [4, 3, 1, 2]).idsFromParents == [2, 1, 5, 3, 4])
+    #expect(model(windows, order: [4, 3, 2, 1, 77]).idsFromParents == [1, 2, 5, 3, 4])
+}
+
+// MARK: - Order
+
+@Test func windowsFollowTheServersOrderBehindTheFrontOne() {
+    func moves(_ shown: [UInt32], order: [UInt32]) -> [[UInt32]] {
+        model([window(1), window(2), window(3)], order: order).reordering(of: shown).map { [$0.id, $0.behind] }
+    }
+    #expect(moves([1, 2, 3], order: [9, 1, 8, 2, 3]).isEmpty)
+    #expect(moves([1, 2, 3], order: [3, 1, 2]) == [[1, 3], [2, 1]])
+    // One the server says nothing of stays where it is.
+    #expect(moves([2, 3, 1], order: [1, 2]) == [[2, 1]])
+    #expect(moves([1, 2, 3], order: []).isEmpty)
+}
+
+/// The user switches to a window and the server says its order from before that: the switch stands
+/// until the server has answered it.
+@Test func anOrderFromBeforeTheUsersSwitchIsNotFollowed() {
+    let notepad = Told(model([window(1), window(2)], order: [1, 2]))
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
+    #expect(notepad.state.reordering(of: [2, 1]).isEmpty)
+    notepad.state.apply(.windowOrderChanged([2, 1]))
+    #expect(notepad.state.reordering(of: [1, 2]).map(\.id) == [1])
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    notepad.state.apply(.windowOrderChanged([1, 2]))
+    #expect(notepad.state.reordering(of: [2, 1]).map(\.id) == [2])
+}
+
+// MARK: - Focus
+
+@Test func theServersActiveWindowGetsTheKeyboardOnce() {
+    let notepad = Told(model([window(1), window(2)]))
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    #expect(notepad.state.windowToActivate == 2)
+    notepad.state.followedServer()
+    #expect(notepad.state.windowToActivate == nil)
+    // AppKit then says it has the keyboard, which is no news for the server.
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) } == false)
+
+    // A hidden window, such as Windows' "Rdptray", or none.
+    notepad.state.apply(.windowCreated(window(3, "Rdptray", state: .hidden)))
+    notepad.state.apply(.activeWindowChanged(id: 3))
+    #expect(notepad.state.windowToActivate == nil)
+    notepad.state.apply(.activeWindowChanged(id: nil))
+    #expect(notepad.state.windowToActivate == nil)
+}
+
+/// Windows says it again with every change of its windows (live, 2026-12-22). The user may have
+/// turned to another window, which the server has yet to hear of.
+@Test func anActiveWindowSaidAgainIsNoNews() {
+    let notepad = Told(model([window(1), window(2)]))
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    notepad.state.followedServer()
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.state.windowToActivate == nil)
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.state.windowToActivate == nil)
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    #expect(notepad.state.windowToActivate == 2)
+
+    // It counts once more when the window with the keyboard closes, and AppKit picks another.
+    notepad.state.followedServer()
+    notepad.state.keyWindowClosed()
+    #expect(notepad.state.windowToActivate == 2)
+}
+
+@Test func theServerIsToldOfAWindowTheUserTurnsTo() {
+    let notepad = Told(model([window(1), window(2)]))
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    notepad.state.followedServer()
+    // It sees a click in the window itself.
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: true) } == false)
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) } == false)
+}
+
+/// Two switches in a row, as with Command-`, and the server's answers to both: the first must not
+/// take the user back.
+@Test func anAnswerToAnEarlierSwitchDoesNotUndoTheNext() {
+    let notepad = Told(model([window(1), window(2), window(3)]))
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    notepad.state.followedServer()
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
+    #expect(notepad.asked { $0.windowBecameKey(3, byClick: false) })
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    #expect(notepad.state.windowToActivate == nil)
+    notepad.state.apply(.activeWindowChanged(id: 3))
+    #expect(notepad.state.windowToActivate == 3)
+}
+
+/// The window the user turns to has a dialog open, which the server activates in its place.
+@Test func theServerCanAnswerWithAnotherWindow() {
+    let notepad = Told(model([window(1), window(2), window(3, owner: 2, style: Style.dialog)]))
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
+    notepad.state.apply(.activeWindowChanged(id: 3))
+    #expect(notepad.state.windowToActivate == 3)
+}
+
+@Test func aMenuLeavesTheKeyboardWithItsWindow() {
+    let notepad = Told(model([window(1), window(2, owner: 1, style: Style.menu), window(3, owner: 2, style: Style.menu)]))
+    notepad.state.apply(.activeWindowChanged(id: 3))
+    #expect(notepad.state.windowToActivate == 1)
+    // Nothing to tell the server: that would close the menu.
+    #expect(notepad.asked { $0.windowBecameKey(1, byClick: false) } == false)
+}
+
+@Test func theActiveWindowIsDeactivatedAsTheKeyboardLeaves() {
+    let notepad = Told(model([window(1), window(2)]))
+    #expect(notepad.asked { $0.keyboardLeft() } == nil)
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.asked { $0.keyboardLeft() } == 1)
+    #expect(notepad.asked { $0.keyboardLeft() } == nil)
+    // Coming back to it is a switch.
+    #expect(notepad.asked { $0.windowBecameKey(1, byClick: false) })
+    #expect(notepad.asked { $0.keyboardLeft() } == 1)
+
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    notepad.state.apply(.windowDeleted(id: 2))
+    #expect(notepad.asked { $0.keyboardLeft() } == nil)
+}
+
+// MARK: - Minimizing
+
+@Test func minimizingGoesBothWaysOnce() {
+    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    #expect(notepad.asked { $0.comesIn() } == false)
+    // The server minimizes the window; AppKit then says it is.
+    #expect(notepad.asked { $0.serverSays(true, isIn: true) })
+    #expect(notepad.asked { $0.windowChanged(to: true) } == false)
+    // The user restores it from the Dock; the server says a title before it hears of that.
+    #expect(notepad.asked { $0.windowChanged(to: false) })
+    #expect(notepad.asked { $0.serverSays(true, isIn: true) } == false)
+    // Its answer changes nothing more here.
+    #expect(notepad.asked { $0.serverSays(false, isIn: true) } == false)
+    // The user can minimize it again right away.
+    #expect(notepad.asked { $0.windowChanged(to: true) })
+}
+
+/// AppKit reports both only after its animations, when the server has long changed its mind. Told of
+/// them, the server would minimize the window and restore it again.
+@Test func aWindowTheServerMinimizesAndRestoresAtOnceIsNoNewsToIt() {
+    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    #expect(notepad.asked { $0.serverSays(true, isIn: true) })
+    #expect(notepad.asked { $0.serverSays(false, isIn: true) })
+    #expect(notepad.asked { $0.windowChanged(to: true) } == false)
+    #expect(notepad.asked { $0.windowChanged(to: false) } == false)
+
+    #expect(notepad.asked { $0.windowChanged(to: true) })
+}
+
+/// AppKit takes a window that is ordered on its way to the Dock out of it again.
+@Test func aWindowOnItsWayToTheDockOrBackIsLeftAlone() {
+    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    #expect(notepad.state.isOnScreen)
+    #expect(notepad.asked { $0.serverSays(true, isIn: true) })
+    #expect(notepad.state.isOnScreen == false)
+    #expect(notepad.asked { $0.serverSays(false, isIn: true) })
+    #expect(notepad.state.isOnScreen == false)
+    #expect(notepad.asked { $0.windowChanged(to: true) } == false)
+    #expect(notepad.state.isOnScreen == false)
+    #expect(notepad.asked { $0.windowChanged(to: false) } == false)
+    #expect(notepad.state.isOnScreen)
+}
+
+@Test func aWindowMinimizedBeforeItComesInGoesToTheDock() {
+    let notepad = Told(RemoteAppMinimizing(isMinimized: true))
+    #expect(notepad.asked { $0.comesIn() })
+    #expect(notepad.asked { $0.serverSays(false, isIn: true) })
+    #expect(notepad.asked { $0.windowChanged(to: true) } == false)
+    #expect(notepad.asked { $0.windowChanged(to: false) } == false)
+
+    // Restored before that, it comes in as any other.
+    let other = Told(RemoteAppMinimizing(isMinimized: true))
+    #expect(other.asked { $0.serverSays(false, isIn: false) } == false)
+    #expect(other.asked { $0.comesIn() } == false)
+}
+
+@Test func restoringAWindowJustMinimizedHereReachesTheServer() {
+    let notepad = Told(RemoteAppMinimizing(isMinimized: false))
+    #expect(notepad.asked { $0.windowChanged(to: true) })
+    #expect(notepad.asked { $0.windowChanged(to: false) })
+    // Its answers, in turn, end where the user did.
+    #expect(notepad.asked { $0.serverSays(true, isIn: true) })
+    #expect(notepad.asked { $0.serverSays(false, isIn: true) })
+}
+
+// MARK: - The window with the desktop
+
+@Test func theDesktopShowsWhileThereIsNoWindowToShow() {
+    var notepad = RemoteAppWindowModel(untitledWindowTitle: "Notepad")
+    func shows(_ isShown: Bool, visible: Bool, requested: Bool = false) -> Bool {
+        notepad.showsDesktop(isShown: isShown, hasVisibleWindow: visible, isRequested: requested)
+    }
+    // Before the first window, such as at the logon screen of a server without NLA.
+    #expect(shows(true, visible: false))
+    #expect(notepad.isFinished == false)
+    notepad.apply(.desktopMonitoringChanged(isMonitored: true))
+    notepad.apply(.windowCreated(window(1)))
+    // Created, and shown once it has a picture.
+    #expect(shows(true, visible: false))
+    #expect(shows(true, visible: true) == false)
+    #expect(shows(false, visible: true, requested: true))
+
+    // Locked: the server deletes every window, and the user has to unlock the desktop.
+    notepad.apply(.windowDeleted(id: 1))
+    notepad.apply(.desktopMonitoringChanged(isMonitored: false))
+    #expect(shows(false, visible: false))
+    #expect(notepad.isFinished == false)
+    notepad.apply(.desktopMonitoringChanged(isMonitored: true))
+    notepad.apply(.windowCreated(window(1)))
+    #expect(shows(true, visible: true) == false)
+
+    // Between a splash screen and the main window, or once the last one has closed.
+    notepad.apply(.windowDeleted(id: 1))
+    #expect(shows(false, visible: false) == false)
+    #expect(notepad.isFinished)
+}
+
+@Test func aSessionWithoutAWindowYetIsNotFinished() {
+    var notepad = model([window(1, size: (0, 0)), window(2, state: .hidden)])
+    #expect(notepad.isFinished == false)
+    notepad.apply(.windowUpdated(window(2, state: .minimized)))
+    #expect(notepad.hadWindow)
+    #expect(notepad.isFinished == false)
+    notepad.apply(.windowUpdated(window(2, state: .hidden)))
+    #expect(notepad.isFinished)
+}

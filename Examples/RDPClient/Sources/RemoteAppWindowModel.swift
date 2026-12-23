@@ -1,0 +1,350 @@
+import Foundation
+import RDPKit
+
+/// What the Mac shows for one remote window: the decisions of `RemoteAppWindowModel`.
+struct RemoteAppWindowPresentation: Equatable {
+    var title: String
+    /// The remote window it belongs to and stays in front of, as a dialog or a menu does.
+    var parentID: UInt32?
+    /// A menu or a tooltip: the keyboard stays with the window it belongs to.
+    var isPopup: Bool
+    /// Whether the Window menu lists it, and with it the Dock icon's menu.
+    var isListed: Bool
+    var isMinimized: Bool
+}
+
+/// The windows of a RemoteApp session as its server tells of them, and what follows for the Mac:
+/// which of them get an `NSWindow` and of what kind, their order, and which one has the keyboard.
+/// It decides and touches no window, `RemoteAppWindowsController` does.
+struct RemoteAppWindowModel {
+    /// The title of a window that has none, as most have for a moment at first.
+    var untitledWindowTitle: String
+    private(set) var windows: [UInt32: RDPRemoteAppWindow] = [:]
+    /// The server's windows from front to back, with ones it never sent.
+    private(set) var order: [UInt32] = []
+    /// Nil until the server says.
+    private(set) var isDesktopMonitored: Bool?
+    /// Whether there has been a window to show.
+    private(set) var hadWindow = false
+    private(set) var focus = RemoteAppFocus()
+
+    init(untitledWindowTitle: String) {
+        self.untitledWindowTitle = untitledWindowTitle
+    }
+
+    mutating func apply(_ event: RDPRemoteAppEvent) {
+        switch event {
+        case let .windowCreated(window), let .windowUpdated(window):
+            windows[window.id] = window
+            hadWindow = hadWindow || isShown(window)
+        case let .windowDeleted(id):
+            windows[id] = nil
+        case let .windowOrderChanged(order):
+            self.order = order
+        case let .activeWindowChanged(id):
+            focus.serverActivated(id)
+        case let .desktopMonitoringChanged(isMonitored):
+            isDesktopMonitored = isMonitored
+        default:
+            break
+        }
+    }
+
+    /// The windows that get an `NSWindow`. The others are hidden, or of no size, as two of Windows'
+    /// own are in every session.
+    var presentations: [UInt32: RemoteAppWindowPresentation] {
+        windows.filter { isShown($0.value) }.mapValues(presentation(of:))
+    }
+
+    private func isShown(_ window: RDPRemoteAppWindow) -> Bool {
+        window.showState != .hidden && !window.isCloaked && window.size.width > 0 && window.size.height > 0
+    }
+
+    private func presentation(of window: RDPRemoteAppWindow) -> RemoteAppWindowPresentation {
+        let parentID = parentID(of: window)
+        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return RemoteAppWindowPresentation(
+            title: title.isEmpty ? untitledWindowTitle : title,
+            parentID: parentID,
+            isPopup: parentID != nil && isPopup(window),
+            // Windows says of dialogs and menus too that they have a taskbar button.
+            isListed: window.hasTaskbarButton && parentID == nil
+                && window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) == 0,
+            isMinimized: window.showState == .minimized
+        )
+    }
+
+    /// The nearest owner that shows. One the server never sends, as those of xrdp's main windows,
+    /// or that is hidden, as some programs' main windows have, leaves a window on its own; so do
+    /// owners that own each other.
+    private func parentID(of window: RDPRemoteAppWindow) -> UInt32? {
+        guard let parentID = shownOwnerID(of: window) else {
+            return nil
+        }
+        var visited: Set<UInt32> = []
+        var ancestorID: UInt32? = parentID
+        while let id = ancestorID, visited.insert(id).inserted {
+            guard id != window.id else {
+                return nil
+            }
+            ancestorID = windows[id].flatMap(shownOwnerID(of:))
+        }
+        return parentID
+    }
+
+    private func shownOwnerID(of window: RDPRemoteAppWindow) -> UInt32? {
+        var visited: Set<UInt32> = [window.id]
+        var ownerID = window.ownerID
+        while let id = ownerID, visited.insert(id).inserted, let owner = windows[id] {
+            guard !isShown(owner) else {
+                return id
+            }
+            ownerID = owner.ownerID
+        }
+        return nil
+    }
+
+    private func isPopup(_ window: RDPRemoteAppWindow) -> Bool {
+        if window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) != 0 {
+            return true
+        }
+        // A dialog can be a popup window too, but has a system menu.
+        return window.style & WindowStyle.popup != 0
+            && window.style & (WindowStyle.systemMenu | WindowStyle.resizable) == 0
+    }
+
+    // MARK: - Focus
+
+    /// The window that takes the keyboard while the server has `id` active: that window, or the one
+    /// its menu belongs to. Nil when it does not show.
+    func keyboardWindowID(for id: UInt32?) -> UInt32? {
+        let presentations = presentations
+        // Parents have no cycles.
+        var next = id
+        while let id = next {
+            guard let presentation = presentations[id] else {
+                return nil
+            }
+            guard presentation.isPopup else {
+                return id
+            }
+            next = presentation.parentID
+        }
+        return nil
+    }
+
+    /// The user turned to a window here. Returns whether to tell the server, which sees a click by
+    /// itself: activating the window again after that could close the menu the click opened.
+    mutating func windowBecameKey(_ id: UInt32, byClick: Bool) -> Bool {
+        focus.userActivated(id, activeWindowID: keyboardWindowID(for: focus.activeWindowID), byClick: byClick)
+    }
+
+    /// The keyboard went to a window that is none of the session's. Returns the remote window to
+    /// deactivate.
+    mutating func keyboardLeft() -> UInt32? {
+        focus.keyboardLeft().flatMap { windows[$0] == nil ? nil : $0 }
+    }
+
+    /// The window the server activated last, for the Mac to bring to the front as soon as it shows;
+    /// nil once `followedServer()`, or when the user turned to another window since.
+    var windowToActivate: UInt32? {
+        keyboardWindowID(for: focus.windowToActivate)
+    }
+
+    mutating func followedServer() {
+        focus.followedServer()
+    }
+
+    /// The window with the keyboard went: the one the server has active is to get it.
+    mutating func keyWindowClosed() {
+        focus.followAgain()
+    }
+
+    // MARK: - Order
+
+    /// The windows to show, from back to front, but for each one the window it belongs to comes
+    /// before it: AppKit moves a window's dialogs along with it, so they are placed after it. One
+    /// the server has yet to put in its order is new, and in front.
+    var idsFromParents: [UInt32] {
+        let presentations = presentations
+        let places = places
+        var remaining = presentations.keys.sorted { (places[$0] ?? -1, $0) > (places[$1] ?? -1, $1) }
+        var ids: [UInt32] = []
+        while !remaining.isEmpty {
+            let next = remaining.filter { id in
+                presentations[id]?.parentID.map { !remaining.contains($0) } ?? true
+            }
+            ids += next
+            remaining.removeAll(where: next.contains)
+        }
+        return ids
+    }
+
+    /// Each window's place in the order, from the front.
+    private var places: [UInt32: Int] {
+        Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// How to bring `shown`, the session's windows on the Mac from front to back, into the server's
+    /// order: each window to put right behind another, in turn. Clicks land where the server has the
+    /// windows, so what the user sees in front has to be in front there. The first window stays, so
+    /// none comes in front of another app's. Windows the server says nothing of stay out of it, and
+    /// so does a switch of the user's own that the server has not answered yet.
+    func reordering(of shown: [UInt32]) -> [(id: UInt32, behind: UInt32)] {
+        let places = places
+        let current = shown.filter { places[$0] != nil }
+        let wanted = current.sorted { (places[$0] ?? 0) < (places[$1] ?? 0) }
+        guard wanted != current, focus.isAnswered(byFrontWindow: wanted.first) else {
+            return []
+        }
+        return zip(wanted.dropFirst(), wanted).map { (id: $0, behind: $1) }
+    }
+
+    // MARK: - The window with the desktop
+
+    /// Whether the session window shows, with the desktop's picture and the connection's status.
+    /// It does until the first window, and while the server waits for the user at its logon or lock
+    /// screen or an administrator prompt, when there are no windows. Once windows showed it stays
+    /// away between two of them, as between a program's splash screen and its main window.
+    ///
+    /// `isRequested` is whether the user asked for it beside the program's windows.
+    func showsDesktop(isShown: Bool, hasVisibleWindow: Bool, isRequested: Bool) -> Bool {
+        if isDesktopMonitored == false || isRequested {
+            return true
+        }
+        return isShown && !hasVisibleWindow
+    }
+
+    /// Whether the last window has closed. RDPClient shows no notification icons, so it does not
+    /// wait for a program that has only one of those left.
+    var isFinished: Bool {
+        hadWindow && isDesktopMonitored != false && presentations.isEmpty
+    }
+}
+
+/// Which of the session's windows is active, as the server and the Mac tell each other. Either can
+/// switch at any time, and the server's answer to a switch comes after the user may have made the
+/// next one: going back to it would have the two undo each other.
+struct RemoteAppFocus {
+    /// The window the server has active.
+    private(set) var activeWindowID: UInt32?
+    /// The windows the server was told to activate and has not answered for.
+    private var requestedWindowIDs: [UInt32] = []
+    fileprivate private(set) var windowToActivate: UInt32?
+
+    mutating func serverActivated(_ id: UInt32?) {
+        // Windows repeats it with every change of its windows: nothing new.
+        guard id != activeWindowID || id.map(requestedWindowIDs.contains) == true else {
+            return
+        }
+        activeWindowID = id
+        if let id, let answered = requestedWindowIDs.firstIndex(of: id) {
+            requestedWindowIDs.removeSubrange(...answered)
+        } else {
+            // The server's own choice, such as a dialog in front of the window asked for.
+            requestedWindowIDs = []
+        }
+        windowToActivate = requestedWindowIDs.isEmpty ? id : nil
+    }
+
+    /// `activeWindowID` is the one that takes the keyboard for the server's active window.
+    fileprivate mutating func userActivated(_ id: UInt32, activeWindowID: UInt32?, byClick: Bool) -> Bool {
+        windowToActivate = nil
+        guard !byClick, id != (requestedWindowIDs.last ?? activeWindowID) else {
+            return false
+        }
+        requestedWindowIDs.append(id)
+        return true
+    }
+
+    fileprivate mutating func keyboardLeft() -> UInt32? {
+        let id = requestedWindowIDs.last ?? activeWindowID
+        self = RemoteAppFocus()
+        return id
+    }
+
+    fileprivate mutating func followedServer() {
+        windowToActivate = nil
+    }
+
+    fileprivate mutating func followAgain() {
+        windowToActivate = activeWindowID
+    }
+
+    fileprivate func isAnswered(byFrontWindow id: UInt32?) -> Bool {
+        requestedWindowIDs.isEmpty || requestedWindowIDs.last == id
+    }
+}
+
+/// Whether a remote window is minimized, as the server and the Mac tell each other.
+struct RemoteAppMinimizing {
+    /// What the server said last.
+    private(set) var isMinimized: Bool
+    /// Whether the window here is in the Dock, or will be once AppKit has done all it was asked.
+    private(set) var isInDock = false
+    /// What AppKit was asked to do with the window and has yet to report, in turn. Its animations
+    /// take a second, in which the server can change its mind: Windows can say "minimized" and
+    /// "normal" within 10 ms (observed live).
+    private var unreported: [Bool] = []
+
+    init(isMinimized: Bool) {
+        self.isMinimized = isMinimized
+    }
+
+    /// Whether the window is on the screen to stay. Ordering one that is on its way to the Dock keeps
+    /// it out of there.
+    var isOnScreen: Bool {
+        !isInDock && unreported.isEmpty
+    }
+
+    /// Returns whether to minimize or restore the window here, if it is in. The server repeats its
+    /// state with every change of a title, so only a change of state counts: the user may just have
+    /// restored the window.
+    mutating func serverSays(_ isMinimized: Bool, isIn: Bool) -> Bool {
+        guard isMinimized != self.isMinimized else {
+            return false
+        }
+        self.isMinimized = isMinimized
+        return isIn && follow()
+    }
+
+    /// The window comes in. Returns whether to minimize it.
+    mutating func comesIn() -> Bool {
+        follow()
+    }
+
+    private mutating func follow() -> Bool {
+        guard isInDock != isMinimized else {
+            return false
+        }
+        isInDock = isMinimized
+        unreported.append(isMinimized)
+        return true
+    }
+
+    /// AppKit reports the window minimized or restored. Returns whether the user did it, for the
+    /// server to be told.
+    mutating func windowChanged(to isInDock: Bool) -> Bool {
+        if let reported = unreported.firstIndex(of: isInDock) {
+            unreported.removeSubrange(...reported)
+            return false
+        }
+        // AppKit skipped what it has not reported by now.
+        unreported = []
+        guard isInDock != self.isInDock else {
+            return false
+        }
+        self.isInDock = isInDock
+        return true
+    }
+}
+
+/// The Win32 window styles that tell windows apart (Window Styles and Extended Window Styles in the
+/// Windows API). The shell gives tool windows and ones that are never activated no taskbar button.
+private enum WindowStyle {
+    static let popup: UInt32 = 0x8000_0000
+    static let systemMenu: UInt32 = 0x0008_0000
+    static let resizable: UInt32 = 0x0004_0000
+    static let toolWindow: UInt32 = 0x0000_0080
+    static let noActivate: UInt32 = 0x0800_0000
+}
