@@ -393,6 +393,17 @@ private func shownPixel(_ x: CGFloat, _ y: CGFloat, of size: CGSize, in view: RD
         #expect(try shownPixel(0, CGFloat(height), of: surface, in: view).isShown == false)
     }
 
+    // The picture from before the window grew keeps its padding hidden too.
+    view.showRemoteAppWindow(viewport(windowX: 0, height: 100, in: view), isEnhanced: true)
+    var old = picture
+    old.frame = graphicsFrame(width: 160, height: 80)
+    old.frame.windowMapping = RDPGraphicsWindowMapping(windowID: 7, width: 160, height: 80, surfaceWidth: 256, surfaceHeight: 128)
+    view.present(old, id: 2)
+    #expect(try shownPixel(0, 0, of: surface, in: view).point == CGPoint(x: 0.5, y: 99.5))
+    #expect(try shownPixel(159, 79, of: surface, in: view).isShown)
+    #expect(try shownPixel(160, 0, of: surface, in: view).isShown == false)
+    #expect(try shownPixel(0, 80, of: surface, in: view).isShown == false)
+
     // The desktop's padding is cropped off as before.
     let desktop = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
     var shown = picture

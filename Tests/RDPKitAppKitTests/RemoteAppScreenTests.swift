@@ -205,6 +205,13 @@ func aRemoteAppWindowGoesWhereItsWindowWasMovedTo(pixelsPerPoint: CGFloat) {
     #expect(viewport.remotePoint(from: CGPoint(x: 10, y: 290)) == RDPRemotePoint(x: 220, y: 120))
 }
 
+/// At a scale such as 150 % dividing leaves an edge a hair past the point it is on, which must not
+/// make the `NSWindow` a point larger: from 28 to 134.67 points down, on 107 of them.
+@Test func aRemoteAppWindowsFrameIsNoLargerForRounding() {
+    let screen = RDPRemoteAppScreen(frame: CGRect(x: 0, y: 0, width: 1_000, height: 500), pixelsPerPoint: 1.5)
+    #expect(screen.frame(of: remoteWindow(x: 42, y: 42, width: 160, height: 160)) == CGRect(x: 28, y: 365, width: 107, height: 107))
+}
+
 @Test func aRemoteAppScreenTakesAnyNumber() {
     let window = remoteWindow(x: 100, y: 50, width: 200, height: 100)
     for scale in [CGFloat(0), -2, .nan, .infinity] {
