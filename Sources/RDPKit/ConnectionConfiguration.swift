@@ -450,8 +450,7 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
         if audioPlaybackEnabled || !sharedDrives.isEmpty {
             channels.append(.rdpdr)
             // Windows 11 sends nothing on rdpdr unless rdpsnd is joined too (FreeRDP joins
-            // a "fake" rdpsnd for drives). With audio off, INFO_NOAUDIOPLAYBACK keeps the
-            // server from sending audio on it.
+            // a "fake" rdpsnd for drives). With audio off, RDPKit answers nothing on it.
             channels.append(.rdpsnd)
         } else if remoteApp != nil {
             // Beside the clipboard, which can be off here or on the server, one of the two channels

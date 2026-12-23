@@ -104,6 +104,8 @@ final class MockKRDPServer: LoopbackTestServer {
         /// Answer the request for `remoteClipboardText` with a response the client cannot read.
         var brokenRemoteClipboardText: MockKRDPBrokenClipboardResponse?
         var audioEnabled = false
+        /// Offer audio on the rdpsnd channel, and send some to a client that answers.
+        var staticAudio = false
         var waitForCompatibilityTraffic = false
         var requireBitmapCodecsCapability = false
         /// Serve a certificate whose key usage allows keyEncipherment but not digitalSignature.
@@ -1570,6 +1572,12 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
         case MockKRDPConstants.clipboardChannelID where clipboardEnabled:
             try handleClipboard(completeStaticChannelPDU(request), context: context)
             return true
+        case MockKRDPConstants.audioChannelID where options.staticAudio:
+            let pdu = try RDPAudioPDU.parse(from: completeStaticChannelPDU(request).payload)
+            transcript.withLock { $0.audioClientMessages.append(.summarize(pdu)) }
+            if pdu.header.messageType == RDPAudioMessageType.formats {
+                write(MockKRDPFixtures.staticAudioWave2(), context: context)
+            }
         case MockKRDPConstants.deviceRedirectionChannelID where options.audioEnabled:
             let pdu = try RDPDeviceRedirectionPDU.parse(from: completeStaticChannelPDU(request).payload)
             transcript.withLock { $0.deviceRedirectionClientMessages.append(pdu.typeName) }
@@ -1858,6 +1866,9 @@ private final class MockKRDPServerHandler: ChannelInboundHandler {
             write(MockKRDPFixtures.deviceRedirectionServerAnnounce(), context: context)
             write(MockKRDPFixtures.deviceRedirectionServerCapability(), context: context)
             write(MockKRDPFixtures.deviceRedirectionUserLoggedOn(), context: context)
+        }
+        if options.staticAudio {
+            write(MockKRDPFixtures.staticAudioFormats(), context: context)
         }
         switch options.finalizationBehavior {
         case .setErrorInfoLogoffThenDeactivateAfterFontMap:
@@ -2915,6 +2926,14 @@ private enum MockKRDPFixtures {
     }
 
     static func audioWave2() -> Data {
+        dynamicPacket(audioWave2PDU(), channelID: MockKRDPConstants.audioDynamicChannelID)
+    }
+
+    static func staticAudioWave2() -> Data {
+        staticVirtualChannelPacket(audioWave2PDU(), channelID: MockKRDPConstants.audioChannelID)
+    }
+
+    private static func audioWave2PDU() -> Data {
         var payload = Data()
         payload.appendLittleEndianUInt16(0x2233)
         payload.appendLittleEndianUInt16(0)
@@ -2922,10 +2941,7 @@ private enum MockKRDPFixtures {
         payload.append(Data(repeating: 0, count: 3))
         payload.appendLittleEndianUInt32(0x0102_0304)
         payload.append(Data([0x11, 0x22, 0x33, 0x44]))
-        return dynamicPacket(
-            RDPAudioPDU(messageType: RDPAudioMessageType.wave2, payload: payload).encoded(),
-            channelID: MockKRDPConstants.audioDynamicChannelID
-        )
+        return RDPAudioPDU(messageType: RDPAudioMessageType.wave2, payload: payload).encoded()
     }
 
     static func deviceRedirectionServerAnnounce() -> Data {

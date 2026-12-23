@@ -80,6 +80,11 @@
   answer is reported as `connectionLost`. It was
   `credSSPClosedAfterCredentials`, which says they may be wrong. So is
   one that went away during the TLS handshake, which was reported as `tls`.
+- With `sharedDrives` set and `audioPlaybackEnabled` off, xrdp's sound no
+  longer reaches `onAudioSample`. Drives need the rdpsnd channel joined, as
+  Windows wants it for them, and RDPKit answered the audio formats offered
+  there; xrdp sends audio to any client that does, though the client's logon
+  says it plays none. RDPKit now answers them only with audio on.
 
 ### Additions
 

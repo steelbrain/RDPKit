@@ -3057,6 +3057,27 @@ struct MockKRDPServerTests {
         #expect(run.transcript.deviceRedirectionClientMessages.last == "rdpdr-device-list-announce")
     }
 
+    /// xrdp sends audio to a client that answers its formats, whatever its Client Info PDU says:
+    /// with audio off, the rdpsnd channel that shared drives join goes unanswered.
+    @Test(arguments: [true, false])
+    func rdpsndIsAnsweredOnlyWithAudioOn(isAudioOn: Bool) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("rdpkit-drive-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let run = try runMock(.init(audioEnabled: true, staticAudio: true)) {
+            $0.audioPlaybackEnabled = isAudioOn
+            $0.sharedDrives = [RDPSharedDrive(name: "Drive", url: folder)]
+        }
+
+        #expect(run.report.status == "success")
+        #expect(run.report.mcsStaticChannels?.map(\.name) == ["drdynvc", "rdpdr", "rdpsnd"])
+        #expect(run.report.rdpAudioChannelID == (isAudioOn ? 1009 : nil))
+        #expect(run.transcript.audioClientMessages.isEmpty != isAudioOn)
+        #expect((run.report.rdpAudioMessages ?? []).isEmpty != isAudioOn)
+        // The drives are there either way.
+        #expect(run.transcript.deviceRedirectionClientMessages.contains("rdpdr-client-name"))
+    }
+
     /// The traffic a Windows server sees once a session is up: input, clipboard
     /// both ways, display control, device redirection and audio. The mock
     /// sends the first frame only after all of it arrived.
