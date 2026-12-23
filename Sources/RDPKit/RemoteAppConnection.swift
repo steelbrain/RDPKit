@@ -439,11 +439,11 @@ extension RDPClientConnection {
     }
 
     /// A session whose program could not start has nothing to show, unless it was there before
-    /// with other windows, or the app launched another program. Windows Server 2025 refuses a launch
-    /// into a session joined up to 4 seconds before it lists the windows there (observed live). The
-    /// server need not say when it has sent them: Weston's ARC_COMPLETED stays in its buffer until a
-    /// window opens. Nor need it answer the other launch. A window that shows can be the shell's, as
-    /// for ``launchIfDue(isListComplete:isWaitOver:wasRefused:now:)``.
+    /// with other windows, or the app launched another program. In a session joined, Windows Server
+    /// 2025 can refuse the launch before it lists the windows there (observed live). The server need
+    /// not say when it has sent them: Weston's ARC_COMPLETED stays in its buffer until a window opens.
+    /// Nor need it answer the other launch. A window that shows can be the shell's, as for
+    /// ``launchIfDue(isListComplete:isWaitOver:wasRefused:now:)``.
     private func endAfterFailedLaunch(
         isListComplete: Bool = false,
         isWaitOver: Bool = false,
