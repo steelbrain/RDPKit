@@ -1,6 +1,20 @@
 import CoreGraphics
 import Foundation
 
+extension RDPRemoteAppWindow {
+    /// The window with its ``resizeMargins``, from the primary monitor's top-left corner: what an
+    /// app's own window has to cover to take the mouse in them too. Windows takes a drag that
+    /// resizes the window almost only there.
+    public var frameWithResizeMargins: CGRect {
+        CGRect(
+            x: CGFloat(origin.x) - CGFloat(resizeMargins.left),
+            y: CGFloat(origin.y) - CGFloat(resizeMargins.top),
+            width: CGFloat(resizeMargins.left) + CGFloat(size.width) + CGFloat(resizeMargins.right),
+            height: CGFloat(resizeMargins.top) + CGFloat(size.height) + CGFloat(resizeMargins.bottom)
+        )
+    }
+}
+
 /// Where a view shows one RemoteApp window, all of it, aspect-fit and centred, and which pixels of
 /// the server's desktop the view's points are, as mouse input goes in the desktop's coordinates.
 /// Make a new one with each ``RDPRemoteAppEvent/windowUpdated(_:)``.
@@ -16,6 +30,9 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
     /// The window's top-left corner, in pixels from the desktop's, which can lie outside it.
     public var windowOrigin: RDPRemoteAppPoint
     public var windowSize: RDPRemoteAppSize
+    /// The strips around the window that ``bounds`` has room for and that take the mouse too:
+    /// ``RDPRemoteAppWindow/resizeMargins``, or none.
+    public var resizeMargins: RDPRemoteAppWindow.ResizeMargins
     /// ``RDPRemoteAppWindow/visibleRegion``, in pixels from ``windowOrigin``.
     public var visibleRegion: [RDPRemoteAppRect]
     /// The size of the server's desktop, all its monitors together.
@@ -29,13 +46,20 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
     /// `desktopSize` is that of ``RDPGraphicsFrameSnapshot/graphicsOutputRect``, or of a desktop
     /// picture. `monitors` are the ones the server laid out (``RDPGraphicsFrameSnapshot/monitors``):
     /// a window's place counts from the primary one, which others can lie left of or above.
+    ///
+    /// With `includesResizeMargins`, `bounds` show the window with its
+    /// ``RDPRemoteAppWindow/resizeMargins`` around it, as in a view of the proportions of
+    /// ``RDPRemoteAppWindow/frameWithResizeMargins``, and points in them map to the desktop as the
+    /// window's do. Without it `bounds` show the window alone, and its edges cannot be dragged on
+    /// Windows.
     public init(
         window: RDPRemoteAppWindow,
         desktopSize: CGSize,
         monitors: [RDPRemoteMonitor] = [],
         bounds: CGRect,
         coordinateOrigin: RDPLocalCoordinateOrigin,
-        backingScaleFactor: CGFloat? = nil
+        backingScaleFactor: CGFloat? = nil,
+        includesResizeMargins: Bool = false
     ) {
         windowID = window.id
         let primary = monitors.first(where: \.isPrimary)?.rect
@@ -44,6 +68,7 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
             y: Int32(clamping: Int64(window.origin.y) + Int64(primary?.top ?? 0))
         )
         windowSize = window.size
+        resizeMargins = includesResizeMargins ? window.resizeMargins : RDPRemoteAppWindow.ResizeMargins()
         visibleRegion = window.visibleRegion
         self.desktopSize = desktopSize
         self.bounds = bounds
@@ -51,10 +76,25 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
         self.backingScaleFactor = backingScaleFactor
     }
 
-    /// Where the view draws the window: aspect-fit and centred in ``bounds``, on a whole screen
-    /// pixel when ``backingScaleFactor`` is set.
+    /// Where the view draws the window: aspect-fit and centred in ``bounds``, or, with
+    /// ``resizeMargins``, inside them. On a whole screen pixel when ``backingScaleFactor`` is set
+    /// and the margins are whole pixels there.
     public var contentRect: CGRect {
-        windowViewport.contentRect
+        let frame = frameViewport.contentRect
+        guard windowSize.width > 0, windowSize.height > 0, frame.isEmpty == false else {
+            return .zero
+        }
+        guard resizeMargins != RDPRemoteAppWindow.ResizeMargins() else {
+            return frame
+        }
+        let scale = frame.width / frameSize.width
+        let marginAtMinY = coordinateOrigin == .topLeft ? resizeMargins.top : resizeMargins.bottom
+        return CGRect(
+            x: frame.minX + CGFloat(resizeMargins.left) * scale,
+            y: frame.minY + CGFloat(marginAtMinY) * scale,
+            width: CGFloat(windowSize.width) * scale,
+            height: CGFloat(windowSize.height) * scale
+        )
     }
 
     /// Where the desktop's whole picture goes for the window's part of it to lie in
@@ -88,16 +128,16 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
         }
     }
 
-    /// The desktop's pixel under a point of the window, or nil outside the window and where it
-    /// lies off the desktop. ``contentRect``'s edges count as those of
+    /// The desktop's pixel under a point of the window or its ``resizeMargins``, or nil outside
+    /// them and where they lie off the desktop. The edges count as those of
     /// ``RDPRemoteDisplayViewport/remotePoint(from:contentRect:)`` do.
     public func remotePoint(from localPoint: CGPoint) -> RDPRemotePoint? {
-        guard let pixel = windowViewport.remotePoint(from: localPoint) else {
+        guard windowSize.width > 0, windowSize.height > 0, let pixel = frameViewport.remotePoint(from: localPoint) else {
             return nil
         }
         let point = CGPoint(
-            x: CGFloat(windowOrigin.x) + CGFloat(pixel.x),
-            y: CGFloat(windowOrigin.y) + CGFloat(pixel.y)
+            x: CGFloat(windowOrigin.x) - CGFloat(resizeMargins.left) + CGFloat(pixel.x),
+            y: CGFloat(windowOrigin.y) - CGFloat(resizeMargins.top) + CGFloat(pixel.y)
         )
         guard let desktopRect, desktopRect.contains(point) else {
             return nil
@@ -119,10 +159,18 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
         ).nearestRemotePoint(from: localPoint, contentRect: contentRect(ofDesktopRect: desktopRect))
     }
 
-    /// The window alone, as if it were the whole desktop.
-    private var windowViewport: RDPRemoteDisplayViewport {
+    /// The size of the window with its ``resizeMargins``.
+    private var frameSize: CGSize {
+        CGSize(
+            width: CGFloat(resizeMargins.left) + CGFloat(windowSize.width) + CGFloat(resizeMargins.right),
+            height: CGFloat(resizeMargins.top) + CGFloat(windowSize.height) + CGFloat(resizeMargins.bottom)
+        )
+    }
+
+    /// The window with its margins, as if it were the whole desktop.
+    private var frameViewport: RDPRemoteDisplayViewport {
         RDPRemoteDisplayViewport(
-            remotePixelSize: CGSize(width: Int(windowSize.width), height: Int(windowSize.height)),
+            remotePixelSize: frameSize,
             bounds: bounds,
             coordinateOrigin: coordinateOrigin,
             backingScaleFactor: backingScaleFactor

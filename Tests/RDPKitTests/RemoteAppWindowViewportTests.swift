@@ -104,6 +104,48 @@ func remoteAppWindowViewportMapsPointsToTheDesktop(origin: RDPLocalCoordinateOri
     #expect(viewport.nearestRemotePoint(from: CGPoint(x: 110, y: 70)) == RDPRemotePoint(x: 200, y: 120))
 }
 
+/// With room for the strips around a window that take the mouse, the window lies inside them, and
+/// points in them map to the desktop's pixels there.
+@Test(arguments: [RDPLocalCoordinateOrigin.topLeft, .bottomLeft])
+func remoteAppWindowViewportMapsTheWindowsResizeMargins(origin: RDPLocalCoordinateOrigin) {
+    var resizable = window(x: 100, y: 200, width: 200, height: 100)
+    resizable.resizeMargins = .init(left: 8, top: 2, right: 6, bottom: 10)
+    let bounds = CGRect(x: 0, y: 0, width: 107, height: 56)
+    func viewport(includesResizeMargins: Bool) -> RDPRemoteAppWindowViewport {
+        RDPRemoteAppWindowViewport(
+            window: resizable,
+            desktopSize: CGSize(width: 1_280, height: 720),
+            bounds: bounds,
+            coordinateOrigin: origin,
+            backingScaleFactor: 2,
+            includesResizeMargins: includesResizeMargins
+        )
+    }
+    func point(_ x: CGFloat, fromTop y: CGFloat) -> CGPoint {
+        CGPoint(x: x, y: origin == .topLeft ? y : 56 - y)
+    }
+
+    #expect(resizable.frameWithResizeMargins == CGRect(x: 92, y: 198, width: 214, height: 112))
+    let shown = viewport(includesResizeMargins: true)
+    #expect(shown.contentRect == CGRect(x: 4, y: origin == .topLeft ? 1 : 5, width: 100, height: 50))
+    #expect(shown.visibleContentRects == [shown.contentRect])
+    #expect(shown.remotePoint(from: point(0, fromTop: 0)) == RDPRemotePoint(x: 92, y: 198))
+    #expect(shown.remotePoint(from: point(4, fromTop: 1)) == RDPRemotePoint(x: 100, y: 200))
+    #expect(shown.remotePoint(from: point(106.5, fromTop: 55.5)) == RDPRemotePoint(x: 305, y: 309))
+    #expect(shown.remotePoint(from: point(107, fromTop: 20)) == nil)
+    #expect(shown.nearestRemotePoint(from: point(117, fromTop: 66)) == RDPRemotePoint(x: 326, y: 330))
+
+    // Without it the view is the window's alone.
+    #expect(viewport(includesResizeMargins: false).remotePoint(from: point(4, fromTop: 28))?.x == 107)
+
+    // A window with nothing but margins shows nothing.
+    resizable.size.width = 0
+    let empty = viewport(includesResizeMargins: true)
+    #expect(empty.contentRect == .zero)
+    #expect(empty.desktopContentRect == .zero)
+    #expect(empty.remotePoint(from: point(2, fromTop: 28)) == nil)
+}
+
 /// Nothing of a window that lies off the desktop, or has no size yet, is on the desktop's picture.
 @Test func remoteAppWindowViewportShowsNothingOfAWindowOffTheDesktop() {
     let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)

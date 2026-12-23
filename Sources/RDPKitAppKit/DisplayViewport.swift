@@ -39,8 +39,19 @@ extension RDPRemoteAppWindowViewport {
     /// Where `view`, which fills its window, shows `window` of the desktop `layout` describes; nil
     /// for a layout with no `graphicsOutputRect`, as from a server without the graphics channel,
     /// where the desktop is the size of its picture.
+    ///
+    /// With `includesResizeMargins` the view, and so the app's window, has room for the window's
+    /// `resizeMargins` around it, as `RDPRemoteAppWindow.frameWithResizeMargins` is, and takes the
+    /// mouse there for dragging its edges. Nothing is drawn in them, and macOS gives a click on a
+    /// clear pixel to the window behind unless the app has set its `NSWindow`'s
+    /// `ignoresMouseEvents` to false.
     @MainActor
-    public init?(window: RDPRemoteAppWindow, layout: RDPServerLayout, view: NSView) {
+    public init?(
+        window: RDPRemoteAppWindow,
+        layout: RDPServerLayout,
+        view: NSView,
+        includesResizeMargins: Bool = false
+    ) {
         guard let desktop = layout.graphicsOutputRect else {
             return nil
         }
@@ -50,7 +61,8 @@ extension RDPRemoteAppWindowViewport {
             monitors: layout.monitors,
             bounds: view.bounds,
             coordinateOrigin: .bottomLeft,
-            backingScaleFactor: view.window?.backingScaleFactor
+            backingScaleFactor: view.window?.backingScaleFactor,
+            includesResizeMargins: includesResizeMargins
         )
     }
 }

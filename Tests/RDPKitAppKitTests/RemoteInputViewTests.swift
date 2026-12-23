@@ -1731,6 +1731,52 @@ private let rightOptionFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierF
     #expect(RDPRemoteAppWindowViewport(window: window, layout: unknownDesktop, view: view) == nil)
 }
 
+/// Windows takes a drag that resizes a window in strips outside it, so a view with room for them
+/// sends what the mouse does there too.
+@MainActor
+@Test func aRemoteAppWindowsBordersTakeTheMouse() throws {
+    let view = RDPRemoteInputView(frame: CGRect(x: 0, y: 0, width: 214, height: 107))
+    let input = RecordedInput()
+    view.inputSession = input
+    var window = RDPRemoteAppWindow(id: 7)
+    window.origin = RDPRemoteAppPoint(x: 300, y: 200)
+    window.size = RDPRemoteAppSize(width: 200, height: 100)
+    window.resizeMargins = .init(left: 7, top: 0, right: 7, bottom: 7)
+    #expect(window.frameWithResizeMargins == CGRect(x: 293, y: 200, width: 214, height: 107))
+    let layout = RDPServerLayout(
+        monitors: [],
+        graphicsResetCount: 0,
+        graphicsOutputRect: RDPFrameRect(left: 0, top: 0, right: 640, bottom: 480)
+    )
+    let viewport = try #require(RDPRemoteAppWindowViewport(window: window, layout: layout, view: view, includesResizeMargins: true))
+    #expect(viewport.contentRect == CGRect(x: 7, y: 7, width: 200, height: 100))
+    view.pointMapping = viewport
+    func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(
+            with: type,
+            location: CGPoint(x: x, y: y),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+    }
+
+    try view.mouseMoved(with: mouse(.mouseMoved, x: 7, y: 107))
+    try view.mouseDown(with: mouse(.leftMouseDown, x: 210, y: 3))
+    try view.mouseDragged(with: mouse(.leftMouseDragged, x: 230, y: -17))
+    try view.mouseUp(with: mouse(.leftMouseUp, x: 230, y: -17))
+    #expect(input.events == [
+        .pointerMove(x: 300, y: 200),
+        .pointerButton(button: .left, isDown: true, x: 503, y: 304),
+        .pointerMove(x: 523, y: 324),
+        .pointerButton(button: .left, isDown: false, x: 523, y: 324),
+    ])
+}
+
 /// The server's layout says where the primary monitor is, which a window's place counts from, and
 /// the view's window how many pixels a point is, so the picture lies on whole ones.
 @MainActor
