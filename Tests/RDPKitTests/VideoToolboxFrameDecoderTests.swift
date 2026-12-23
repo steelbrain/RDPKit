@@ -118,6 +118,32 @@ import VideoToolbox
     #expect(CVPixelBufferGetWidth(next.imageBuffer) == 64)
 }
 
+/// So does a keyframe that VideoToolbox decodes in software, as it does pictures with a side under
+/// 64 pixels: its software decoder decodes nothing more in the session an update failed in.
+@Test(arguments: [32, 64])
+func videoToolboxFrameDecoderGoesOnWithAKeyframeAfterAFailedDecode(size: UInt16) throws {
+    let accessUnits = try encodeH264AnnexB(
+        frames: [(luma: 60, chroma: 128), (luma: 70, chroma: 128)],
+        width: Int(size),
+        height: Int(size),
+        usingSoftwareEncoder: true
+    )
+    let decoder = RDPVideoToolboxFrameDecoder()
+    func decode(_ accessUnit: Data) throws -> CVImageBuffer {
+        var frame = videoFrame(surfaceID: 1, videoCodec: .h264, encodedVideoData: accessUnit)
+        frame.destinationRect = RDPFrameRect(left: 0, top: 0, right: size, bottom: size)
+        return try decoder.decodeDetailed(frame).imageBuffer
+    }
+    _ = try decode(accessUnits[0])
+    #expect(throws: RDPVideoDecodeError.self) {
+        try decode(Data([0, 0, 0, 1, 0x41, 0xFF, 0x00, 0x13, 0x37, 0xFF, 0xEE, 0x12, 0x99]))
+    }
+
+    for accessUnit in accessUnits {
+        #expect(CVPixelBufferGetWidth(try decode(accessUnit)) == Int(size))
+    }
+}
+
 /// A copy within a video surface, as when Windows scrolls it, or alpha over its pixels holds no
 /// picture; rejecting one leaves the surface's AVC420 stream decoding, not waiting for a
 /// keyframe that Windows sends only when asked.

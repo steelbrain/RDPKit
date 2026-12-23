@@ -330,6 +330,10 @@ final class RDPVideoToolboxSequenceDecoder {
     private var formatDescription: CMVideoFormatDescription?
     private(set) var session: VTDecompressionSession?
     private var usesHardwareAcceleration: Bool?
+    /// Whether an update has failed in `session`. VideoToolbox's software decoder, which it takes for
+    /// pictures with a side under 64 pixels, decodes nothing after that, not even a keyframe, and
+    /// fails with -8969; its hardware decoder goes on (macOS 27, observed 2026-12-23).
+    private var hasFailed = false
     private let output = VideoToolboxDecodeOutput()
     /// With `preservesCodedSamples`, the width of the frames the H.264 encoder was given, which
     /// the coded pictures can exceed.
@@ -361,7 +365,9 @@ final class RDPVideoToolboxSequenceDecoder {
             throw RDPVideoDecodeError.emptySample
         }
         let parameterSetsChanged = updateParameterSets(sample.parameterSets)
-        if session == nil || parameterSetsChanged {
+        if session == nil || parameterSetsChanged
+            || (hasFailed && codec.holdsRandomAccessPicture(codec.nalUnitTypes(from: annexBData)))
+        {
             // x264 writes its version SEI next to the parameter sets of its first access unit.
             if codec == .h264, !encodedByKPipeWire {
                 encodedByKPipeWire = RDPAnnexB.identifiesKPipeWire(annexBData)
@@ -406,6 +412,8 @@ final class RDPVideoToolboxSequenceDecoder {
         )
         output.status = noErr
         output.imageBuffer = nil
+        let hadFailed = hasFailed
+        hasFailed = true
         defer {
             output.imageBuffer = nil
         }
@@ -423,6 +431,7 @@ final class RDPVideoToolboxSequenceDecoder {
         guard let imageBuffer = output.imageBuffer else {
             throw RDPVideoDecodeError.missingImageBuffer
         }
+        hasFailed = hadFailed
         return imageBuffer
     }
 
@@ -456,6 +465,7 @@ final class RDPVideoToolboxSequenceDecoder {
             VTDecompressionSessionInvalidate(session)
         }
         session = nil
+        hasFailed = false
         usesHardwareAcceleration = nil
     }
 
