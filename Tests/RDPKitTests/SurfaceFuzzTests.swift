@@ -31,6 +31,9 @@ private struct SurfaceFuzz {
         case anything
         /// Mostly video and copies, with more of them in a frame.
         case videoCopies
+        /// Mostly video as gnome-remote-desktop sends it: on a surface that shows nowhere, then
+        /// copied piece by piece to the same place on one that has none of its own.
+        case stagedVideo
     }
 
     static let seeds = 1 ... (ProcessInfo.processInfo.environment["SURFACE_FUZZ_SEEDS"].flatMap(UInt64.init) ?? 3)
@@ -172,7 +175,12 @@ private struct SurfaceFuzz {
         guard let surfaceID = surfaces.keys.sorted().randomElement(using: &random) else {
             return create()
         }
-        switch drawing == .anything ? number(20) : [0, 2, 3, 6, 8, 13, 13, 13, 13, 15, 16, 16, 17, 17, 17, 17, 17, 17][number(18)] {
+        let choice = switch drawing {
+        case .anything: number(20)
+        case .videoCopies: [0, 2, 3, 6, 8, 13, 13, 13, 13, 15, 16, 16, 17, 17, 17, 17, 17, 17][number(18)]
+        case .stagedVideo: [0, 2, 3, 6, 8, 10, 12, 13, 13, 15, 16, 16, 20, 20, 20, 20, 20, 20][number(18)]
+        }
+        switch choice {
         case 0, 1: return create()
         case 2: return delete(surfaceID)
         case 3 ... 5: return mapToWindow(surfaceID)
@@ -183,6 +191,7 @@ private struct SurfaceFuzz {
         case 13, 14: return copy(surfaceID)
         case 15: return store(surfaceID)
         case 16: return restore(to: surfaceID)
+        case 20: return drawStagedVideo(surfaceID)
         default: return drawVideo(surfaceID)
         }
     }
@@ -197,8 +206,11 @@ private struct SurfaceFuzz {
             return nil
         }
         let sizes = [8, 16, Self.maximumSize, Self.maximumSize]
-        let picture = Picture(width: sizes[number(4)], height: sizes[number(4)])
-        let hasAlpha = number(4) > 0
+        return create(surfaceID, width: sizes[number(4)], height: sizes[number(4)], hasAlpha: number(4) > 0)
+    }
+
+    private mutating func create(_ surfaceID: UInt16, width: Int, height: Int, hasAlpha: Bool) -> Data {
+        let picture = Picture(width: width, height: height)
         surfaces[surfaceID] = Surface(picture: picture, hasAlpha: hasAlpha)
         sent.append("create \(surfaceID) \(picture.width)x\(picture.height)\(hasAlpha ? " with alpha" : "")")
         return createSurface(
@@ -256,7 +268,7 @@ private struct SurfaceFuzz {
 
     private mutating func mapToOutput(_ surfaceID: UInt16) -> Data? {
         let size = surfaces[surfaceID].map { ($0.picture.width, $0.picture.height) } ?? (0, 0)
-        guard desktop == .manySurfaces || surfaceID == 1 && size == desktopSize else {
+        guard Self.surfaceIDs.contains(surfaceID), desktop == .manySurfaces || surfaceID == 1 && size == desktopSize else {
             return nil
         }
         surfaces[surfaceID]?.mapping = .output
@@ -320,12 +332,12 @@ private struct SurfaceFuzz {
 
     // MARK: Copies
 
-    /// Copies `block` to one or two places on a surface, and returns them.
-    private mutating func paste(_ block: Picture, to surfaceID: UInt16) -> [(UInt16, UInt16)]? {
+    /// Copies `block` to `point` on a surface, or to one or two places, and returns them.
+    private mutating func paste(_ block: Picture, to surfaceID: UInt16, at point: (Int, Int)? = nil) -> [(UInt16, UInt16)]? {
         guard let surface = surfaces[surfaceID], block.width <= surface.picture.width, block.height <= surface.picture.height else {
             return nil
         }
-        let points = (0 ... number(2)).map { _ in
+        let points = point.map { [$0] } ?? (0 ... number(2)).map { _ in
             (number(surface.picture.width - block.width + 1), number(surface.picture.height - block.height + 1))
         }
         for point in points {
@@ -341,8 +353,13 @@ private struct SurfaceFuzz {
         else {
             return nil
         }
-        let rect = rect(in: source.picture)
-        guard let points = paste(source.picture.block(rect), to: destinationID) else {
+        return copy(rect(in: source.picture), of: surfaceID, to: destinationID)
+    }
+
+    private mutating func copy(_ rect: Rect, of surfaceID: UInt16, to destinationID: UInt16, at point: (Int, Int)? = nil) -> Data? {
+        guard let source = surfaces[surfaceID],
+              let points = paste(source.picture.block(rect), to: destinationID, at: point)
+        else {
             return nil
         }
         videoCounts[destinationID, default: 0] += videoCounts[surfaceID] ?? 0
@@ -372,7 +389,49 @@ private struct SurfaceFuzz {
 
     // MARK: Video
 
-    private mutating func drawVideo(_ surfaceID: UInt16) -> Data? {
+    /// Video on a surface of its own for `surfaceID`, and copies of pieces of it there, with
+    /// anything between them.
+    private mutating func drawStagedVideo(_ surfaceID: UInt16) -> Data? {
+        let stagingID = surfaceID + 100
+        guard Self.surfaceIDs.contains(surfaceID), let surface = surfaces[surfaceID], surface.stream == nil,
+              surface.picture.width >= Self.videoSize, surface.picture.height >= Self.videoSize
+        else {
+            return nil
+        }
+        var messages: [Data?] = []
+        if let staging = surfaces[stagingID],
+           staging.updateCount == Self.streamLength || staging.picture.pixels.count != surface.picture.pixels.count
+           || staging.picture.width != surface.picture.width
+        {
+            messages.append(delete(stagingID))
+        }
+        if surfaces[stagingID] == nil {
+            messages.append(create(stagingID, width: surface.picture.width, height: surface.picture.height, hasAlpha: false))
+        }
+        let rect = Rect(
+            x: number(surface.picture.width - Self.videoSize + 1),
+            y: number(surface.picture.height - Self.videoSize + 1),
+            width: Self.videoSize,
+            height: Self.videoSize
+        )
+        messages.append(drawVideo(stagingID, at: rect))
+        for _ in 0 ... number(4) {
+            if number(4) == 0 {
+                messages.append(number(2) == 0 ? copy(surfaceID) : step())
+            }
+            var piece = self.rect(in: Picture(width: rect.width, height: rect.height))
+            piece.x += rect.x
+            piece.y += rect.y
+            if let staging = surfaces[stagingID]?.picture, staging.width >= piece.x + piece.width, staging.height >= piece.y + piece.height,
+               let picture = surfaces[surfaceID]?.picture, picture.width >= piece.x + piece.width, picture.height >= piece.y + piece.height
+            {
+                messages.append(copy(piece, of: stagingID, to: surfaceID, at: (piece.x, piece.y)))
+            }
+        }
+        return messages.compactMap(\.self).reduce(Data(), +)
+    }
+
+    private mutating func drawVideo(_ surfaceID: UInt16, at rect: Rect? = nil) -> Data? {
         let size = Self.videoSize
         guard let surface = surfaces[surfaceID],
               surface.picture.width >= size, surface.picture.height >= size,
@@ -383,7 +442,8 @@ private struct SurfaceFuzz {
         let stream = surface.stream ?? streamCount % streams.count
         streamCount += surface.stream == nil ? 1 : 0
         let update = streams[stream][surface.updateCount]
-        let rect = Rect(x: number(surface.picture.width - size + 1), y: number(surface.picture.height - size + 1), width: size, height: size)
+        let rect = rect
+            ?? Rect(x: number(surface.picture.width - size + 1), y: number(surface.picture.height - size + 1), width: size, height: size)
         var block = Picture(width: size, height: size)
         block.pixels = block.pixels.map { _ in UInt32(update.luma) * 0x0001_0101 }
         surfaces[surfaceID]?.picture.write(block, x: rect.x, y: rect.y, mask: 0x00FF_FFFF)
