@@ -75,6 +75,7 @@ struct RDPRemoteAppWindowModel {
         entries = [:]
         notificationIcons = [:]
         windowOrder = []
+        activeWindowID = nil
         return events
     }
 

@@ -663,6 +663,11 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     #expect(try model.apply(newWindow(7)) == [.windowUpdated(RDPRemoteAppWindow(id: 7))])
     _ = try model.apply(windowOrder(7, flags: 0x2000_0000))
     #expect(try model.apply(newWindow(7)) == [.windowCreated(RDPRemoteAppWindow(id: 7))])
+    // Nor when the server sends its windows anew, until it says so again.
+    _ = try model.apply(order(0x0400_0020, uint32(7)))
+    _ = try model.apply(order(0x0400_000A))
+    #expect(try model.apply(newWindow(7)) == [.windowCreated(RDPRemoteAppWindow(id: 7))])
+    #expect(try model.apply(order(0x0400_0020, uint32(7))) == [.activeWindowChanged(id: 7)])
 }
 
 // MARK: What xrdp 0.10.1 and Weston in WSL sent
