@@ -261,6 +261,8 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
 @Test func failedLaunchWithNoWindowEndsTheSession() throws {
     let harness = try RemoteAppHarness()
     try harness.receive(handshake)
+    try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
+    _ = harness.takeEvents()
     let result = RDPRemoteAppLaunchResult(program: "||App", code: .fileNotFound, systemError: 2)
     let error = #expect(throws: RDPConnectionError.self) { try harness.receiveLaunchResult(5, systemError: 2) }
     #expect(error?.failure == .remoteAppLaunch(result: result))
@@ -270,21 +272,31 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
 }
 
 @Test func failedLaunchBesideOtherWindowsGoesOn() throws {
-    // The windows of a session reconnected to can still be on their way.
-    let harness = try RemoteAppHarness()
-    try harness.receive(handshake)
-    try harness.receiveOrders(synchronizationBegan)
-    try harness.receiveLaunchResult(3)
-    try harness.receiveOrders(shownWindow)
-    try harness.receiveOrders(synchronizationCompleted)
-    // Once that window closes, the session is the server's to end.
-    try harness.receiveOrders(shownWindowDeleted, synchronizationBegan, synchronizationCompleted)
+    // The windows of a session reconnected to can still be on their way, and Windows Server 2025 can
+    // refuse the launch before it says that they are.
+    for hasBegun in [true, false] {
+        func refused() throws -> RemoteAppHarness {
+            let harness = try RemoteAppHarness()
+            try harness.receive(handshake)
+            if hasBegun {
+                try harness.receiveOrders(synchronizationBegan)
+            }
+            try harness.receiveLaunchResult(3)
+            if !hasBegun {
+                try harness.receiveOrders(desktopMonitored, synchronizationBegan)
+            }
+            return harness
+        }
+        let harness = try refused()
+        try harness.receiveOrders(shownWindow)
+        try harness.receiveOrders(synchronizationCompleted)
+        // Once that window closes, the session is the server's to end.
+        try harness.receiveOrders(shownWindowDeleted, synchronizationBegan, synchronizationCompleted)
 
-    let empty = try RemoteAppHarness()
-    try empty.receive(handshake)
-    try empty.receiveOrders(synchronizationBegan, hiddenWindow)
-    try empty.receiveLaunchResult(3)
-    #expect(throws: RDPConnectionError.self) { try empty.receiveOrders(synchronizationCompleted) }
+        let empty = try refused()
+        try empty.receiveOrders(hiddenWindow)
+        #expect(throws: RDPConnectionError.self) { try empty.receiveOrders(synchronizationCompleted) }
+    }
 }
 
 @Test func serversOwnWindowsAreNothingToSee() throws {
@@ -440,6 +452,7 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     // Refused too, there is nothing left, and the error is about the configuration's.
     let harness = try RemoteAppHarness(onReady: { session in _ = try? session.launch(other) })
     try harness.receive(handshake)
+    try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
     try harness.receiveLaunchResult(3)
     let error = #expect(throws: RDPConnectionError.self) { try harness.receiveLaunchResult(5, program: "||Other") }
     #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .notInAllowlist)))
