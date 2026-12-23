@@ -122,6 +122,20 @@
   surface whose video filled it, or shows video on a smaller surface above it.
 - A part of a video copied onto a full-screen surface shows as that part. The
   whole picture it was copied from showed.
+- Video the server sends for a surface before it puts the surface on the desktop
+  shows as soon as it does. Nothing showed until the next keyframe.
+- Video of a surface that is not on the desktop itself shows wherever the server
+  copies it, also when it came in an earlier frame, went through the bitmap cache
+  or was copied twice. The place it was copied to stayed as it was.
+- A surface put on the desktop between two RDPGFX frames shows at once, in a
+  snapshot whose `frameID` is nil. It waited for the end of the next frame.
+- A keyframe request that comes less than 3 seconds after the one before it is
+  sent once it is due. It was dropped, and the video stayed away unless more of
+  it failed to decode.
+- The desktop's picture is opaque. Transparency from the server's Alpha codec,
+  fills and copies was left in it, so a view with something behind it showed that.
+- What a server draws on a surface it deletes in the same frame no longer flashes
+  up on the desktop.
 
 ### Additions
 
@@ -190,9 +204,11 @@
   xrdp it stays open. A server without RemoteApp, or one that
   cannot start the program, ends the run with
   `RDPConnectionFailure.remoteAppNotSupported` or `.remoteAppLaunch(result:)`:
-  a `switch` over `RDPConnectionFailure` needs a case for each. Weston reports
-  every launch as a success, and xrdp reports none. `graphicsFrameCaptureLimit`
-  counts only frames that come with a window or notification icon showing.
+  a `switch` over `RDPConnectionFailure` needs a case for each, and one over
+  `RDPDecodeError` for `.invalidRemoteAppPDU` and `.invalidDrawingOrder`. Weston
+  reports every launch as a success, and xrdp reports none.
+  `graphicsFrameCaptureLimit` counts only frames that come with a window or
+  notification icon showing.
   Checked live against Windows Server 2025, xrdp 0.10.1 and the version of
   Weston in WSL.
 - `RDPGraphicsFrameSnapshot.windowMapping` names the RemoteApp window a surface
