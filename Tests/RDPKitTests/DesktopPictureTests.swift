@@ -554,6 +554,53 @@ func videoGoesOnFromItsFramesKeyframe(decoderHoldsIt: String) throws {
     #expect(next.isGrey(60, 7, 7) && next.isGrey(150, 8, 8) && next.isGrey(180, 40, 40))
 }
 
+/// A progressive region draws where it has tiles. Beside them only the decoder has the video.
+@Test func aProgressiveRegionLargerThanItsTilesLeavesTheVideo() throws {
+    var progressive = Data()
+    progressive.appendLittleEndianUInt16(1)
+    progressive.appendLittleEndianUInt16(RDPGFXCodecID.caProgressive)
+    progressive.appendLittleEndianUInt32(0)
+    progressive.appendUInt8(0x20)
+    let stream = caprogressiveRemoteFXRegionsStream(regions: [
+        caprogressiveRemoteFXGrayRegionBlock(regionWidth: 128, tiles: [CAPROGRESSIVERemoteFXGrayTile(xIndex: 0, yIndex: 0)]),
+    ])
+    progressive.appendLittleEndianUInt32(UInt32(stream.count))
+    progressive.append(stream)
+    let session = try show([
+        [
+            resetGraphics(width: 128, height: 64),
+            createSurface(1, width: 128, height: 64),
+            mapToOutput(1),
+            fill(1, red),
+            video(1, try greys(200)[0], RDPGFXRect16(left: 64, top: 0, right: 128, bottom: 64)),
+        ],
+        [graphicsMessage(commandID: RDPGFXCommandID.wireToSurface2, payload: progressive)],
+    ])
+
+    let picture = try #require(session.pictures.last)
+    #expect(picture.frame.frameID == 2)
+    #expect(picture.pixel(10, 10) == [0x80, 0x80, 0x80, 0xFF])
+    #expect(picture.isGrey(200, 100, 10))
+}
+
+/// A mapping scaled to no size shows nothing of its surface, its video neither.
+@Test func videoOnAnOutputScaledToNothingDoesNotShow() throws {
+    let units = try greys(200, 100)
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToScaledOutput(1, target: (0, 0)),
+            video(1, units[0]),
+        ],
+        [video(1, units[1])],
+        [mapToOutput(1)],
+    ])
+
+    #expect(session.pictures.map(\.frame.frameID) == [3])
+    #expect(try #require(session.pictures.last).isGrey(100, 10, 10))
+}
+
 /// Each copy the decoder makes onto a scaled output composes the whole target, so a frame's
 /// copies make one picture, which names all they changed.
 @Test func aFramesCopiesOnAScaledOutputMakeOnePicture() throws {

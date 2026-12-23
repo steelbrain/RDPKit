@@ -904,8 +904,9 @@ final class RDPGFXSurfaceCompositor {
         surfaces[surfaceID].map { RDPFrameRect($0.wholeRect) }
     }
 
+    /// Where the surface is in the output; nil too for a scaled mapping that shows nothing.
     func surfaceRect(surfaceID: UInt16) -> RDPFrameRect? {
-        surfaces[surfaceID]?.outputRect
+        surfaces[surfaceID].flatMap { $0.isShown ? $0.outputRect : nil }
     }
 
     func mappedOutputRect(surfaceID: UInt16) -> RDPFrameRect? {
@@ -1274,6 +1275,9 @@ final class RDPGFXSurfaceCompositor {
             // (MS-RDPEGFX 2.2.4.2.1.5). Progressive tiles are in surface coordinates.
             try surface.checkPixelsWritten(frame.regionRects.reduce(0) { $0 + Int($1.width) * Int($1.height) })
             for region in frame.regionRects {
+                // What the tiles drew of the region, and whether that is all of it.
+                var drawn: [RDPGFXRect16] = []
+                var isDrawn = true
                 let regionRight = min(Int(region.right), surface.width)
                 let regionBottom = min(Int(region.bottom), surface.height)
                 guard regionRight > Int(region.left), regionBottom > Int(region.top) else {
@@ -1282,30 +1286,42 @@ final class RDPGFXSurfaceCompositor {
                 for yIndex in Int(region.top) / 64 ... (regionBottom - 1) / 64 {
                     for xIndex in Int(region.left) / 64 ... (regionRight - 1) / 64 {
                         guard let tile = tiles[yIndex << 16 | xIndex] else {
+                            isDrawn = false
                             continue
                         }
                         let left = max(tile.x, Int(region.left))
                         let top = max(tile.y, Int(region.top))
+                        let right = min(tile.x + 64, regionRight)
+                        let bottom = min(tile.y + 64, regionBottom)
                         try surface.write(
                             tile.bgraData,
                             bytesPerRow: tile.bytesPerRow,
                             sourceX: left - tile.x,
                             sourceY: top - tile.y,
-                            width: min(tile.x + 64, regionRight) - left,
-                            height: min(tile.y + 64, regionBottom) - top,
+                            width: right - left,
+                            height: bottom - top,
                             x: left,
                             y: top
                         )
+                        drawn.append(RDPGFXRect16(
+                            left: UInt16(left),
+                            top: UInt16(top),
+                            right: UInt16(right),
+                            bottom: UInt16(bottom)
+                        ))
                     }
                 }
-            }
-            for region in frame.regionRects {
-                surface.markDirty(RDPGFXRect16(
-                    left: region.left,
-                    top: region.top,
-                    right: region.right,
-                    bottom: region.bottom
-                ))
+                // Beside the tiles, the pixels here can be older than the decoder's.
+                if isDrawn {
+                    surface.markDirty(RDPGFXRect16(
+                        left: region.left,
+                        top: region.top,
+                        right: region.right,
+                        bottom: region.bottom
+                    ))
+                } else {
+                    drawn.forEach { surface.markDirty($0) }
+                }
             }
         }
     }
