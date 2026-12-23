@@ -3,14 +3,15 @@ import Foundation
 import Testing
 
 // Random surfaces, mappings, drawing, copies and video through a session and the decode queue,
-// against a model that does to its own pixels what the server's PDUs say.
+// against a model that does to its own pixels what the server's PDUs say. Each surface has an
+// H.264 stream of its own, with one keyframe.
 
 /// Each seed runs `SurfaceFuzz.frameCount` RDPGFX frames; a failure names its seed and what the
-/// server sent. Set SURFACE_FUZZ_SEEDS to run more of them, about two a second.
-@Test(arguments: SurfaceFuzz.Desktop.allCases)
-private func randomSurfacesShowWhatTheServerDrew(desktop: SurfaceFuzz.Desktop) throws {
+/// server sent. Set SURFACE_FUZZ_SEEDS to run more of them: 300 take some four minutes.
+@Test(arguments: SurfaceFuzz.Desktop.allCases, SurfaceFuzz.Drawing.allCases)
+private func randomSurfacesShowWhatTheServerDrew(desktop: SurfaceFuzz.Desktop, drawing: SurfaceFuzz.Drawing) throws {
     for seed in SurfaceFuzz.seeds {
-        var fuzz = try SurfaceFuzz(seed: seed, desktop: desktop)
+        var fuzz = try SurfaceFuzz(seed: seed, desktop: desktop, drawing: drawing)
         if let difference = try autoreleasepool(invoking: { try fuzz.run() }) {
             Issue.record("seed \(seed): \(difference)")
         }
@@ -25,13 +26,37 @@ private struct SurfaceFuzz {
         case manySurfaces
     }
 
+    enum Drawing: CaseIterable {
+        /// Anything, a few PDUs a frame.
+        case anything
+        /// Mostly video and copies, with more of them in a frame.
+        case videoCopies
+    }
+
     static let seeds = 1 ... (ProcessInfo.processInfo.environment["SURFACE_FUZZ_SEEDS"].flatMap(UInt64.init) ?? 3)
     static let frameCount = 24
     /// The largest surface, and each one's place on the desktop.
     private static let maximumSize = 32
     private static let surfaceIDs: ClosedRange<UInt16> = 1 ... 6
     private static let videoSize = 16
-    private static let lumas: [UInt8] = [30, 90, 150, 210]
+    /// A hidden surface's stream is held for this many updates, so none has more.
+    private static let streamLength = RDPGFXSurfaceCompositor.maximumHeldVideoCount
+    /// Access units, and the luma each one's picture has: the encoder can keep a frame as the last.
+    private static let encodedStreams = Result {
+        try (0 ..< 4).map { index in
+            var random = SplitMix64(state: UInt64(1_000 + index))
+            let frames = (0 ..< streamLength).map { _ in (luma: UInt8.random(in: 1 ... 7, using: &random) * 30, chroma: UInt8(128)) }
+            let units = try encodeH264AnnexB(frames: frames, width: videoSize, height: videoSize, usingSoftwareEncoder: true)
+            let rect = Rect(x: 0, y: 0, width: videoSize, height: videoSize).wire
+            let size = UInt16(videoSize)
+            let surface = [createSurface(1, width: size, height: size), RDPKitTests.mapToWindow(surface: 1, window: 1, width: UInt32(size), height: UInt32(size))]
+            let pictures = try show([surface] + units.map { [video(1, $0, rect)] }).pictures
+            try #require(pictures.count == units.count)
+            return zip(units, pictures).map { (unit: $0, luma: $1.pixel(8, 8)[0]) }
+        }
+    }
+    /// The server fills this window in each of its frames, so that pictures between two show as such.
+    private static let marker: (surface: UInt16, window: UInt64) = (9, 99)
 
     /// BGRA pixels.
     private struct Picture {
@@ -88,6 +113,9 @@ private struct SurfaceFuzz {
         var hasAlpha: Bool
         var mapping = Mapping.nowhere
         var isDrawn = false
+        /// The stream of its video, and how much of it came.
+        var stream: Int?
+        var updateCount = 0
         /// The alpha channel, if the server can write it.
         var alphaMask: UInt32 {
             hasAlpha ? 0xFF00_0000 : 0
@@ -96,25 +124,25 @@ private struct SurfaceFuzz {
 
     private var random: SplitMix64
     private let desktop: Desktop
-    private let units: [Data]
+    private let drawing: Drawing
+    private let streams: [[(unit: Data, luma: UInt8)]]
+    private var streamCount = 0
     private let desktopSize: (width: Int, height: Int)
     private var surfaces: [UInt16: Surface] = [:]
     private var cached: [UInt16: Picture] = [:]
-    /// What the desktop shows; nil where a surface deleted in the frame that drew it may have left
-    /// something or not.
-    private var shownDesktop: [UInt32?]
+    private var shownDesktop: [UInt32]
     private var sent: [String] = []
-    /// The surfaces the current frame has video for, once for each update.
-    private var videoSurfaceIDs: [UInt16] = []
+    /// The current frame's video updates for each surface, with those its copies bring.
+    private var videoCounts: [UInt16: Int] = [:]
 
-    init(seed: UInt64, desktop: Desktop) throws {
+    init(seed: UInt64, desktop: Desktop, drawing: Drawing) throws {
         random = SplitMix64(state: seed)
         self.desktop = desktop
+        self.drawing = drawing
         let size = Self.maximumSize
         desktopSize = desktop == .oneSurface ? (size, size) : (3 * size, 2 * size)
         shownDesktop = Array(repeating: 0xFF00_0000, count: desktopSize.width * desktopSize.height)
-        // Each one a keyframe, as any may come first.
-        units = try Self.lumas.map { try greys($0, size: Self.videoSize)[0] }
+        streams = try Self.encodedStreams.get()
     }
 
     private mutating func number(_ count: Int) -> Int {
@@ -144,7 +172,7 @@ private struct SurfaceFuzz {
         guard let surfaceID = surfaces.keys.sorted().randomElement(using: &random) else {
             return create()
         }
-        switch number(20) {
+        switch drawing == .anything ? number(20) : [0, 2, 3, 6, 8, 13, 13, 13, 13, 15, 16, 16, 17, 17, 17, 17, 17, 17][number(18)] {
         case 0, 1: return create()
         case 2: return delete(surfaceID)
         case 3 ... 5: return mapToWindow(surfaceID)
@@ -157,6 +185,11 @@ private struct SurfaceFuzz {
         case 16: return restore(to: surfaceID)
         default: return drawVideo(surfaceID)
         }
+    }
+
+    /// A mapping, which a server can also send between its frames.
+    private mutating func mapping() -> Data? {
+        surfaces.keys.sorted().randomElement(using: &random).flatMap { number(2) == 0 ? mapToWindow($0) : mapToOutput($0) }
     }
 
     private mutating func create() -> Data? {
@@ -177,17 +210,7 @@ private struct SurfaceFuzz {
     }
 
     private mutating func delete(_ surfaceID: UInt16) -> Data? {
-        if let surface = surfaces.removeValue(forKey: surfaceID), surface.mapping == .output {
-            let origin = origin(surfaceID)
-            for row in 0 ..< surface.picture.height {
-                for column in 0 ..< surface.picture.width {
-                    let index = (origin.y + row) * desktopSize.width + origin.x + column
-                    if shownDesktop[index] != surface.picture.pixels[row * surface.picture.width + column] | 0xFF00_0000 {
-                        shownDesktop[index] = nil
-                    }
-                }
-            }
-        }
+        surfaces[surfaceID] = nil
         sent.append("delete \(surfaceID)")
         return deleteSurface(surfaceID)
     }
@@ -322,6 +345,7 @@ private struct SurfaceFuzz {
         guard let points = paste(source.picture.block(rect), to: destinationID) else {
             return nil
         }
+        videoCounts[destinationID, default: 0] += videoCounts[surfaceID] ?? 0
         sent.append("copy \(surfaceID) \(rect) to \(destinationID) at \(points)")
         return copySurface(surfaceID, to: destinationID, rect.wire, at: points)
     }
@@ -350,32 +374,39 @@ private struct SurfaceFuzz {
 
     private mutating func drawVideo(_ surfaceID: UInt16) -> Data? {
         let size = Self.videoSize
-        guard let picture = surfaces[surfaceID]?.picture, picture.width >= size, picture.height >= size else {
+        guard let surface = surfaces[surfaceID],
+              surface.picture.width >= size, surface.picture.height >= size,
+              surface.updateCount < Self.streamLength
+        else {
             return nil
         }
-        let index = number(units.count)
-        let rect = Rect(x: number(picture.width - size + 1), y: number(picture.height - size + 1), width: size, height: size)
+        let stream = surface.stream ?? streamCount % streams.count
+        streamCount += surface.stream == nil ? 1 : 0
+        let update = streams[stream][surface.updateCount]
+        let rect = Rect(x: number(surface.picture.width - size + 1), y: number(surface.picture.height - size + 1), width: size, height: size)
         var block = Picture(width: size, height: size)
-        block.pixels = block.pixels.map { _ in UInt32(Self.lumas[index]) * 0x0001_0101 }
+        block.pixels = block.pixels.map { _ in UInt32(update.luma) * 0x0001_0101 }
         surfaces[surfaceID]?.picture.write(block, x: rect.x, y: rect.y, mask: 0x00FF_FFFF)
         surfaces[surfaceID]?.isDrawn = true
-        videoSurfaceIDs.append(surfaceID)
-        sent.append("video \(surfaceID) \(rect) \(Self.lumas[index])")
-        return video(surfaceID, units[index], rect.wire)
+        surfaces[surfaceID]?.stream = stream
+        surfaces[surfaceID]?.updateCount += 1
+        videoCounts[surfaceID, default: 0] += 1
+        sent.append("video \(surfaceID) \(rect) \(surface.updateCount): \(update.luma)")
+        return video(surfaceID, update.unit, rect.wire)
     }
 
     // MARK: Pictures
 
     /// What a frame leaves showing: the desktop, once anything shows there, and each window.
     private struct Shown {
-        var desktop: [UInt32?]?
+        var desktop: [UInt32]?
         var windows: [(id: UInt64, picture: Picture, videoCount: Int)]
         var sent: Int
     }
 
     private mutating func endFrame(desktopShows: inout Bool) -> Shown {
         defer {
-            videoSurfaceIDs = []
+            videoCounts = [:]
         }
         var windows: [(id: UInt64, picture: Picture, videoCount: Int)] = []
         for (surfaceID, surface) in surfaces where surface.isDrawn {
@@ -398,7 +429,7 @@ private struct SurfaceFuzz {
                         ]
                     }
                 }
-                windows.append((id, picture, videoSurfaceIDs.count { $0 == surfaceID }))
+                windows.append((id, picture, videoCounts[surfaceID] ?? 0))
             }
         }
         return Shown(desktop: desktopShows ? shownDesktop : nil, windows: windows, sent: sent.count)
@@ -409,20 +440,36 @@ private struct SurfaceFuzz {
         var frames: [[Data]] = []
         var expected: [Shown] = []
         var desktopShows = false
-        for frame in 1 ... Self.frameCount {
-            sent.append("\nframe \(frame):")
-            let reset = frame == 1 ? [resetGraphics(width: UInt32(desktopSize.width), height: UInt32(desktopSize.height))] : []
-            frames.append(reset + (0 ... number(6)).compactMap { _ in step() })
+        var outsideFrames: Set<Int> = []
+        for index in 0 ..< Self.frameCount {
+            if index > 0, index < Self.frameCount - 1, !outsideFrames.contains(index - 1), number(5) == 0 {
+                sent.append("\nbetween frames:")
+                outsideFrames.insert(index)
+                frames.append([mapping()].compactMap(\.self))
+            } else {
+                sent.append("\nframe \(index + 1):")
+                frames.append((0 ... number(drawing == .anything ? 6 : 12)).compactMap { _ in step() } + [
+                    RDPKitTests.fill(Self.marker.surface, [0, 0, 0, 0xFF], RDPGFXRect16(left: 0, top: 0, right: 1, bottom: 1)),
+                ])
+            }
             expected.append(endFrame(desktopShows: &desktopShows))
         }
-        let session = try show(frames)
-        guard session.failures.isEmpty else {
-            return "\(session.failures) of" + sent.joined(separator: " ")
+        frames[0] = [
+            resetGraphics(width: UInt32(desktopSize.width), height: UInt32(desktopSize.height)),
+            createSurface(Self.marker.surface, width: 1, height: 1),
+            RDPKitTests.mapToWindow(surface: Self.marker.surface, window: Self.marker.window, width: 1, height: 1),
+        ] + frames[0]
+        let session = try show(frames, outsideFrames: outsideFrames)
+        guard session.failures.isEmpty, !session.asksForKeyframe else {
+            return "\(session.failures), or a keyframe request, of" + sent.joined(separator: " ")
         }
+        var rest = session.pictures[...]
         var desktopPicture: ShownPicture?
         var windowPictures: [UInt64: ShownPicture] = [:]
         for (index, expected) in expected.enumerated() {
-            let pictures = session.pictures.filter { $0.frame.frameID == UInt32(index + 1) }
+            let frameID = outsideFrames.contains(index) ? nil : UInt32(index + 1)
+            let pictures = rest.prefix { $0.frame.frameID == frameID }
+            rest = rest.dropFirst(pictures.count)
             desktopPicture = pictures.last { $0.frame.windowMapping == nil } ?? desktopPicture
             var difference: String?
             if let desktop = expected.desktop {
@@ -442,7 +489,7 @@ private struct SurfaceFuzz {
         return nil
     }
 
-    private func differs(_ shown: ShownPicture?, from expected: [UInt32?], width: Int) -> String? {
+    private func differs(_ shown: ShownPicture?, from expected: [UInt32], width: Int) -> String? {
         guard let shown else {
             return "does not show"
         }
@@ -450,9 +497,6 @@ private struct SurfaceFuzz {
             return "is \(shown.size)"
         }
         for (index, pixel) in expected.enumerated() {
-            guard let pixel else {
-                continue
-            }
             let bytes = (0 ..< 4).map { UInt8(truncatingIfNeeded: pixel >> ($0 * 8)) }
             // Video keeps colours only so closely.
             let isEqual = zip(shown.pixels[index], bytes).allSatisfy { abs(Int($0) - Int($1)) <= 6 }
