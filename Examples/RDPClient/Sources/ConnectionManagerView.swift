@@ -17,6 +17,9 @@ struct ConnectionManagerView: View {
     @State private var port = "3389"
     @State private var desktopWidth = "1920"
     @State private var desktopHeight = "1080"
+    @State private var remoteAppProgram = ""
+    @State private var remoteAppArguments = ""
+    @State private var remoteAppWorkingDirectory = ""
     @State private var username = ""
     @State private var domain = ""
     @State private var password = ""
@@ -47,7 +50,10 @@ struct ConnectionManagerView: View {
 
                 Section("Saved") {
                     ForEach(profiles) { profile in
-                        Label(profile.displayName, systemImage: "display")
+                        Label(
+                            profile.displayName,
+                            systemImage: profile.remoteApp.launch == nil ? "display" : "macwindow"
+                        )
                             .tag(Optional(profile.id))
                             .contextMenu {
                                 Button(action: { connect(profile) }) {
@@ -85,6 +91,26 @@ struct ConnectionManagerView: View {
                         TextField("Height", text: $desktopHeight)
                             .frame(maxWidth: 90)
                     }
+                    .disabled(enteredRemoteApp.launch != nil)
+                }
+
+                Section {
+                    TextField("Program", text: $remoteAppProgram, prompt: Text(verbatim: "||WordPad"))
+                    TextField("Arguments", text: $remoteAppArguments)
+                        .disabled(enteredRemoteApp.launch == nil)
+                    TextField("Working Directory", text: $remoteAppWorkingDirectory)
+                        .disabled(enteredRemoteApp.launch == nil)
+                } header: {
+                    Text("RemoteApp")
+                } footer: {
+                    Text(
+                        "Shows a program's windows in place of the desktop, at the screen's size and scale. "
+                            + "Enter its path on the server, or || and the alias it is published under."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 Section("Credentials") {
@@ -201,6 +227,9 @@ struct ConnectionManagerView: View {
         port = "3389"
         desktopWidth = "1920"
         desktopHeight = "1080"
+        remoteAppProgram = ""
+        remoteAppArguments = ""
+        remoteAppWorkingDirectory = ""
         username = ""
         domain = ""
         password = ""
@@ -338,6 +367,9 @@ struct ConnectionManagerView: View {
         port = String(profile.port)
         desktopWidth = String(profile.desktopWidth)
         desktopHeight = String(profile.desktopHeight)
+        remoteAppProgram = profile.remoteApp.program
+        remoteAppArguments = profile.remoteApp.arguments
+        remoteAppWorkingDirectory = profile.remoteApp.workingDirectory
         username = profile.username
         domain = profile.domain
         password = ""
@@ -385,6 +417,7 @@ struct ConnectionManagerView: View {
             domain: domain.trimmingCharacters(in: .whitespacesAndNewlines),
             desktopWidth: desktopSize.width,
             desktopHeight: desktopSize.height,
+            remoteApp: enteredRemoteApp,
             hideCertificateWarnings: hideCertificateWarnings,
             timeoutSeconds: Int(timeoutSeconds),
             graphicsCapabilityProfile: graphicsCapabilityProfile,
@@ -398,6 +431,10 @@ struct ConnectionManagerView: View {
             profile.id = saved.id
         }
         return profile
+    }
+
+    private var enteredRemoteApp: ConnectionRemoteApp {
+        .entered(program: remoteAppProgram, arguments: remoteAppArguments, workingDirectory: remoteAppWorkingDirectory)
     }
 
     private var credentialLookupSignature: String {

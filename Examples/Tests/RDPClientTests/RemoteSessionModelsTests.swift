@@ -139,6 +139,13 @@ private let bitmapFrame = RDPGraphicsFrameSnapshot(
     #expect(reason(.serverTermination(termination: RDPRemoteTermination(errorInfo: 0x0000_0007))).message
         == "The server denied the connection, or the account may not connect.")
     #expect(reason(.cancelled).kind == .cancelled)
+    func refused(_ code: RDPRemoteAppLaunchCode) -> String {
+        reason(.remoteAppLaunch(result: RDPRemoteAppLaunchResult(program: "||WordPad", code: code))).message
+    }
+    #expect(refused(.fileNotFound).hasPrefix("The server has no such program."))
+    #expect(refused(.notInAllowlist).hasPrefix("The server does not allow this program as a RemoteApp."))
+    #expect(refused(.sessionLocked) == refused(.hookNotLoaded))
+    #expect(refused(.failed) == "The server could not start the program.")
     // A failure on this side does not blame the server.
     #expect(reason(.protocolViolation).message == "The server sent something RDPClient cannot handle.")
     let invalidConfiguration = reason(.invalidConfiguration)
@@ -146,6 +153,21 @@ private let bitmapFrame = RDPGraphicsFrameSnapshot(
     #expect(invalidConfiguration.offersCredentials)
     #expect(reason(.clientFailure).message == "RDPClient failed on this Mac; the server was not at fault.")
     #expect(reason(.clientFailure).offersCredentials == false)
+}
+
+@Test func aRemoteAppSessionSaysWhichProgramItWaitsFor() {
+    func text(_ program: String?, isConnecting: Bool = true) -> String {
+        RDPRemoteSessionAppKitStatus(
+            reportStatus: nil,
+            sessionEndReason: nil,
+            hasPresentedFrame: true,
+            isConnecting: isConnecting,
+            startingProgram: program
+        ).text
+    }
+    #expect(text("WordPad") == "Starting WordPad")
+    #expect(text(nil) == "Receiving")
+    #expect(text("WordPad", isConnecting: false) == "Not Connected")
 }
 
 @Test func legacyConnectionProfileDecodesWithDefaultOptions() throws {

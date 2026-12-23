@@ -8,13 +8,20 @@ struct RDPRemoteSessionAppKitStatus {
     var color: NSColor
     var emptyMessage: String
 
+    /// `startingProgram` is the RemoteApp the session waits for a window of.
     init(
         reportStatus: String?,
         sessionEndReason: RDPSessionEndReason?,
         hasPresentedFrame: Bool,
-        isConnecting: Bool
+        isConnecting: Bool,
+        startingProgram: String? = nil
     ) {
-        if hasPresentedFrame, isConnecting {
+        if hasPresentedFrame, isConnecting, let startingProgram {
+            text = "Starting \(startingProgram)"
+            systemImage = "bolt.horizontal"
+            color = .controlAccentColor
+            emptyMessage = "No Active Session"
+        } else if hasPresentedFrame, isConnecting {
             text = "Receiving"
             systemImage = "play.circle"
             color = .systemGreen

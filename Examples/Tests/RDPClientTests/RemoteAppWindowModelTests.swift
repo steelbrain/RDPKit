@@ -1,6 +1,7 @@
 import Foundation
 @testable import RDPClient
 import RDPKit
+import RDPKitAppKit
 import Testing
 
 /// Styles as Windows Server 2025 sends them for a main window, a dialog and a menu of a test program
@@ -389,4 +390,13 @@ private final class Told<State> {
     #expect(notepad.isFinished == false)
     notepad.apply(.windowUpdated(window(2, state: .hidden)))
     #expect(notepad.isFinished)
+}
+
+@Test func aRemoteAppsDesktopIsTheScreensAtItsScale() {
+    let screen = RDPRemoteAppScreen(frame: CGRect(x: 0, y: 90, width: 1728, height: 960), pixelsPerPoint: 2)
+    let desktop = RDPConnectDesktop(screen: screen)
+
+    #expect(desktop.label == "3456x1920")
+    #expect(desktop.scaleFactors.desktopScaleFactor == 200)
+    #expect(desktop.displayRequest == screen.displayRequest)
 }

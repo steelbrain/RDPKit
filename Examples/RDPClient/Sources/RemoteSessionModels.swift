@@ -1,5 +1,6 @@
 import AppKit
 import RDPKit
+import RDPKitAppKit
 
 struct RDPSessionEndReason: Equatable {
     enum Kind: Equatable {
@@ -125,8 +126,8 @@ struct RDPSessionEndReason: Equatable {
         case .protocolViolation:
             ("The server sent something RDPClient cannot handle.", false)
         case .invalidConfiguration:
-            ("RDPClient cannot send these settings to the server. Check that the user name, domain and "
-                + "password are not too long.", true)
+            ("RDPClient cannot send these settings to the server. Check that the user name, domain, "
+                + "password and RemoteApp are not too long.", true)
         case .clientFailure:
             ("RDPClient failed on this Mac; the server was not at fault.", false)
         case .graphicsFrameHandler:
@@ -139,8 +140,8 @@ struct RDPSessionEndReason: Equatable {
                 : ("RDPClient could not show the remote desktop in time.", false)
         case .remoteAppNotSupported:
             ("The server does not run RemoteApps.", false)
-        case .remoteAppLaunch:
-            ("The server could not start the program.", false)
+        case let .remoteAppLaunch(result):
+            (message(for: result.code), false)
         }
         return RDPSessionEndReason(
             kind: failure == .cancelled ? .cancelled : .failed,
@@ -148,6 +149,19 @@ struct RDPSessionEndReason: Equatable {
             detail: error,
             offersCredentials: offersCredentials
         )
+    }
+
+    private static func message(for launchCode: RDPRemoteAppLaunchCode) -> String {
+        switch launchCode {
+        case .notInAllowlist:
+            "The server does not allow this program as a RemoteApp. Its administrator has to publish it."
+        case .fileNotFound:
+            "The server has no such program. Check its path, or the alias it is published under."
+        case .sessionLocked, .hookNotLoaded:
+            "The server could not start the program, as its session was locked or still signing in."
+        default:
+            "The server could not start the program."
+        }
     }
 
     private static func message(for error: RDPSocketError) -> String {
@@ -316,13 +330,23 @@ struct RDPDisplayResizeDebounce {
     }
 }
 
-/// The desktop a connection asks for, at 100% scale. While Follow View Size keeps the view's
-/// pixel size in the size fields, it is the view's size in points: a server without Display
-/// Control then draws no pixel-sized desktop for a Retina Mac to show at half size, and Display
-/// Control raises a capable server to the pixel size, at the view's scale, once connected. Any
-/// other size in the fields, such as one typed in, is asked for as it is.
+/// The desktop a connection asks for: a RemoteApp's screen at its scale, and otherwise one at 100%
+/// scale. While Follow View Size keeps the view's pixel size in the size fields, it is the view's
+/// size in points: a server without Display Control then draws no pixel-sized desktop for a Retina
+/// Mac to show at half size, and Display Control raises a capable server to the pixel size, at the
+/// view's scale, once connected. Any other size in the fields, such as one typed in, is asked for
+/// as it is.
 struct RDPConnectDesktop: Equatable {
     var size: RDPDesktopSize
+    var scaleFactors = RDPDisplayScaleFactors(backingScaleFactor: 1)
+
+    /// A RemoteApp's: as large as `screen`, at its scale, for the program's windows to have their
+    /// normal size there.
+    init(screen: RDPRemoteAppScreen) {
+        let request = screen.displayRequest
+        size = RDPDesktopSize(request)
+        scaleFactors = request.scaleFactors
+    }
 
     init(
         fieldSize: RDPDesktopSize,
@@ -346,7 +370,7 @@ struct RDPConnectDesktop: Equatable {
         RDPDisplayRequest(
             width: UInt32(size.width),
             height: UInt32(size.height),
-            scaleFactors: RDPDisplayScaleFactors(backingScaleFactor: 1)
+            scaleFactors: scaleFactors
         )
     }
 

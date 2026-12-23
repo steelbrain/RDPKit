@@ -22,13 +22,18 @@ final class RDPRemoteSessionWindowController: NSWindowController, NSWindowDelega
         let window = NSWindow(contentViewController: sessionController)
         window.title = draft.displayName
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.collectionBehavior.insert(.fullScreenPrimary)
+        // A RemoteApp's window goes once the program's come, which would leave an empty full screen.
+        window.collectionBehavior.insert(
+            sessionController.remoteAppWindows == nil ? .fullScreenPrimary : .fullScreenNone
+        )
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 620)
         RDPRemoteSessionWindowPlacement.applyInitialFrame(
             to: window,
-            preferredScreen: preferredScreen
+            preferredScreen: preferredScreen,
+            fillsScreen: sessionController.remoteAppWindows == nil
         )
+        sessionController.remoteAppWindows?.desktopWindow = window
 
         super.init(window: window)
         window.delegate = self
@@ -52,6 +57,10 @@ final class RDPRemoteSessionWindowController: NSWindowController, NSWindowDelega
         sessionController?.withdrawSessionCommands()
     }
 
+    func windowShouldClose(_: NSWindow) -> Bool {
+        sessionController?.closesOnlyDesktop() != true
+    }
+
     func windowWillClose(_: Notification) {
         sessionController?.closeSession()
         onClose?(sessionID)
@@ -64,9 +73,15 @@ final class RDPRemoteSessionWindowController: NSWindowController, NSWindowDelega
 
 private enum RDPRemoteSessionWindowPlacement {
     @MainActor
-    static func applyInitialFrame(to window: NSWindow, preferredScreen: NSScreen?) {
+    static func applyInitialFrame(to window: NSWindow, preferredScreen: NSScreen?, fillsScreen: Bool) {
         if let visibleFrame = (preferredScreen ?? NSScreen.main)?.visibleFrame {
-            window.setFrame(visibleFrame, display: false)
+            // A RemoteApp's program opens windows of its own size in place of this one.
+            window.setFrame(
+                fillsScreen
+                    ? visibleFrame
+                    : visibleFrame.insetBy(dx: visibleFrame.width / 6, dy: visibleFrame.height / 6),
+                display: false
+            )
         } else {
             window.setContentSize(NSSize(width: 1200, height: 800))
         }
