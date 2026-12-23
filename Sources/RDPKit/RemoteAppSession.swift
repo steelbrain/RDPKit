@@ -194,8 +194,11 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// Windows Server 2025 made a dialog 4x2 pixels smaller (observed live). RDPKit then sends the
     /// move once more, larger by what the answer lacks, and includes that in later moves.
     ///
-    /// In the first seconds after a client has joined a session, Windows Server 2025 can ignore a
-    /// move (observed live). An event then has the window back where it was.
+    /// Nearly every move can be ignored in the first seconds after a client has joined a session that
+    /// was open already: Windows Server 2025 did nothing with 7 of 8 (observed live). RDPKit does not
+    /// send those again. A second or more later the desktop stops being monitored for a while, and
+    /// the list after that has the window where it was. An app that wants it elsewhere asks again
+    /// then, once an update has the window at another place than it asked for.
     ///
     /// What the server said before it got the move can still come after it, and puts the window
     /// back in the events. A server that confirms the move puts that right. After one that does
