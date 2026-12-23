@@ -216,6 +216,13 @@ private func monitor(_ left: UInt16, _ top: UInt16, _ width: UInt16, _ height: U
         _ = try session.picture()
         #expect(!session.display.isLastSentLayoutPending)
     }
+
+    // One sent again meanwhile, as for a keyframe, is the same.
+    #expect(try session.display.send(above))
+    try session.activate(above)
+    #expect(try session.display.send(above))
+    try session.connection.dispatch(monitorLayoutPDU(above))
+    #expect(!session.display.isLastSentLayoutPending)
 }
 
 /// The same monitors are in the same places with the same issues, whichever PDU names them.
