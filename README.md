@@ -771,8 +771,10 @@ program can still ask about unsaved changes. The session window has the desktop'
 picture until the first window opens and at a logon screen, a lock or an
 administrator prompt, and shows why a program did not start; Session > Show
 Controls brings it back beside the windows. The connection ends 20 seconds after
-the last window closed. The windows stay on the screen the connection was started
-on, and notification icons are not shown.
+the last window closed. A window the server has sent no picture of shows its
+title instead: Windows Server 2025 sends none of one opened while no client was
+connected until it is minimized and brought back. The windows stay on the screen
+the connection was started on, and notification icons are not shown.
 
 ### Performance Measurement
 

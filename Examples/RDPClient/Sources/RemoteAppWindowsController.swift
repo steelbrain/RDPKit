@@ -259,7 +259,7 @@ final class RemoteAppWindowsController: NSObject {
         controller.inputView.keyboard = keyboard
         controller.inputView.usesMacLayoutForText = usesMacLayoutForText
         controller.inputView.inputSession = inputSession
-        controller.onFirstPicture = { [weak self] in
+        controller.onReady = { [weak self] in
             // Not while `refresh` hands the window its first picture.
             DispatchQueue.main.async {
                 self?.refresh()
@@ -308,7 +308,9 @@ final class RemoteAppWindowsController: NSObject {
             }
         }
         for id in ids {
-            guard let controller = controllers[id], let presentation = presentations[id], controller.isReady else {
+            guard let controller = controllers[id], let presentation = presentations[id],
+                  controller.isReady(as: presentation)
+            else {
                 continue
             }
             let parent = isParentOnScreen(of: id) ? parentWindow(of: id) : nil

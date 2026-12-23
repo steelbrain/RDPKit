@@ -72,11 +72,13 @@ final class RemoteAppNSWindow: NSWindow {
 /// mouse and keyboard going to the server.
 @MainActor
 final class RemoteAppWindowController: NSObject, NSWindowDelegate {
+    /// How long a window waits for its first picture before it shows without one.
+    static let timeForPicture: Duration = .seconds(2)
+
     let id: UInt32
     let window = RemoteAppNSWindow()
     private(set) var remoteWindow: RDPRemoteAppWindow
-    /// Whether the `NSWindow` has a picture to show. One without, as a window has at first, would be
-    /// clear, and nowhere to be seen.
+    /// Whether the `NSWindow` has a picture to show, as none has at first.
     private(set) var hasPicture = false
     /// Whether `show(in:)` brought the window in. AppKit says of none that it is visible while the app
     /// is hidden.
@@ -90,7 +92,8 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
     var onResignKey: (() -> Void)?
     /// The user put the window elsewhere on the Mac, as another screen or a window manager can.
     var onMove: ((_ frame: CGRect) -> Void)?
-    var onFirstPicture: (() -> Void)?
+    /// The window has its first picture, or has waited long enough for one.
+    var onReady: (() -> Void)?
     /// The window has gone to the Dock, or come from there.
     var onMinimized: (() -> Void)?
     var onCommand: ((RDPRemoteAppSession.WindowCommand) -> Void)? {
@@ -101,6 +104,12 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
 
     private let videoView = RDPRemoteDesktopVideoView(frame: .zero)
     private let presenter: RDPFramePresenter
+    /// Whether `timeForPicture` has gone by without one.
+    private var hasWaited = false
+    /// Shows the title in place of a picture. Windows Server 2025 sends none of a window opened while
+    /// no client was connected until it is minimized and restored (observed live).
+    private let placeholder = NSBox(frame: .zero)
+    private let placeholderText = NSTextField(wrappingLabelWithString: "")
     private var minimizing: RemoteAppMinimizing
     /// Where the server has the window, on the Mac's screen.
     private var placedFrame: CGRect?
@@ -113,8 +122,13 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
         super.init()
         let contentView = NSView(frame: .zero)
         window.contentView = contentView
+        placeholder.boxType = .custom
+        placeholder.fillColor = .windowBackgroundColor
+        placeholder.borderColor = .separatorColor
+        placeholder.contentViewMargins = NSSize(width: 16, height: 12)
+        placeholder.contentView = placeholderText
         // The input view in front, as it takes the mouse for all of the window.
-        for view in [videoView, presenter.clockView, inputView] as [NSView] {
+        for view in [videoView, presenter.clockView, placeholder, inputView] as [NSView] {
             view.autoresizingMask = [.width, .height]
             contentView.addSubview(view)
         }
@@ -168,6 +182,12 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
         let isFirst = inputView.pointMapping == nil
         videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced)
         inputView.pointMapping = viewport
+        if !hasPicture {
+            layOutPlaceholder(in: screen)
+        }
+        if isFirst {
+            waitForPicture()
+        }
         return isFirst
     }
 
@@ -178,8 +198,9 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    var isReady: Bool {
-        hasPicture || minimizing.isMinimized
+    /// Whether the window can come in as `presentation`.
+    func isReady(as presentation: RemoteAppWindowPresentation) -> Bool {
+        hasPicture || minimizing.isMinimized || (hasWaited && presentation.showsWithoutPicture)
     }
 
     /// Whether the window is on the screen, and can be put behind another or get the keyboard.
@@ -247,7 +268,51 @@ final class RemoteAppWindowController: NSObject, NSWindowDelegate {
         }
         hasPicture = true
         window.miniwindowImage = nil
-        onFirstPicture?()
+        placeholder.isHidden = true
+        onReady?()
+    }
+
+    private func waitForPicture() {
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.timeForPicture)
+            guard let self, !hasPicture else {
+                return
+            }
+            hasWaited = true
+            writePlaceholder()
+            onReady?()
+        }
+    }
+
+    /// Over the window itself, without the margins that only take the mouse.
+    private func layOutPlaceholder(in screen: RDPRemoteAppScreen) {
+        let margins = remoteWindow.resizeMargins
+        let scale = screen.pixelsPerPoint
+        let size = window.frame.size
+        placeholder.frame = CGRect(
+            x: CGFloat(margins.left) / scale,
+            y: CGFloat(margins.bottom) / scale,
+            width: size.width - CGFloat(margins.left + margins.right) / scale,
+            height: size.height - CGFloat(margins.top + margins.bottom) / scale
+        )
+        writePlaceholder()
+    }
+
+    private func writePlaceholder() {
+        let text = NSMutableAttributedString(string: window.title, attributes: [
+            .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize),
+            .foregroundColor: NSColor.labelColor,
+        ])
+        if hasWaited {
+            text.append(NSAttributedString(
+                string: "\nThe server has sent no picture of this window. Minimize it and bring it back to get one.",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]
+            ))
+        }
+        placeholderText.attributedStringValue = text
     }
 
     private var icon: NSImage? {

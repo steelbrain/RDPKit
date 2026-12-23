@@ -144,6 +144,19 @@ private final class Told<State> {
     #expect(shown[2]?.isListed == false)
 }
 
+/// Windows sends none of a window opened while no client was connected. The helper is the one Windows
+/// Server 2025 has over the screen's upper part while a window is dragged there (live, 2026-12-22).
+@Test func windowsTheUserMayHaveToAnswerShowWithoutAPicture() {
+    let shown = model([
+        window(1, "Untitled - Notepad"),
+        window(2, "Save As", owner: 1, style: Style.dialog),
+        window(3, owner: 2, style: Style.menu),
+        window(4, style: (0x8000_0000, 0x0008_0088), size: (3456, 720)),
+    ]).presentations
+
+    #expect(shown.mapValues(\.showsWithoutPicture) == [1: true, 2: true, 3: false, 4: false])
+}
+
 @Test func aWindowIsListedUnderItsLatestTitle() {
     var notepad = model([window(1)])
     #expect(notepad.presentations[1]?.title == "Notepad")

@@ -11,6 +11,13 @@ struct RemoteAppWindowPresentation: Equatable {
     /// Whether the Window menu lists it, and with it the Dock icon's menu.
     var isListed: Bool
     var isMinimized: Bool
+
+    /// Whether the user is to see the window even while the server sends no picture of it: a
+    /// program's window or a dialog, which may wait for an answer. Not a menu, nor a helper of
+    /// Windows' own, such as the one over half the screen while a window is dragged near its top.
+    var showsWithoutPicture: Bool {
+        isListed || (parentID != nil && !isPopup)
+    }
 }
 
 /// The windows of a RemoteApp session as its server tells of them, and what follows for the Mac:
