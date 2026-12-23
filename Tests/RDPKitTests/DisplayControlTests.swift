@@ -54,7 +54,7 @@ import Testing
     28 00 00 00 01 00 00 00
     01 00 00 00 00 00 00 00 00 00 00 00
     a0 05 00 00 84 03 00 00
-    00 00 00 00 00 00 00 00
+    7d 01 00 00 ee 00 00 00
     00 00 00 00 64 00 00 00 64 00 00 00
     """))
 }
@@ -382,14 +382,103 @@ import Testing
     28 00 00 00 02 00 00 00
     01 00 00 00 00 00 00 00 00 00 00 00
     80 07 00 00 38 04 00 00
-    00 00 00 00 00 00 00 00
+    fc 01 00 00 1e 01 00 00
     00 00 00 00 64 00 00 00 64 00 00 00
     00 00 00 00 00 fb ff ff 78 00 00 00
     00 05 00 00 00 04 00 00
     7c 01 00 00 2c 01 00 00
     5a 00 00 00 96 00 00 00 8c 00 00 00
     """))
-    #expect(try RDPDisplayControlMonitorLayoutPDU.parseIfPresent(from: encoded)?.monitors == layout.monitors)
+    var sent = layout.monitors
+    sent[0].physicalWidth = 508
+    sent[0].physicalHeight = 286
+    #expect(try RDPDisplayControlMonitorLayoutPDU.parseIfPresent(from: encoded)?.monitors == sent)
+}
+
+/// The physical size in a monitor's 40 bytes ([MS-RDPEDISP] 2.2.2.2.1).
+private func sentPhysicalSize(_ monitor: RDPDisplayControlMonitorLayout) -> [UInt32] {
+    let data = monitor.encoded()
+    return [data.littleEndianUInt32(at: 20), data.littleEndianUInt32(at: 24)]
+}
+
+/// Width, height, desktop scale factor, and the millimeters they make at 96 dpi for 100 %: for the
+/// smallest and largest monitors too, both 10 to 10,000 mm. The last four have a scale or size that no
+/// valid layout has.
+@Test(arguments: [
+    [1_280, 800, 100, 339, 212],
+    [2_560, 1_600, 200, 339, 212],
+    [2_560, 1_600, 100, 677, 423],
+    [200, 200, 100, 53, 53],
+    [200, 200, 500, 11, 11],
+    [8_192, 8_192, 100, 2_167, 2_167],
+    [8_192, 8_192, 500, 433, 433],
+    [1_280, 800, 0, 339, 212],
+    [200, 200, .max, 11, 11],
+    [100, 100, 500, 10, 10],
+    [60_000, 60_000, 100, 10_000, 10_000],
+] as [[UInt32]])
+func monitorWithNoPhysicalSizeIsSentWithOne(_ values: [UInt32]) {
+    let monitor = RDPDisplayControlMonitorLayout(width: values[0], height: values[1], desktopScaleFactor: values[2])
+    #expect(sentPhysicalSize(monitor) == Array(values[3...]))
+}
+
+@Test func physicalSizeOfTheAppIsSentUnlessEitherSideIsOutOfRange() {
+    func sent(_ width: UInt32, _ height: UInt32) -> [UInt32] {
+        sentPhysicalSize(RDPDisplayControlMonitorLayout(
+            width: 1_280,
+            height: 800,
+            physicalWidth: width,
+            physicalHeight: height,
+            desktopScaleFactor: 200
+        ))
+    }
+    for size in [[600, 340], [10, 10_000], [10_000, 10]] as [[UInt32]] {
+        #expect(sent(size[0], size[1]) == size)
+    }
+    for size in [[0, 0], [0, 340], [600, 0], [9, 340], [600, 9], [10_001, 340], [600, 10_001], [.max, .max]] as [[UInt32]] {
+        #expect(sent(size[0], size[1]) == [169, 106], "\(size)")
+    }
+}
+
+/// The physical size is only the PDU's: the layouts that the app and RDPKit compare stay as they were,
+/// and so does the one a keyframe request sends again.
+@Test func layoutsKeepThePhysicalSizeTheAppGave() throws {
+    let channel = EmbeddedChannel()
+    try channel.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 3389)).wait()
+    let layouts = RDPDisplayLayoutRecord(connectLayout: .singlePrimary(width: 1_280, height: 800))
+    let session = RDPDisplayControlSession(
+        dynamicChannelID: 2,
+        capabilities: RDPDisplayControlCapabilities(maxNumMonitors: 1, maxMonitorAreaFactorA: 3_840, maxMonitorAreaFactorB: 2_160),
+        userChannelID: 1_007,
+        staticChannelID: 1_004,
+        channel: channel,
+        layouts: layouts
+    )
+    let request = RDPDisplayRequest(pointSize: CGSize(width: 800, height: 600), backingScaleFactor: 2)
+    #expect(session.send(request))
+    #expect(session.lastSentLayout == request.monitorLayout)
+    #expect(session.lastSentLayout?.monitors.first?.physicalWidth == 0)
+    #expect(try session.requestKeyframe())
+    let monitors = [RDPRemoteMonitor(rect: RDPFrameRect(left: 0, top: 0, right: 1_600, bottom: 1_200), isPrimary: true)]
+    layouts.noteResetGraphics(outputRect: nil, monitors: monitors, issues: [])
+    layouts.noteResetGraphics(outputRect: nil, monitors: monitors, issues: [])
+    #expect(!session.isLastSentLayoutPending)
+    #expect(try session.requestKeyframe())
+    // The server has since changed its desktop.
+    layouts.noteResetGraphics(
+        outputRect: RDPFrameRect(left: 0, top: 0, right: 1_280, bottom: 800),
+        monitors: [],
+        issues: []
+    )
+    #expect(try session.requestKeyframe())
+
+    let sent = try outboundDisplayControlPayloads(channel).map { payload in
+        try #require(try RDPDisplayControlMonitorLayoutPDU.parseIfPresent(from: payload)?.monitors.first)
+    }
+    #expect(sent.map { [$0.width, $0.height, $0.physicalWidth, $0.physicalHeight] } == [
+        [1_600, 1_200, 212, 159], [1_600, 1_200, 212, 159], [1_600, 1_200, 212, 159], [1_280, 800, 169, 106],
+    ])
+    _ = try channel.finish()
 }
 
 private func primaryMonitor(width: UInt32 = 800, height: UInt32 = 600) -> RDPDisplayControlMonitorLayout {
@@ -576,8 +665,7 @@ private func outboundDisplayControlPayloads(_ channel: EmbeddedChannel) throws -
     try session.send(layout)
     let payloads = try outboundDisplayControlPayloads(channel)
 
-    #expect(payloads.count == 1)
-    #expect(try payloads.first.flatMap(RDPDisplayControlMonitorLayoutPDU.parseIfPresent)?.monitors == layout.monitors)
+    #expect(payloads == [RDPDisplayControlMonitorLayoutPDU(monitors: layout.monitors).encoded()])
     _ = try channel.finish()
 }
 
@@ -847,10 +935,9 @@ private func outboundDisplayControlPayloads(_ channel: EmbeddedChannel) throws -
     let nextSession = makeSession()
     #expect(nextSession.lastSentLayout == sentLayout)
     #expect(try nextSession.resendLayout())
-    let sentMonitors = try outboundDisplayControlPayloads(channel).map {
-        try #require(try RDPDisplayControlMonitorLayoutPDU.parseIfPresent(from: $0)).monitors
-    }
-    #expect(sentMonitors == [connectLayout.monitors, sentLayout.monitors, sentLayout.monitors])
+    #expect(try outboundDisplayControlPayloads(channel) == [connectLayout, sentLayout, sentLayout].map {
+        RDPDisplayControlMonitorLayoutPDU(monitors: $0.monitors).encoded()
+    })
     _ = try channel.finish()
 }
 

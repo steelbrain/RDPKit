@@ -83,7 +83,11 @@ public struct RDPDisplayControlMonitorLayout: Equatable, Sendable {
     public var top: Int32
     public var width: UInt32
     public var height: UInt32
+    /// The monitor's width in millimeters; 0 when it is not known. Unless this and
+    /// ``physicalHeight`` are both 10 to 10,000, a layout sent through Display Control carries a
+    /// size of 96 dpi at 100 % instead of the two, 339 by 191 mm for 1280x720.
     public var physicalWidth: UInt32
+    /// The monitor's height in millimeters, which goes with ``physicalWidth``.
     public var physicalHeight: UInt32
     public var orientation: UInt32
     public var desktopScaleFactor: UInt32
@@ -141,15 +145,39 @@ public struct RDPDisplayControlMonitorLayout: Equatable, Sendable {
         )
     }
 
+    /// The physical size a PDU carries: the monitor's own, or else one of 96 dpi at 100 %, of 192 dpi at
+    /// 200 %.
+    ///
+    /// A server must ignore a size out of range ([MS-RDPEDISP] 2.2.2.2.1), and FreeRDP 3.33 does. The
+    /// FreeRDP that WSLg's Weston is built with refuses the whole layout for it
+    /// (disp_server_is_monitor_layout_valid in channels/disp/server/disp_main.c), and then takes no
+    /// other layout in that session (observed live). Windows Server 2025 scales programs by the desktop
+    /// scale factor alone, with a size and without (observed live).
+    private var sentPhysicalSize: RDPDisplayPhysicalSize {
+        let size = RDPDisplayPhysicalSize(widthMillimeters: physicalWidth, heightMillimeters: physicalHeight)
+        guard !size.isValid else {
+            return size
+        }
+        // An inch, 25.4 mm, has 96 pixels at 100 %. In range for every monitor a layout can have: 11 mm for
+        // 200 pixels at 500 %, 2,167 mm for 8192 at 100 %.
+        let pixelsPer2540Millimeters = 96 * UInt64(clampedDesktopScaleFactor(desktopScaleFactor))
+        func millimeters(_ pixels: UInt32) -> UInt32 {
+            let rounded = (UInt64(pixels) * 2540 + pixelsPer2540Millimeters / 2) / pixelsPer2540Millimeters
+            return UInt32(min(10_000, max(10, rounded)))
+        }
+        return RDPDisplayPhysicalSize(widthMillimeters: millimeters(width), heightMillimeters: millimeters(height))
+    }
+
     func encoded() -> Data {
+        let physicalSize = sentPhysicalSize
         var data = Data()
         data.appendLittleEndianUInt32(flags)
         data.appendLittleEndianUInt32(UInt32(bitPattern: left))
         data.appendLittleEndianUInt32(UInt32(bitPattern: top))
         data.appendLittleEndianUInt32(width)
         data.appendLittleEndianUInt32(height)
-        data.appendLittleEndianUInt32(physicalWidth)
-        data.appendLittleEndianUInt32(physicalHeight)
+        data.appendLittleEndianUInt32(physicalSize.widthMillimeters)
+        data.appendLittleEndianUInt32(physicalSize.heightMillimeters)
         data.appendLittleEndianUInt32(orientation)
         data.appendLittleEndianUInt32(desktopScaleFactor)
         data.appendLittleEndianUInt32(deviceScaleFactor)
