@@ -136,7 +136,26 @@
   sent once it is due. It was dropped, and the video stayed away unless more of
   it failed to decode.
 - The desktop's picture is opaque. Transparency from the server's Alpha codec,
-  fills and copies was left in it, so a view with something behind it showed that.
+  fills and copies was left in it, and in a session without RDPGFX the fourth
+  byte of its 32-bit pixels, mostly 0, so a view with something behind it showed
+  that. `RDPGraphicsFrameSnapshot.decodedBitmapData` is opaque there too.
+- The copies of video a frame makes on a surface show in one picture, once all
+  are made. Each made one of its own, up to thousands in a frame.
+- Video with a side under 64 pixels, which macOS decodes in software, comes back
+  with the next keyframe after an update that did not decode. It stayed away
+  until the server changed the stream's settings, as with a resize.
+- A ClearCodec update for a place outside its surface no longer has every later
+  ClearCodec update refused.
+- A progressive RemoteFX region larger than its tiles draws only those. Beside
+  them, old pixels covered newer video.
+- A graphics output of more than 1 GiB of pixels is refused, as such a desktop
+  is without RDPGFX. Two short messages could have RDPKit take several times
+  that.
+- `RDPLiveSession` waits for an app whose main thread falls far behind: past
+  6,000 deliveries or 120 pictures, the session takes nothing more from the
+  server until it has caught up. They filled the memory without a limit. Its
+  handlers must hold no lock while they call `deliver(_:)` that main-thread work
+  takes too.
 - What a server draws on a surface it deletes in the same frame no longer flashes
   up on the desktop.
 - A Display Control layout has a physical size for each monitor also when the app
