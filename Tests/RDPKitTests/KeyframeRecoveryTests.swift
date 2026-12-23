@@ -48,7 +48,7 @@ import Testing
 }
 
 /// A surface that starts to wait too soon after a request has one of its own once it is due,
-/// though nothing more is drawn there, unless its video shows first.
+/// though nothing more is drawn there, unless its video shows first or is drawn over.
 @Test func aKeyframeRequestThatCameTooSoonStaysDue() {
     var requests = RDPKeyframeRequests()
     let start = Date()
@@ -62,6 +62,11 @@ import Testing
     shown.videoShown(surfaceID: 2)
     #expect(shown.isWaiting)
     #expect(shown.timeUntilRequest(at: start + 1) == nil)
+
+    var repainted = requests
+    repainted.stopWaiting(surfaceID: 2)
+    #expect(repainted.isWaiting)
+    #expect(repainted.timeUntilRequest(at: start + 1) == nil)
 
     let dueAt = start + RDPKeyframeRequests.minimumInterval
     let isDue = [requests.isRequestDue(at: start + 2), requests.isRequestDue(at: dueAt), requests.isRequestDue(at: dueAt + 60)]
@@ -592,6 +597,27 @@ func videoThatFailsOnAHiddenSurfaceAsksForAKeyframeWhereItIsCopied(inItsFrame: B
     #expect(harness.connection.keyframeRequests.isWaiting && harness.connection.isKeyframeRequestHeld)
     try harness.frame(fill(1, [1, 2, 3, 0xFF], RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)))
     #expect(harness.connection.isKeyframeRequestHeld)
+}
+
+/// The session goes on waking for a request that was not due yet when it woke.
+@Test func aSessionWakesAgainForAKeyframeRequest() throws {
+    let harness = try UndecodedVideoHarness()
+    let units = try greys(100)
+    harness.failing.withLock { $0 = [7, 8] }
+    try harness.graphics(
+        createSurface(7, width: 64, height: 64),
+        mapToOutput(7),
+        createSurface(8, width: 64, height: 64),
+        mapToWindow(surface: 8, window: 6, width: 64, height: 64)
+    )
+    try harness.frame(video(7, units[0]))
+    try harness.frame(video(8, units[0]))
+    let first = try #require(harness.connection.keyframeWakeAt)
+    #expect(first > .now())
+
+    harness.wake()
+    let second = try #require(harness.connection.keyframeWakeAt)
+    #expect(second > .now())
 }
 
 /// A ResetGraphics may list no monitors ([MS-RDPEGFX] 2.2.2.14): the session then asks for a

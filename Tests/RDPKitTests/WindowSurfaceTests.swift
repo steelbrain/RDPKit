@@ -994,6 +994,7 @@ private func anOpaqueWindowScalesItsVideo(video: WindowVideo) throws {
     ("a bitmap", nil, [60, 50]),
     ("video", .square64, [60, 50]),
     ("video of its middle", RDPGFXRect16(left: 16, top: 32, right: 48, bottom: 64), [32, 18]),
+    ("video of its corner", RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64), [28, 18]),
     ("video beside what it shows", RDPGFXRect16(left: 32, top: 60, right: 64, bottom: 64), [32, 4]),
 ] as [(String, RDPGFXRect16?, [Int])])
 func aWindowsDecodedImageIsItsPartOfTheSurface(update: String, videoRect: RDPGFXRect16?, size: [Int]) throws {

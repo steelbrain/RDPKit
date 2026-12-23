@@ -228,6 +228,41 @@ func aSurfaceReadBetweenStagedCopiesHasTheFirstsPixels(reader: String) throws {
     }
 }
 
+/// Staged video goes to a second surface too once that has a keyframe to go on from. When the last
+/// one is older than the video held, the copy asks for another, and shows what the next brings.
+@Test func stagedVideoCopiedToAnotherSurfaceAfterTooMuchOfItAsksForAKeyframe() throws {
+    let count = RDPGFXSurfaceCompositor.maximumHeldVideoCount + 4
+    let units = try encodeH264AnnexB(
+        frames: (0 ..< count).map { (luma: UInt8(60 + $0 * 5), chroma: 128) },
+        width: 64,
+        height: 64,
+        usingSoftwareEncoder: true
+    )
+    let toDesktop = copySurface(9, to: 1, .square64, at: [(0, 0)])
+    let toWindow = copySurface(9, to: 3, .square64, at: [(0, 0)])
+    var frames = [[
+        resetGraphics(width: 64, height: 64),
+        createSurface(1, width: 64, height: 64),
+        mapToOutput(1),
+        createSurface(3, width: 64, height: 64),
+        mapToWindow(surface: 3, window: 5, width: 64, height: 64),
+        createSurface(9, width: 64, height: 64),
+    ]]
+    frames += units.map { [video(9, $0), toDesktop] }
+    #expect(try !show(frames).asksForKeyframe)
+
+    frames[count].append(toWindow)
+    let late = try show(frames)
+    #expect(late.failures == [] && late.asksForKeyframe)
+    #expect(late.pictures.last { $0.frame.windowMapping == nil }?.isGrey(60 + (count - 1) * 5, 32, 32) == true)
+
+    frames.append([video(9, try greys(200)[0]), toDesktop, toWindow])
+    let answered = try show(frames)
+    #expect(answered.failures == [])
+    #expect(answered.pictures.last { $0.frame.windowMapping == nil }?.isGrey(200, 32, 32) == true)
+    #expect(answered.pictures.last { $0.frame.windowMapping != nil }?.isGrey(200, 32, 32) == true)
+}
+
 /// A surface keeps its size when it gets part of a larger update, and so its scale and its
 /// place when it is mapped later.
 @Test func aSurfaceKeepsItsSizeUnderPartOfALargerUpdate() throws {
