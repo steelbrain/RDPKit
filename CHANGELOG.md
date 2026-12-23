@@ -228,6 +228,9 @@
   app's window with the desktop's picture while windows show and brings it back at a
   logon screen, a lock or an administrator prompt, follows a change of the screen,
   works without RDPGFX, and tells when the last window has been gone for a while.
+  The keyboard ends up where the server has it, also when the server leaves a
+  switch of the user's out. A window that hides as it is minimized, as all of
+  xrdp's do, stays in the Dock.
   It clips off the black that Windows Server 2025 sends outside a window's round
   corners, and gives windows the Mac's shadow, but for those whose pictures have
   transparency and bring their own.
@@ -237,12 +240,15 @@
   draw the desktop's picture for the window's part of it, and
   `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that part or the
   window's own pictures, with a `cornerRadius` for a server that sends black
-  outside round corners (`RDPRemoteAppSession.roundsCorners`). `RDPRemoteAppScreen` turns a window's place on the
-  server into its `NSWindow`'s frame in points and back for
-  `RDPRemoteAppSession.moveWindow`, at any scale and with several monitors. The
-  frame covers `RDPRemoteAppWindow.frameWithResizeMargins`, the strips outside
-  the window in which Windows has the user drag its edges, and the viewport puts
-  the window in it on the screen's own pixels. Without `showRemoteAppWindow` the
+  outside round corners (`RDPRemoteAppSession.roundsCorners`).
+  `RDPRemoteAppScreen` turns a window's place on the server into its `NSWindow`'s
+  frame in points and back for `RDPRemoteAppSession.moveWindow`, at any scale and
+  with several monitors. The frame covers
+  `RDPRemoteAppWindow.frameWithResizeMargins`, the strips outside the window in
+  which Windows has the user drag its edges, and the viewport puts the window in
+  it on the screen's own pixels. No window is larger than 32,767 pixels or a
+  million pixels away, whatever the server says: AppKit ends an app that makes one
+  too large. Without `showRemoteAppWindow` the
   view shows the desktop's pictures only. What it sets can be set alone too:
   `remoteAppWindowID`, `drawsBackground` for the black behind the video, and
   `RDPRemoteDesktopVideoLayout.visibleRects` to show only parts of it.
@@ -265,7 +271,8 @@
   until the first window opens and at a logon screen, a lock or an administrator
   prompt. The connection ends 20 seconds after the last window closed. For a server
   that draws at 100 % only, as xrdp does, a connection can ask for that, so its
-  windows are not half their size on a Retina screen.
+  windows are not half their size on a Retina screen. The connections of one
+  account share its saved password, which goes with the last one that remembers it.
 - `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark` and
   `RDPRemoteAppCapture` take `--scale <percent>`, how large the server is asked
   to draw, 100 by default.

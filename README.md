@@ -278,6 +278,17 @@ session.start(
         configuration: configuration,
         onGraphicsFrame: run.onGraphicsFrame,
         onInputReady: { input in recipient.deliver { $0.inputSession = input } },
+        onDisplayControlReady: { control in
+            recipient.deliver { windows in
+                windows.onDisplayChange = { control.send($0) }
+                // The screen can have changed while the session connected.
+                if let desktop = windows.desktop,
+                   desktop.monitorLayout != control.lastSentLayout ?? control.connectLayout
+                {
+                    control.send(desktop)
+                }
+            }
+        },
         onRemoteAppReady: { remoteApp in recipient.deliver { $0.attach(remoteApp) } },
         onRemoteAppEvent: { event in recipient.deliver { $0.handle(event) } },
         liveReport: run.liveReport,
@@ -291,11 +302,21 @@ Command-`, the Window menu and the Dock icon's menu lead to them. Dialogs and
 menus stay in front of the window they belong to and are not listed. Close,
 Minimize and Zoom in the app's menus go to the server, so a program can still
 ask about unsaved changes, and focus, order, minimizing and moving follow
-whichever side changed them. For the Dock icon to bring back minimized windows:
+whichever side changed them. A window that hides as it is minimized, as all of
+xrdp's do and those of programs that go to Windows' notification area, stays in
+the Dock, as notification icons are not shown.
+
+The app's delegate has two answers to give. The Dock icon brings back minimized
+windows, and an app that quits with its last window must not while a session
+runs: AppKit asks between a program's splash screen and its main window too.
 
 ```swift
 func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
     RDPRemoteAppWindowsController.shouldHandleReopen()
+}
+
+func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
+    !isSessionRunning
 }
 ```
 
@@ -310,7 +331,7 @@ xrdp 0.10.1 draws at 100 % whatever it is asked for, which on a Retina screen is
 half the normal size: call `show(on:isAtScreenScale:)` with false for it, and the
 desktop has the screen's size in points. Weston draws at whole multiples only,
 150 % as 100 %. When the screen changes, `onDisplayChange` has the desktop to ask
-for through `RDPDisplayControlSession.send(_:)`.
+for through Display Control: until the server has it, clicks can miss.
 
 Windows Server 2025 ends the session about 20 seconds after the last window has
 closed. With Weston and xrdp it stays open, and nothing tells that a program has
@@ -356,8 +377,9 @@ controller goes by.
 - **Latest frames.** A server sends a frame only when something changes, so keep
   the latest of the desktop and of each window for views made later. One can come
   before its window's `windowCreated`. Drop a window's with `windowDeleted`, and
-  with `synchronizationCompleted` those of windows the server never listed:
-  Windows sends one as large as the desktop in every connection.
+  those of windows the server never lists, with `synchronizationCompleted` or
+  some seconds after they came later than that: Windows sends pictures as large
+  as the desktop of such windows in every connection.
 - **Places.** The server counts pixels, right of and down from the primary
   monitor's top-left corner; AppKit counts points, up from the bottom of the
   screen with the menu bar. `RDPRemoteAppScreen` converts: `frame(of:)` is where a
@@ -371,7 +393,9 @@ controller goes by.
   program runs. An `ownerID` names the window a dialog or menu belongs to, or one
   the server never sends, as xrdp's do for a program's main window.
   `hasTaskbarButton` is false for windows not to list, but Windows leaves it true
-  for dialogs and menus.
+  for dialogs and menus. No style says whether a window has a caption: a dialog
+  without a close box is told from a menu by its title, which can come a moment
+  after the window.
 - **The `NSWindow`.** A `[.borderless, .miniaturizable]` one that overrides
   `canBecomeKey` and `canBecomeMain`, with a clear background, `isOpaque` false and
   `ignoresMouseEvents` false, so that what the remote window leaves clear shows
@@ -380,20 +404,26 @@ controller goes by.
   input view sets `tracksPointerWithoutKeyWindow`.
 - **Corners and shadow.** When `RDPRemoteAppSession.roundsCorners` says so, give
   `showRemoteAppWindow` a `cornerRadius`, or each window has black corners: 8
-  points, 4 with the extended style WS_EX_TOOLWINDOW, and 0 for a maximized window
-  or a popup window without a frame. It leaves a picture with transparency
-  (`windowMapping.hasAlpha`) alone; turn `hasShadow` off for that one, as it brings
-  its own. For the others call `invalidateShadow()` when the size or the corners
-  change: AppKit keeps the shadow of a window that is not opaque.
+  points, 4 with the extended style WS_EX_TOOLWINDOW, and 0 for a maximized
+  window or a popup window without a frame, such as a program's own menu. It
+  leaves a picture with transparency (`windowMapping.hasAlpha`) alone; turn
+  `hasShadow` off for that one, as it brings its own. For the others call
+  `invalidateShadow()` when the size or the corners change: AppKit keeps the
+  shadow of a window that is not opaque.
 - **Minimizing.** Windows puts a minimized window far off the desktop: miniaturize
   its `NSWindow` in place. Go by changes of `showState` and not by
   `isMiniaturized`, which changes only once the animation is over: Windows can say
   `.minimized` and `.normal` within 10 ms when a window is restored. The delegate
   hears of these calls too, so tell the server only what the user did
-  (`perform(.restore, onWindow:)` or `.minimize`).
+  (`perform(.restore, onWindow:)` or `.minimize`). A window that turns `.hidden`
+  in answer to `.minimize` is minimized to the user, and `.restore` brings it
+  back: all of xrdp's are so.
 - **Focus and order.** Input goes to the server's desktop, where another window may
   lie in front. When the user turns to a window, call `setActive(true, window:)`,
   and order the app's windows as `activeWindowChanged` and `windowOrderChanged` say.
+  Not every call gets an answer: Windows makes one switch of several quick ones,
+  and none to a window behind its modal dialog. A second or so after the last one,
+  go by the server's active window, as what is typed goes there. xrdp names none.
 - **The desktop.** While `desktopMonitoringChanged(isMonitored: false)` was the last
   word, there are no windows, and the user needs the desktop's picture.
 
