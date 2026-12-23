@@ -141,6 +141,9 @@
   mm, for which Weston refuses the layout and all later ones, so its desktop never
   changed size and no keyframe request was answered. Windows Server 2025 scales
   programs as before.
+- RDPClient deletes an account's saved password only when no other connection
+  remembers it. Saving a connection with Remember off, or connecting so, deleted
+  it for the others too.
 
 ### Additions
 
