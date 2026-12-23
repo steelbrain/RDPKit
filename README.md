@@ -426,10 +426,12 @@ controller goes by.
   and order the app's windows as `activeWindowChanged` and `windowOrderChanged` say.
   What is typed goes to the server's active window. Windows can lose a call that
   comes while it makes another switch: once `activeWindowChanged` names the earlier
-  window, call again for the later one. It ignores a click on a window behind its
-  modal dialog, whose `style` has `WS_DISABLED` (0x0800_0000): leave the keyboard
-  where it was. Weston names the active window when it next draws, which can be much
-  later, and xrdp never does.
+  window, call again for the later one. It can lose one, too, that comes up to
+  30 ms after `setActive(false, window:)`, and then its last word is
+  `activeWindowChanged(id: nil)`: call again when that still is so after a second.
+  It ignores a click on a window behind its modal dialog, whose `style` has
+  `WS_DISABLED` (0x0800_0000): leave the keyboard where it was. Weston names the
+  active window when it next draws, which can be much later, and xrdp never does.
 - **The desktop.** While `desktopMonitoringChanged(isMonitored: false)` was the last
   word, there are no windows, and the user needs the desktop's picture.
 

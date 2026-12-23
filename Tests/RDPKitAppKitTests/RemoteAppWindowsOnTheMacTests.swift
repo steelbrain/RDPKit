@@ -494,6 +494,54 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.server.asked.isEmpty)
     }
 
+    /// The user leaves the app and is back within 20 ms: Windows Server 2025 loses the switch back,
+    /// says that no window is active, and what is typed goes nowhere (observed live).
+    @Test func theServerIsToldAgainWhereItHasNoWindowActive() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        let window = try #require(session.nsWindow(1))
+        func leaveAndReturn() {
+            session.mac.choose(settings)
+            session.mac.choose(window)
+            #expect(session.server.takeAsked() == ["deactivate 1", "activate 1"])
+        }
+        session.handle(.activeWindowChanged(id: 1))
+        leaveAndReturn()
+        session.handle(.activeWindowChanged(id: nil))
+        session.mac.pass(.milliseconds(999))
+        #expect(session.server.asked.isEmpty)
+        session.mac.pass(.milliseconds(1))
+        #expect(session.server.takeAsked() == ["activate 1"])
+        session.handle(.activeWindowChanged(id: 1))
+
+        // Its answer to a switch from before that comes first.
+        leaveAndReturn()
+        session.handle(.activeWindowChanged(id: 1), .activeWindowChanged(id: nil))
+        session.mac.pass(.seconds(1))
+        #expect(session.server.takeAsked() == ["activate 1"])
+
+        // It had none active before, and says nothing. Told in vain it is left alone.
+        leaveAndReturn()
+        session.mac.pass(.seconds(10))
+        #expect(session.server.takeAsked() == ["activate 1"])
+        #expect(session.keyWindowID == 1)
+        session.mac.choose(try #require(session.nsWindow(2)))
+        session.mac.pass(.seconds(10))
+        #expect(session.server.takeAsked() == ["activate 2", "activate 2"])
+        session.mac.choose(window)
+        #expect(session.server.takeAsked() == ["activate 1"])
+        session.handle(.activeWindowChanged(id: 1))
+
+        // The window it names is active, whatever it said before.
+        leaveAndReturn()
+        session.handle(.activeWindowChanged(id: nil), .activeWindowChanged(id: 1))
+        session.mac.pass(.seconds(10))
+        #expect(session.server.asked.isEmpty)
+    }
+
     /// Weston says which window is active when it next draws (observed live): until then neither the
     /// user's switch nor the order of the windows is undone.
     @Test func aServerThatSaysNothingHasMadeTheSwitch() throws {
@@ -589,7 +637,7 @@ struct RemoteAppWindowsOnTheMac {
     /// Whatever the server does with the user's switches and whatever it does by itself: once it is
     /// quiet for a while, the Mac has the keyboard where the server has it. Every other server is one
     /// that need not say so.
-    @Test(arguments: [5, 6, 13, 14] as [UInt64])
+    @Test(arguments: [3, 6, 14, 35] as [UInt64])
     func inTheEndTheKeyboardIsWhereTheServerHasIt(seed: UInt64) throws {
         let session = RemoteAppSessionOnTheMac()
         defer { session.end() }
@@ -607,6 +655,9 @@ struct RemoteAppWindowsOnTheMac {
                 server.switchByItself()
             case 5 where server.random(4) == 0:
                 session.mac.choose(settings)
+                if server.random(2) == 0 {
+                    session.mac.choose(try #require(session.nsWindow(server.someWindow())))
+                }
             case 6 where server.random(4) == 0:
                 try server.replaceWindow()
             default:

@@ -359,7 +359,7 @@ private final class Told<State> {
     notepad.state.apply(.activeWindowChanged(id: 1))
     #expect(notepad.asked { $0.windowBecameKey(2, byClick: true) } == false)
     notepad.state.apply(.activeWindowChanged(id: nil))
-    #expect(notepad.asked { $0.timeToAnswerEnded() } == 2)
+    #expect(notepad.asked { $0.timeToAnswerEnded(keyWindowID: 2) } == 2)
 }
 
 /// A program with a search dialog open asks something: both its windows are disabled.

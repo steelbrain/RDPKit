@@ -202,8 +202,8 @@ final class RemoteAppServerStandIn: RDPRemoteAppWindowServer {
 }
 
 /// A server that activates windows as it likes, by itself too: one as Windows, which takes its time,
-/// loses a switch it is told of while it makes another and ignores a click on a window behind its
-/// modal dialog, or one as Weston, which says what it did only when it next draws.
+/// loses a switch it is told of while it makes another, or right after the keyboard left, and ignores
+/// a click on a window behind its modal dialog, or one as Weston, which says what it did only when it next draws.
 @MainActor
 struct SwitchingServer {
     enum Message {
@@ -316,10 +316,11 @@ struct SwitchingServer {
 
     private mutating func take() {
         var before = active
+        var hasLeft = false
         for message in received {
             switch message {
             case let .activate(id):
-                if windows.contains(id), drawsSeldom || id != before {
+                if windows.contains(id), drawsSeldom || id != before && !(hasLeft && random(2) == 0) {
                     active = id
                 }
             case let .click(id):
@@ -329,6 +330,7 @@ struct SwitchingServer {
             case .deactivate:
                 active = nil
                 before = nil
+                hasLeft = true
             }
         }
         received = []

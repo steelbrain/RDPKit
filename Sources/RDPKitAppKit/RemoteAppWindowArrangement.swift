@@ -340,9 +340,10 @@ struct RDPRemoteAppWindowArrangement {
     }
 
     /// The server has had its time to answer the user's last switch. Returns a window to tell it of.
-    mutating func timeToAnswerEnded() -> UInt32? {
+    /// `keyWindowID` is the one with the keyboard here.
+    mutating func timeToAnswerEnded(keyWindowID: UInt32?) -> UInt32? {
         let activeWindowID = focus.activeWindowID
-        let id = focus.timeToAnswerEnded(keyboardWindowID: keyboardWindowID(for: activeWindowID))
+        let id = focus.timeToAnswerEnded(keyWindowID: keyWindowID, keyboardWindowID: keyboardWindowID(for: activeWindowID))
         isOrderOutdated = isOrderOutdated || focus.activeWindowID != activeWindowID
         return id
     }
@@ -432,6 +433,9 @@ struct RDPRemoteAppWindowArrangement {
 ///
 /// - Windows Server 2025 loses a switch it is told of while it makes another (observed live). It is
 ///   told again.
+/// - It loses one, too, that comes up to 30 ms after the keyboard left: then no window is active, which
+///   is its last word (observed live: so it was in 19 of 60 turns, and in none where its last word was
+///   a window). It is told again.
 /// - Weston says which window is active when it next draws, whenever that is (observed live, and
 ///   `rdp_rail_notify_window_zorder_change` in its rdprail.c). It has made the switch.
 /// - xrdp never says.
@@ -453,9 +457,13 @@ struct RDPRemoteAppFocus {
     private(set) var activeWindowID: UInt32?
     /// Whether the server says which window is active.
     private(set) var isNamedByServer = false
+    /// Whether its last word is that none is.
+    private var isNoneActive = false
     /// The switches the server has not answered.
     private var openSwitches: [Switch] = []
     private var lostWindowID: UInt32?
+    /// Whether the server was told again since the user's last switch, as it had none active.
+    private var wasToldAgain = false
     /// Whether the server was told that the keyboard left: whatever it says until it hears of the
     /// next window can be from before that.
     private var isAway = false
@@ -470,6 +478,7 @@ struct RDPRemoteAppFocus {
     fileprivate private(set) var followedWindowID: UInt32?
 
     mutating func serverActivated(_ id: UInt32?) {
+        isNoneActive = id == nil
         // Windows repeats it with every change of its windows: nothing new, nor an answer to a switch
         // away and back.
         guard id != activeWindowID else {
@@ -497,6 +506,7 @@ struct RDPRemoteAppFocus {
             return false
         }
         isAway = false
+        wasToldAgain = false
         openSwitches.append(Switch(id: id, isTold: !byClick))
         return !byClick
     }
@@ -518,14 +528,17 @@ struct RDPRemoteAppFocus {
     }
 
     /// Takes the user's last switch for made if the server was told, and has it told of a click it did
-    /// not follow. `keyboardWindowID` is the window that takes the keyboard for the server's active
-    /// one.
-    fileprivate mutating func timeToAnswerEnded(keyboardWindowID: UInt32?) -> UInt32? {
-        guard let last = openSwitches.last else {
-            return nil
-        }
+    /// not follow, and once more of the window with the keyboard here if it has none active.
+    /// `keyboardWindowID` is the window that takes the keyboard for the server's active one.
+    fileprivate mutating func timeToAnswerEnded(keyWindowID: UInt32?, keyboardWindowID: UInt32?) -> UInt32? {
+        let last = openSwitches.last
         openSwitches = []
-        guard keyboardWindowID != last.id else {
+        if isNoneActive, !wasToldAgain, let keyWindowID {
+            wasToldAgain = true
+            openSwitches = [Switch(id: keyWindowID, isTold: true)]
+            return keyWindowID
+        }
+        guard let last, keyboardWindowID != last.id else {
             return nil
         }
         // One that never says could have a menu open by the click, which this would close.
@@ -539,9 +552,10 @@ struct RDPRemoteAppFocus {
 
     fileprivate mutating func keyboardLeft() -> UInt32? {
         let id = wantedWindowID
-        let isNamedByServer = isNamedByServer
+        let (isNamedByServer, isNoneActive) = (isNamedByServer, isNoneActive)
         self = RDPRemoteAppFocus()
         self.isNamedByServer = isNamedByServer
+        self.isNoneActive = isNoneActive
         isAway = id != nil
         return id
     }

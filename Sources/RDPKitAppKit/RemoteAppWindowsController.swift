@@ -673,7 +673,7 @@ public final class RDPRemoteAppWindowsController {
             guard let self else {
                 return
             }
-            if let id = arrangement.timeToAnswerEnded() {
+            if let id = arrangement.timeToAnswerEnded(keyWindowID: keyWindowID) {
                 server?.setActive(true, window: id)
                 waitForAnswer()
             }
