@@ -18,24 +18,69 @@ struct RemoteAppWindowCapture {
     var image: CGImage
 }
 
+/// What the tool has the server do in a RemoteApp session; tests stand in for one.
+protocol RemoteAppCommands: Sendable {
+    var isEnhanced: Bool { get }
+    func launch(_ app: RDPRemoteApp) throws -> Bool
+    func perform(_ command: RDPRemoteAppSession.WindowCommand, onWindow id: UInt32) -> Bool
+}
+
+extension RDPRemoteAppSession: RemoteAppCommands {}
+
 /// Keeps a RemoteApp session's windows and their latest pictures as the session's and the
-/// decoder's threads report them, for the main thread to wait on and read.
+/// decoder's threads report them, for the main thread to wait on and read. The windows that were
+/// there before the tool launched its program are told apart from the ones that came after.
 final class RemoteAppCapture: @unchecked Sendable {
+    /// What became of a launch.
+    enum LaunchOutcome: Equatable {
+        case windowShown
+        case refused(RDPRemoteAppLaunchResult)
+        /// Neither came in time, or before the session ended.
+        case nothing
+    }
+
     private let condition = NSCondition()
     private var windowsByID: [UInt32: RDPRemoteAppWindow] = [:]
+    private var listing: RemoteAppWindowListing
+    /// The windows there before the launch, by ID: Windows lists them again with the same ones when
+    /// it comes back to its desktop. Nil before the launch, when none is the program's.
+    private var earlierWindowIDs: Set<UInt32>?
+    private var refusal: RDPRemoteAppLaunchResult?
     private var windowPictures: [UInt64: RDPDecodedFramePresentation] = [:]
     private var desktopPicture: RDPDecodedFramePresentation?
-    private var remoteAppSession: RDPRemoteAppSession?
+    private var remoteAppSession: (any RemoteAppCommands)?
     /// Whether each window has pictures of its own, and the desktop's shows none of them.
     private var isEnhanced = false
     private var endReport: RDPConnectionReport?
 
-    /// The windows the server shows, in the order of their IDs.
-    var shownWindows: [RDPRemoteAppWindow] {
-        condition.withLock { Self.shownWindows(in: windowsByID) }
+    init(listing: RemoteAppWindowListing = RemoteAppWindowListing()) {
+        self.listing = listing
     }
 
-    var session: RDPRemoteAppSession? {
+    /// The windows the server shows that came after the launch, in the order of their IDs.
+    var shownWindows: [RDPRemoteAppWindow] {
+        condition.withLock { shownNewWindows() }
+    }
+
+    /// ``shownWindows`` and the minimized ones, which are open too.
+    var openWindows: [RDPRemoteAppWindow] {
+        condition.withLock { openNewWindows() }
+    }
+
+    /// The windows there before the launch that are open, and those that belong to them, such as a
+    /// dialog one has opened since.
+    var earlierWindows: [RDPRemoteAppWindow] {
+        condition.withLock {
+            guard earlierWindowIDs != nil else {
+                return []
+            }
+            return windowsByID.values
+                .filter { !isNew($0) && $0.showState != .hidden && $0.size.width > 0 && $0.size.height > 0 }
+                .sorted { $0.id < $1.id }
+        }
+    }
+
+    var session: (any RemoteAppCommands)? {
         condition.withLock { remoteAppSession }
     }
 
@@ -44,9 +89,12 @@ final class RemoteAppCapture: @unchecked Sendable {
         condition.withLock { endReport }
     }
 
-    func ready(_ session: RDPRemoteAppSession) {
+    func ready(_ session: any RemoteAppCommands, at date: Date = Date()) {
         record(isEnhanced: session.isEnhanced)
-        update { remoteAppSession = session }
+        update {
+            remoteAppSession = session
+            listing.noteReady(at: date)
+        }
     }
 
     func record(isEnhanced: Bool) {
@@ -57,14 +105,17 @@ final class RemoteAppCapture: @unchecked Sendable {
         update { endReport = report }
     }
 
-    func record(_ event: RDPRemoteAppEvent) {
+    func record(_ event: RDPRemoteAppEvent, at date: Date = Date()) {
         update {
+            listing.note(event, at: date)
             switch event {
             case let .windowCreated(window), let .windowUpdated(window):
                 windowsByID[window.id] = window
             case let .windowDeleted(id):
                 windowsByID[id] = nil
                 windowPictures[UInt64(id)] = nil
+            case let .launchCompleted(result) where !result.succeeded:
+                refusal = result
             default:
                 break
             }
@@ -81,19 +132,56 @@ final class RemoteAppCapture: @unchecked Sendable {
         }
     }
 
-    /// Waits until `isDone` says so of the windows shown; false when `seconds` pass first or the
+    /// Waits until `isDone` says so of ``shownWindows``; false when `seconds` pass first or the
     /// session ends without it.
     func wait(seconds: TimeInterval, until isDone: ([RDPRemoteAppWindow]) -> Bool) -> Bool {
-        let deadline = Date(timeIntervalSinceNow: seconds)
-        return condition.withLock {
-            while true {
-                if isDone(Self.shownWindows(in: windowsByID)) {
+        condition.withLock {
+            wait(until: Date(timeIntervalSinceNow: seconds)) { isDone(shownNewWindows()) }
+        }
+    }
+
+    /// Waits until none of ``openWindows`` is left.
+    func waitForClosing(seconds: TimeInterval) -> Bool {
+        condition.withLock {
+            wait(until: Date(timeIntervalSinceNow: seconds)) { openNewWindows().isEmpty }
+        }
+    }
+
+    /// Waits for the server to start its side of RemoteApp.
+    func waitForSession(seconds: TimeInterval) -> Bool {
+        condition.withLock {
+            wait(until: Date(timeIntervalSinceNow: seconds)) { remoteAppSession != nil }
+        }
+    }
+
+    /// Waits until the server has listed the windows of the session joined, and takes those for the
+    /// ones there before: what comes from now on is the program's. False when `deadline` passes or
+    /// the session ends first, and none is. `announcesCompletion` is asked again when the server has
+    /// been silent, as a Windows server at its logon screen is until the user is logged on.
+    func waitForEarlierWindows(until deadline: Date, announcesCompletion: () -> Bool = { true }) -> Bool {
+        condition.withLock {
+            while endReport == nil {
+                let now = Date()
+                let completionDate = listing.completionDate(announcesCompletion: announcesCompletion())
+                if let completionDate, completionDate <= now {
+                    earlierWindowIDs = (earlierWindowIDs ?? []).union(windowsByID.keys)
+                    refusal = nil
                     return true
                 }
-                guard endReport == nil, condition.wait(until: deadline) else {
+                guard now < deadline else {
                     return false
                 }
+                condition.wait(until: min(deadline, completionDate ?? deadline))
             }
+            return false
+        }
+    }
+
+    /// Waits for the launched program's first window, or for the server to refuse the launch.
+    func waitForLaunch(until deadline: Date) -> LaunchOutcome {
+        condition.withLock {
+            _ = wait(until: deadline) { refusal != nil || !shownNewWindows().isEmpty }
+            return !shownNewWindows().isEmpty ? .windowShown : refusal.map(LaunchOutcome.refused) ?? .nothing
         }
     }
 
@@ -115,11 +203,11 @@ final class RemoteAppCapture: @unchecked Sendable {
         return windows.filter { owners.contains($0.id) == false }
     }
 
-    /// The picture of each window shown that has one, its own or its part of the desktop's, and the
-    /// windows shown that have none.
+    /// The picture of each of ``shownWindows`` that has one, its own or its part of the desktop's, and
+    /// the ones that have none.
     func captures(in context: CIContext) -> (pictures: [RemoteAppWindowCapture], windowsWithoutOne: [RDPRemoteAppWindow]) {
         let (windows, pictures, desktop) = condition.withLock {
-            (Self.shownWindows(in: windowsByID), windowPictures, isEnhanced ? nil : desktopPicture)
+            (shownNewWindows(), windowPictures, isEnhanced ? nil : desktopPicture)
         }
         let desktopImage = desktop.flatMap { RDPCommandLineImage.image(of: $0, in: context) }
         var captures: [RemoteAppWindowCapture] = []
@@ -184,13 +272,47 @@ final class RemoteAppCapture: @unchecked Sendable {
         return context.makeImage()
     }
 
-    private static func shownWindows(in windows: [UInt32: RDPRemoteAppWindow]) -> [RDPRemoteAppWindow] {
-        windows.values
+    // The rest is called with the lock held.
+
+    private func shownNewWindows() -> [RDPRemoteAppWindow] {
+        openNewWindows().filter { $0.showState != .minimized }
+    }
+
+    private func openNewWindows() -> [RDPRemoteAppWindow] {
+        windowsByID.values
             .filter { window in
-                window.showState != .hidden && window.showState != .minimized && !window.isCloaked
+                isNew(window) && window.showState != .hidden && !window.isCloaked
                     && window.size.width > 0 && window.size.height > 0
             }
             .sorted { $0.id < $1.id }
+    }
+
+    /// Whether neither `window` nor one it belongs to was there before the launch.
+    private func isNew(_ window: RDPRemoteAppWindow) -> Bool {
+        guard let earlierWindowIDs else {
+            return false
+        }
+        var id: UInt32? = window.id
+        var seenIDs: Set<UInt32> = []
+        // The server could name owners in a circle.
+        while let current = id, seenIDs.insert(current).inserted {
+            guard !earlierWindowIDs.contains(current) else {
+                return false
+            }
+            id = windowsByID[current]?.ownerID
+        }
+        return true
+    }
+
+    private func wait(until deadline: Date, for isDone: () -> Bool) -> Bool {
+        while true {
+            if isDone() {
+                return true
+            }
+            guard endReport == nil, condition.wait(until: deadline) else {
+                return false
+            }
+        }
     }
 
     private func update(_ change: () -> Void) {

@@ -718,7 +718,9 @@ holding a Microsoft Entra refresh token, asks for the Windows password, and
 saves a frame.
 
 `RDPRemoteAppCapture` starts a program as a RemoteApp, prints what the server
-says of its windows, saves a picture of each as a PNG, and closes them.
+says of its windows, saves a picture of each as a PNG, and closes them. When the
+user's session was still open on the server, the windows it already has stay
+open, with no picture taken.
 
 All of these but `RDPAVDProbe` ask the server to draw at 100 %, or at a Retina
 screen's scale with `--scale 200`.

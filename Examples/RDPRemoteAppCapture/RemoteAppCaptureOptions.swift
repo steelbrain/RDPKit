@@ -62,6 +62,8 @@ struct RemoteAppCaptureOptions: Equatable {
             arguments: arguments,
             workingDirectory: workingDirectory
         )
+        // The tool launches the program itself, once it knows which windows were there before.
+        configuration.remoteAppLaunchCondition = .never
         return configuration
     }
 }

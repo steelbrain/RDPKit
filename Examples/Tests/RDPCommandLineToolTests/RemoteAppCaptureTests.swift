@@ -37,6 +37,16 @@ import Testing
     }
 }
 
+/// A capture of a session without earlier windows, so that every one is the program's.
+private func captureAfterLaunch() -> RemoteAppCapture {
+    var listing = RemoteAppWindowListing()
+    listing.secondsAfterCompletion = 0
+    let capture = RemoteAppCapture(listing: listing)
+    capture.record(.synchronizationCompleted)
+    #expect(capture.waitForEarlierWindows(until: .distantFuture))
+    return capture
+}
+
 private func shownWindow(_ id: UInt32, x: Int32 = 0, y: Int32 = 0, width: UInt32 = 4, height: UInt32 = 4) -> RDPRemoteAppWindow {
     var window = RDPRemoteAppWindow(id: id)
     window.showState = .normal
@@ -144,7 +154,7 @@ private func uncorrectedContext() -> CIContext {
 /// The windows shown each get their own picture where the server sent one, and their part of the
 /// desktop's otherwise; hidden, minimized and deleted ones get none.
 @Test func remoteAppCaptureTakesThePictureOfEachWindowShown() throws {
-    let capture = RemoteAppCapture()
+    let capture = captureAfterLaunch()
     var hidden = shownWindow(3)
     hidden.showState = .hidden
     var minimized = shownWindow(4)
@@ -169,7 +179,7 @@ private func uncorrectedContext() -> CIContext {
 /// picture has not come has none: neither its part of the desktop nor what a window before it with
 /// the same ID left.
 @Test func remoteAppCaptureNamesTheWindowsWithoutAPicture() throws {
-    let capture = RemoteAppCapture()
+    let capture = captureAfterLaunch()
     try capture.record(presentation(width: 12, height: 8))
     capture.record(.windowCreated(shownWindow(1)))
     try capture.record(presentation(width: 4, height: 4, windowID: 1, blue: 200))
@@ -187,7 +197,7 @@ private func uncorrectedContext() -> CIContext {
 
 /// A window the server cloaks is one the user does not see.
 @Test func remoteAppCaptureLeavesCloakedWindowsOut() {
-    let capture = RemoteAppCapture()
+    let capture = captureAfterLaunch()
     var cloaked = shownWindow(1)
     cloaked.isCloaked = true
     capture.record(.windowCreated(cloaked))
@@ -211,7 +221,7 @@ private func uncorrectedContext() -> CIContext {
 }
 
 @Test func remoteAppCaptureStopsWaitingWhenTheSessionEnds() async {
-    let capture = RemoteAppCapture()
+    let capture = captureAfterLaunch()
     #expect(capture.wait(seconds: 0.01) { !$0.isEmpty } == false)
     let waited = Task.detached { capture.wait(seconds: 60) { !$0.isEmpty } }
     capture.record(.windowCreated(shownWindow(1)))

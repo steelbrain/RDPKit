@@ -223,8 +223,8 @@
   `RDPAVDConnection.prepare` runs it with `startsRemoteApp`. Azure Virtual
   Desktop's RemoteApps are not checked live.
 - `Examples/RDPRemoteAppCapture` starts a program as a RemoteApp, prints what
-  the server says of its windows, saves each window's picture and closes the
-  windows of the session.
+  the server says of its windows, saves each window's picture and closes them.
+  Windows the session had before stay open.
 - `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark` and
   `RDPRemoteAppCapture` take `--scale <percent>`, how large the server is asked
   to draw, 100 by default.
