@@ -1,0 +1,399 @@
+#if os(macOS)
+import AppKit
+import RDPKit
+@testable import RDPKitAppKit
+import Testing
+
+/// Counts how often the shadow of a window it was made the class of is drawn again.
+private final class ShadowCountingWindow: RDPRemoteAppNSWindow {
+    static var shadowCount = 0
+
+    override func invalidateShadow() {
+        Self.shadowCount += 1
+        super.invalidateShadow()
+    }
+}
+
+/// A window as the Dock and the screen have it, for what depends on nothing else.
+private final class PlacedWindow: RDPRemoteAppNSWindow {
+    var isInDock = false
+    private(set) var wasRestored = false
+
+    override var isVisible: Bool {
+        !isInDock
+    }
+
+    override var isMiniaturized: Bool {
+        isInDock
+    }
+
+    override func deminiaturize(_: Any?) {
+        wasRestored = true
+    }
+}
+
+/// `RDPRemoteAppWindowsController` with real windows: what the server says, what the user does, and
+/// what comes of it on the Mac and at the server.
+@MainActor
+@Suite(.enabled(if: hasScreen))
+struct RemoteAppWindowsOnTheMac {
+    // MARK: - Windows come and go
+
+    /// A clear window would show nothing: one waits for its picture, though not for ever if the user
+    /// may have to answer it.
+    @Test func aWindowWithoutAPictureShowsItsTitleAfterAWhile() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        // A helper of Windows' own, such as the one over half the screen while a window is dragged.
+        let helper = remoteWindow(3, "Helper", style: 0x8000_0000, extendedStyle: 0x0800_0080)
+        try session.open(remoteWindow(1, "Late"), withPicture: false)
+        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x800B_0000), withPicture: false)
+        try session.open(helper, withPicture: false)
+        #expect(session.shown.isEmpty)
+        #expect(session.windows.phase == .starting)
+
+        session.mac.pass(.seconds(3))
+        #expect(session.shown == [2, 1])
+        #expect(session.windows.phase == .windows)
+        #expect(session.placeholder(1)?.isHidden == false)
+
+        session.windows.present(try picture(windowID: 1))
+        #expect(session.placeholder(1)?.isHidden == true)
+        #expect(session.placeholder(2)?.isHidden == false)
+    }
+
+    /// The server sends a picture only as it changes, and the first can come before its window.
+    @Test func aWindowTakesThePictureThatCameBeforeIt() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        session.windows.present(try picture(windowID: 1))
+        try session.open(remoteWindow(1), withPicture: false)
+        #expect(session.shown == [1])
+    }
+
+    @Test func aDialogAndAMenuGoWithTheirWindow() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x800B_0000))
+        try session.open(remoteWindow(3, "", owner: 1, style: 0x8000_0000, extendedStyle: 0x88))
+        #expect(session.nsWindow(2)?.parent === session.nsWindow(1))
+        #expect(session.nsWindow(3)?.parent === session.nsWindow(1))
+        #expect(session.nsWindow(2)?.canBecomeKey == true)
+        #expect(session.nsWindow(3)?.canBecomeKey == false)
+        #expect(session.nsWindow(3)?.canBecomeMain == false)
+        // The server sees the pointer move over the menu, though another window has the keyboard.
+        #expect(session.inputView(3)?.tracksPointerWithoutKeyWindow == true)
+        #expect(session.inputView(1)?.tracksPointerWithoutKeyWindow == false)
+    }
+
+    @Test func theWindowMenuListsMainWindowsUnderTheirTitles() throws {
+        let session = RemoteAppSessionOnTheMac()
+        let menu = NSMenu(title: "Window")
+        let menuBefore = NSApp.windowsMenu
+        NSApp.windowsMenu = menu
+        defer {
+            session.end()
+            NSApp.windowsMenu = menuBefore
+        }
+        try session.open(remoteWindow(1, "Untitled"))
+        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x800B_0000))
+        #expect(menu.items.map(\.title) == ["Untitled"])
+        session.handle(.windowUpdated(remoteWindow(1, "Letter")))
+        #expect(menu.items.map(\.title) == ["Letter"])
+        session.windows.reset()
+        #expect(menu.items.isEmpty)
+    }
+
+    /// AppKit unhides an app that brings in a window.
+    @Test func whileTheAppIsHiddenNoWindowComesIn() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        session.mac.isHidden = true
+        try session.open(remoteWindow(1))
+        #expect(session.nsWindow(1) == nil)
+
+        session.mac.isHidden = false
+        NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: nil)
+        session.nsWindow(1)?.alphaValue = 0
+        session.mac.pass()
+        #expect(session.shown == [1])
+    }
+
+    @Test func afterResetNothingIsLeftOfTheSession() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        session.windows.sessionWindow = sessionWindow
+        session.windows.inputSession = InputStandIn()
+        try session.open(remoteWindow(1))
+        let window = try #require(session.nsWindow(1))
+        #expect(window.isVisible)
+        #expect(sessionWindow.isVisible == false)
+
+        session.windows.reset()
+        #expect(window.isVisible == false)
+        #expect(session.windows.presenters.isEmpty)
+        #expect(session.windows.inputSession == nil)
+        #expect(session.windows.phase == .starting)
+        #expect(sessionWindow.isVisible)
+    }
+
+    // MARK: - The session window
+
+    @Test func theSessionWindowShowsWhileTheProgramHasNone() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        session.mac.choose(sessionWindow)
+        session.windows.sessionWindow = sessionWindow
+        try session.open(remoteWindow(1))
+        #expect(sessionWindow.isVisible == false)
+        #expect(session.keyWindowID == 1)
+
+        // The user wants it beside the program's.
+        session.windows.isSessionWindowRequested = true
+        #expect(sessionWindow.isVisible)
+        session.windows.isSessionWindowRequested = false
+        #expect(sessionWindow.isVisible == false)
+
+        // Between a splash screen and a main window it stays away, and it is back at the lock screen.
+        session.handle(.windowDeleted(id: 1))
+        #expect(sessionWindow.isVisible == false)
+        session.handle(.desktopMonitoringChanged(isMonitored: false))
+        #expect(sessionWindow.isVisible)
+        #expect(session.mac.keyWindow === sessionWindow)
+    }
+
+    /// The first window comes in with its picture, which can be after the server activated it.
+    @Test func theServerIsNotToldOfTheWindowItActivatedItself() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        session.mac.choose(sessionWindow)
+        session.windows.sessionWindow = sessionWindow
+        session.handle(.activeWindowChanged(id: 1))
+        try session.open(remoteWindow(1))
+        #expect(session.keyWindowID == 1)
+        #expect(session.server.asked.isEmpty)
+    }
+
+    // MARK: - Focus
+
+    @Test func theKeyboardGoesWhereTheServerActivatesAWindow() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        #expect(session.keyWindowID == nil)
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+        #expect(session.shown == [1, 2])
+        #expect(session.windows.hasKeyWindow)
+        session.handle(.activeWindowChanged(id: 2))
+        #expect(session.keyWindowID == 2)
+        #expect(session.shown == [2, 1])
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// The user is in another window of the app, or in another app.
+    @Test func theServerTakesTheKeyboardFromNoOtherWindow() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        session.mac.choose(settings)
+        try session.open(remoteWindow(1))
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.mac.keyWindow === settings)
+
+        session.mac.deactivate()
+        try session.open(remoteWindow(2))
+        session.handle(.activeWindowChanged(id: 2))
+        #expect(session.mac.keyWindow == nil)
+        #expect(session.windows.hasKeyWindow == false)
+    }
+
+    @Test func theServerIsToldWhereTheUserTurns() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        session.handle(.activeWindowChanged(id: 1))
+
+        session.mac.choose(try #require(session.nsWindow(2)))
+        #expect(session.server.takeAsked() == ["activate 2"])
+        session.handle(.activeWindowChanged(id: 2))
+        // It sees a click by itself.
+        session.mac.click(try #require(session.nsWindow(1)))
+        #expect(session.server.takeAsked().isEmpty)
+        session.handle(.activeWindowChanged(id: 1))
+
+        session.mac.choose(settings)
+        #expect(session.server.takeAsked() == ["deactivate 1"])
+        session.mac.choose(try #require(session.nsWindow(1)))
+        #expect(session.server.takeAsked() == ["activate 1"])
+        session.handle(.activeWindowChanged(id: 1))
+        session.mac.deactivate()
+        #expect(session.server.takeAsked() == ["deactivate 1"])
+    }
+
+    /// The keyboard AppKit gives another window of the app as the program's closes is still the
+    /// session's, for the next window.
+    @Test func theKeyboardComesBackFromTheWindowThatStoodIn() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        settings.orderFront(nil)
+        try session.open(remoteWindow(1))
+        session.handle(.activeWindowChanged(id: 1))
+        session.handle(.windowDeleted(id: 1))
+        #expect(session.mac.keyWindow === settings)
+        #expect(session.server.asked.isEmpty)
+
+        try session.open(remoteWindow(2))
+        session.handle(.activeWindowChanged(id: 2))
+        #expect(session.keyWindowID == 2)
+    }
+
+    // MARK: - Order
+
+    @Test func theWindowsAreInTheServersOrder() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        for id in 1 ... 4 as ClosedRange<UInt32> {
+            try session.open(remoteWindow(id))
+        }
+        #expect(session.shown == [4, 3, 2, 1])
+        for order in [[2, 4, 1, 3], [3, 1, 4, 2], [1, 2, 3, 4]] as [[UInt32]] {
+            session.handle(.windowOrderChanged(order))
+            #expect(session.shown == order)
+        }
+    }
+
+    // MARK: - Minimizing
+
+    @Test func aWindowTheServerMinimizesGoesToTheDockAndBack() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        let place = session.nsWindow(1)?.frame
+        // Windows puts it far off its desktop.
+        var minimized = remoteWindow(1, state: .minimized)
+        minimized.origin = RDPRemoteAppPoint(x: -32_000, y: -32_000)
+        session.handle(.windowUpdated(minimized))
+        #expect(session.mac.animations.map(\.isMinimizing) == [true])
+        #expect(session.nsWindow(1)?.frame == place)
+        session.mac.finishAnimations()
+        #expect(session.shown.isEmpty)
+        #expect(session.windows.phase == .windows)
+
+        session.handle(.windowUpdated(remoteWindow(1)))
+        #expect(session.mac.animations.map(\.isMinimizing) == [false])
+        session.mac.finishAnimations()
+        #expect(session.shown == [1])
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// As from the Dock, and by an app that minimizes others' windows.
+    @Test func theServerIsToldOfAWindowTheUserMinimizesAndRestores() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        let window = try #require(session.nsWindow(1))
+        session.mac.minimize(window)
+        session.mac.finishAnimations()
+        #expect(session.server.takeAsked() == ["minimize 1"])
+        session.handle(.windowUpdated(remoteWindow(1, state: .minimized)))
+        #expect(session.mac.animations.isEmpty)
+
+        session.mac.restore(window)
+        session.mac.finishAnimations()
+        #expect(session.server.takeAsked() == ["restore 1"])
+        session.handle(.windowUpdated(remoteWindow(1)))
+        #expect(session.mac.animations.isEmpty)
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// AppKit shows a window again only if it was on the screen before it was minimized: it is there
+    /// as a clear one.
+    @Test func aWindowThatComesMinimizedIsNotSeenOnTheScreen() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        session.windows.handle(.windowCreated(remoteWindow(1, state: .minimized)))
+        let window = try #require(session.nsWindow(1))
+        #expect(window.alphaValue == 0)
+        session.mac.finishAnimations()
+        #expect(window.alphaValue == 1)
+        #expect(window.isVisible == false)
+    }
+
+    /// macOS restores a window by itself only while none of the app's shows.
+    @Test func theDockIconBringsBackTheWindowUsedLast() {
+        _ = NSApplication.shared
+        let windows = [PlacedWindow(), PlacedWindow(), PlacedWindow()]
+        defer { windows.forEach { $0.close() } }
+        #expect(RDPRemoteAppWindowsController.shouldHandleReopen())
+        windows.forEach { $0.isInDock = true }
+        windows[1].becomeKey()
+        #expect(RDPRemoteAppWindowsController.shouldHandleReopen() == false)
+        #expect(windows.map(\.wasRestored) == [false, true, false])
+
+        windows[0].isInDock = false
+        #expect(RDPRemoteAppWindowsController.shouldHandleReopen())
+        #expect(windows.map(\.wasRestored) == [false, true, false])
+    }
+
+    // MARK: - How a window looks
+
+    @Test func aWindowGetsTheRadiusOfTheServersCorners() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1), withPicture: false)
+        #expect(session.videoView(1)?.videoLayout?.cornerRadius == 8)
+        #expect(session.placeholder(1)?.cornerRadius == 8)
+        session.handle(.windowUpdated(remoteWindow(1, state: .maximized)))
+        #expect(session.videoView(1)?.videoLayout?.cornerRadius == 0)
+        #expect(session.placeholder(1)?.cornerRadius == 0)
+    }
+
+    /// AppKit keeps the shadow of a window that is not opaque as it was until told.
+    @Test func theShadowIsDrawnAgainWhenTheOutlineChanges() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1), withPicture: false)
+        let window = try #require(session.nsWindow(1))
+        object_setClass(window, ShadowCountingWindow.self)
+        defer { object_setClass(window, RDPRemoteAppNSWindow.self) }
+        func redraws(_ change: () throws -> Void) rethrows -> Int {
+            let before = ShadowCountingWindow.shadowCount
+            try change()
+            return ShadowCountingWindow.shadowCount - before
+        }
+        #expect(try redraws { session.windows.present(try picture(windowID: 1)) } == 1)
+        #expect(try redraws { session.windows.present(try picture(windowID: 1)) } == 0)
+        #expect(redraws { session.handle(.windowUpdated(remoteWindow(1, state: .maximized))) } == 1)
+        session.mac.minimize(window)
+        #expect(redraws { session.mac.finishAnimations() } == 0)
+        session.mac.restore(window)
+        #expect(redraws { session.mac.finishAnimations() } == 1)
+    }
+
+    /// It is all the server's picture: round corners show what is behind them, and one partly off the
+    /// screen stays there.
+    @Test func theWindowIsAsTheServerHasIt() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        let window = try #require(session.nsWindow(1))
+        #expect(window.isOpaque == false)
+        #expect(window.backgroundColor == .clear)
+        #expect(window.collectionBehavior.contains(.participatesInCycle))
+        let outside = CGRect(x: -500, y: -500, width: 800, height: 600)
+        #expect(window.constrainFrameRect(outside, to: NSScreen.screens.first) == outside)
+        // An assistive app closes it, say.
+        #expect(window.delegate?.windowShouldClose?(window) == false)
+        #expect(session.server.asked == ["close 1"])
+    }
+}
+#endif

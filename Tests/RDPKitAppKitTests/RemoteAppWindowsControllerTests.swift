@@ -4,44 +4,6 @@ import RDPKit
 @testable import RDPKitAppKit
 import Testing
 
-/// The server's end, which records what the windows ask of it. A window comes onto the screen only
-/// once the main queue has run after its first picture, which no test waits for.
-private final class RemoteAppServerStandIn: RDPRemoteAppWindowServer {
-    let isEnhanced = true
-    let roundsCorners = true
-    private(set) var asked: [String] = []
-
-    func setActive(_ isActive: Bool, window id: UInt32) -> Bool {
-        asked.append("\(isActive ? "activate" : "deactivate") \(id)")
-        return true
-    }
-
-    func perform(_ command: RDPRemoteAppSession.WindowCommand, onWindow id: UInt32) -> Bool {
-        asked.append("\(command) \(id)")
-        return true
-    }
-
-    func moveWindow(
-        _ window: RDPRemoteAppWindow,
-        to origin: RDPRemoteAppPoint,
-        size: RDPRemoteAppSize,
-        isSnapped _: Bool
-    ) -> Bool {
-        asked.append("move \(window.id) to \(origin.x),\(origin.y) \(size.width)x\(size.height)")
-        return true
-    }
-}
-
-private func window(_ id: UInt32, _ title: String) -> RDPRemoteAppWindow {
-    var window = RDPRemoteAppWindow(id: id)
-    window.title = title
-    window.style = 0x000F_0000
-    window.showState = .normal
-    window.origin = RDPRemoteAppPoint(x: 100, y: 50)
-    window.size = RDPRemoteAppSize(width: 800, height: 600)
-    return window
-}
-
 @MainActor
 private func nsWindow(_ title: String) throws -> RDPRemoteAppNSWindow {
     try #require(NSApp.windows.lazy.compactMap { $0 as? RDPRemoteAppNSWindow }.first { $0.title == title })
@@ -50,29 +12,6 @@ private func nsWindow(_ title: String) throws -> RDPRemoteAppNSWindow {
 @MainActor
 private func inputView(_ title: String) throws -> RDPRemoteInputView {
     try #require(nsWindow(title).contentView?.subviews.lazy.compactMap { $0 as? RDPRemoteInputView }.first)
-}
-
-private final class InputStandIn: RDPInputEventSending {
-    let supportsUnicodeInput = true
-    func send(_: [RDPSlowPathInputEvent]) {}
-}
-
-/// A picture of the desktop, or of one window.
-private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? = nil) throws -> RDPDecodedFramePresentation {
-    var imageBuffer: CVPixelBuffer?
-    #expect(CVPixelBufferCreate(kCFAllocatorDefault, Int(width), Int(height), kCVPixelFormatType_32BGRA, nil, &imageBuffer) == kCVReturnSuccess)
-    var frame = RDPGraphicsFrameSnapshot(
-        frameID: nil,
-        surfaceID: 0,
-        codecID: 0,
-        codecName: "test",
-        pixelFormat: 0,
-        destinationRect: RDPFrameRect(left: 0, top: 0, right: width, bottom: height),
-        regionRects: [],
-        encodedVideoData: Data()
-    )
-    frame.windowMapping = windowID.map { RDPGraphicsWindowMapping(windowID: $0, width: width, height: height) }
-    return try RDPDecodedFramePresentation(frame: frame, imageBuffer: #require(imageBuffer))
 }
 
 /// What the File and Window menus ask of the key window. AppKit has a borderless window refuse all
@@ -85,8 +24,8 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
     defer { windows.reset() }
     windows.attach(server)
-    var remoteWindow = window(1, title)
-    windows.handle(.windowCreated(remoteWindow))
+    var maximized = remoteWindow(1, title)
+    windows.handle(.windowCreated(maximized))
 
     let shown = try nsWindow(title)
     #expect(shown.canBecomeKey)
@@ -99,8 +38,8 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
         #expect(shown.validateUserInterfaceItem(NSMenuItem(title: "", action: command, keyEquivalent: "")))
         shown.perform(command, with: nil)
     }
-    remoteWindow.showState = .maximized
-    windows.handle(.windowUpdated(remoteWindow))
+    maximized.showState = .maximized
+    windows.handle(.windowUpdated(maximized))
     shown.performZoom(nil)
     #expect(server.asked == ["close 1", "minimize 1", "maximize 1", "restore 1"])
     // It closes, minimizes and zooms once the server says so.
@@ -116,7 +55,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
     defer { windows.reset() }
     windows.attach(RemoteAppServerStandIn())
-    windows.handle(.windowCreated(window(1, title)))
+    windows.handle(.windowCreated(remoteWindow(1, title)))
 
     #expect(try nsWindow(title).isVisible == false)
     #expect(windows.phase == .starting)
@@ -138,7 +77,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     windows.attach(RemoteAppServerStandIn())
     for (id, hasAlpha) in [(1, false), (2, true)] as [(UInt32, Bool)] {
         let title = "Shadow \(UUID())"
-        windows.handle(.windowCreated(window(id, title)))
+        windows.handle(.windowCreated(remoteWindow(id, title)))
         var picture = try picture(width: 800, height: 600, windowID: UInt64(id))
         picture.frame.windowMapping?.hasAlpha = hasAlpha
         windows.present(picture)
@@ -155,7 +94,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
     defer { windows.reset() }
     windows.updateLayout(RDPServerLayout(monitors: [], graphicsResetCount: 0))
-    windows.handle(.windowCreated(window(1, title)))
+    windows.handle(.windowCreated(remoteWindow(1, title)))
     let input = try inputView(title)
     #expect(input.pointMapping == nil)
 
@@ -174,8 +113,8 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     for id in [nil, 1, 2, 3] as [UInt64?] {
         windows.present(try picture(windowID: id))
     }
-    windows.handle(.windowCreated(window(1, "Kept \(UUID())")))
-    windows.handle(.windowCreated(window(3, "Closed \(UUID())")))
+    windows.handle(.windowCreated(remoteWindow(1, "Kept \(UUID())")))
+    windows.handle(.windowCreated(remoteWindow(3, "Closed \(UUID())")))
     // One can come before its window does.
     #expect(windows.latestFrames.keys.contains(2))
     windows.handle(.synchronizationCompleted)
@@ -190,13 +129,13 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     let titles = ["First \(UUID())", "Second \(UUID())"]
     let session = InputStandIn()
     let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
-    windows.handle(.windowCreated(window(1, titles[0])))
+    windows.handle(.windowCreated(remoteWindow(1, titles[0])))
     let first = try inputView(titles[0])
     windows.inputSession = session
     windows.usesMacLayoutForText = true
     windows.claimsCommandShortcuts = true
     windows.keyboard = .japanese106
-    windows.handle(.windowCreated(window(2, titles[1])))
+    windows.handle(.windowCreated(remoteWindow(2, titles[1])))
 
     for view in [first, try inputView(titles[1])] {
         #expect(view.inputSession === session)
@@ -225,7 +164,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
 
     await withCheckedContinuation { finished in
         windows.onFinish = { finished.resume() }
-        windows.handle(.windowCreated(window(1, title)))
+        windows.handle(.windowCreated(remoteWindow(1, title)))
         windows.handle(.windowDeleted(id: 1))
     }
     #expect(phases == [.desktop, .starting, .noWindow])
@@ -239,7 +178,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     _ = NSApplication.shared
     let title = "Dropped \(UUID())"
     var windows: RDPRemoteAppWindowsController? = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
-    windows?.handle(.windowCreated(window(1, title)))
+    windows?.handle(.windowCreated(remoteWindow(1, title)))
     var isClosed = false
     let observation = try NotificationCenter.default
         .publisher(for: NSWindow.willCloseNotification, object: nsWindow(title))
@@ -256,7 +195,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
 /// A server that draws at 100 % whatever it is asked for, as xrdp does, gets a desktop of the screen's
 /// size in points.
 @MainActor
-@Test(.enabled(if: CGMainDisplayID() != kCGNullDirectDisplay)) func theDesktopHasTheScreensSizeAtEitherScale() throws {
+@Test(.enabled(if: hasScreen)) func theDesktopHasTheScreensSizeAtEitherScale() throws {
     _ = NSApplication.shared
     let screen = try #require(NSScreen.screens.first)
     let title = "Scales \(UUID())"
@@ -265,7 +204,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     let size = screen.visibleFrame.size
     let scale = screen.backingScaleFactor
     #expect(windows.show(on: screen) == RDPDisplayRequest(pointSize: size, backingScaleFactor: scale))
-    windows.handle(.windowCreated(window(1, title)))
+    windows.handle(.windowCreated(remoteWindow(1, title)))
     #expect(try nsWindow(title).frame.size == CGSize(width: 800 / scale, height: 600 / scale))
 
     #expect(windows.show(on: screen, isAtScreenScale: false) == RDPDisplayRequest(pointSize: size, backingScaleFactor: 1))
@@ -275,7 +214,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
 /// Clicks reach the server's window under them only where the Mac has it in the same place. Without a
 /// screen, as on a machine nobody is logged in to, there is no place.
 @MainActor
-@Test(.enabled(if: CGMainDisplayID() != kCGNullDirectDisplay)) func aWindowMovedOnTheMacIsMovedOnTheServer() throws {
+@Test(.enabled(if: hasScreen)) func aWindowMovedOnTheMacIsMovedOnTheServer() throws {
     _ = NSApplication.shared
     let screen = try #require(NSScreen.screens.first)
     let title = "Moves \(UUID())"
@@ -284,7 +223,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
     defer { windows.reset() }
     windows.show(on: screen)
     windows.attach(server)
-    windows.handle(.windowCreated(window(1, title)))
+    windows.handle(.windowCreated(remoteWindow(1, title)))
 
     let shown = try nsWindow(title)
     let scale = screen.backingScaleFactor
@@ -293,7 +232,7 @@ private func picture(width: UInt16 = 16, height: UInt16 = 16, windowID: UInt64? 
         y: screen.visibleFrame.maxY - 650 / scale
     ))
     // The server's own places are no news to it.
-    var moved = window(1, title)
+    var moved = remoteWindow(1, title)
     moved.origin = RDPRemoteAppPoint(x: 300, y: 50)
     windows.handle(.windowUpdated(moved))
     #expect(server.asked.isEmpty)

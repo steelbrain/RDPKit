@@ -112,7 +112,7 @@ public final class RDPRemoteAppWindowsController {
     /// Whether one of the program's windows has the keyboard, so the app's commands for a session are
     /// for this one.
     public var hasKeyWindow: Bool {
-        presenters.values.contains(where: \.window.isKeyWindow)
+        presenters.values.contains { $0.window === mac.keyWindow }
     }
 
     /// Called when a window of the program got the keyboard or lost it.
@@ -128,9 +128,11 @@ public final class RDPRemoteAppWindowsController {
 
     // MARK: -
 
+    private let mac: any RDPRemoteAppMac
+
     private var arrangement: RDPRemoteAppWindowArrangement
     private var server: (any RDPRemoteAppWindowServer)?
-    private var presenters: [UInt32: RDPRemoteAppWindowPresenter] = [:]
+    private(set) var presenters: [UInt32: RDPRemoteAppWindowPresenter] = [:]
     private var layout: RDPServerLayout?
     /// The latest pictures, of the desktop under nil and of each window: a server sends one only when
     /// it changes, and a window can be made after it came.
@@ -148,13 +150,18 @@ public final class RDPRemoteAppWindowsController {
     private var isArranging = false
     /// A window of the app's that AppKit gave the keyboard when the session's window with it closed.
     private weak var substituteKeyWindow: NSWindow?
-    private var finishTask: Task<Void, Never>?
+    private var finishTimer: RDPRemoteAppTimer?
     private var observations: Set<AnyCancellable> = []
 
     /// `untitledWindowTitle` is what the Window menu and the Dock call a window without a title, as
     /// most are for a moment at first: the program's name, say.
-    public init(untitledWindowTitle: String) {
+    public convenience init(untitledWindowTitle: String) {
+        self.init(untitledWindowTitle: untitledWindowTitle, on: RDPRemoteAppAppKit())
+    }
+
+    init(untitledWindowTitle: String, on mac: any RDPRemoteAppMac) {
         self.untitledWindowTitle = untitledWindowTitle
+        self.mac = mac
         arrangement = RDPRemoteAppWindowArrangement(untitledWindowTitle: untitledWindowTitle)
         let center = NotificationCenter.default
         center.publisher(for: NSApplication.didUnhideNotification).sink { [weak self] _ in
@@ -242,8 +249,8 @@ public final class RDPRemoteAppWindowsController {
 
     /// The session has ended, or another begins: all its windows go, and `sessionWindow` comes back.
     public func reset() {
-        finishTask?.cancel()
-        finishTask = nil
+        finishTimer?.cancel()
+        finishTimer = nil
         for presenter in presenters.values {
             remove(presenter)
         }
@@ -296,7 +303,7 @@ public final class RDPRemoteAppWindowsController {
     /// Brings the `NSWindow`s to what the arrangement says. While the app is hidden that waits, as
     /// AppKit unhides an app that brings in a window.
     private func refresh() {
-        let isHidden = NSApplication.shared.isHidden
+        let isHidden = mac.isHidden
         if !isHidden {
             refreshWindows()
         }
@@ -373,11 +380,15 @@ public final class RDPRemoteAppWindowsController {
 
     private func makePresenter(for remoteWindow: RDPRemoteAppWindow) -> RDPRemoteAppWindowPresenter {
         let id = remoteWindow.id
-        let presenter = RDPRemoteAppWindowPresenter(remoteWindow, missingPictureText: missingPictureText)
+        let presenter = RDPRemoteAppWindowPresenter(
+            remoteWindow,
+            missingPictureText: missingPictureText,
+            on: mac
+        )
         updateInputView(of: presenter)
         presenter.onReady = { [weak self] in
             // Not while `refresh` hands the window its first picture.
-            DispatchQueue.main.async {
+            self?.mac.after(.zero) {
                 self?.refresh()
             }
         }
@@ -482,10 +493,10 @@ public final class RDPRemoteAppWindowsController {
     /// Whether the user is with this session, so that a window its server activates gets the
     /// keyboard rather than taking it from another window.
     private var hasKeyboard: Bool {
-        guard NSApp.isActive else {
+        guard mac.isActive else {
             return false
         }
-        guard let keyWindow = NSApp.keyWindow else {
+        guard let keyWindow = mac.keyWindow else {
             return true
         }
         return isOwn(keyWindow) || keyWindow === substituteKeyWindow
@@ -498,10 +509,10 @@ public final class RDPRemoteAppWindowsController {
     /// Takes one of the session's windows off the screen. The keyboard AppKit then gives another of
     /// the app's windows is still the session's.
     private func takeAway(_ window: NSWindow, by close: () -> Void) {
-        let hadKeyboard = window.isKeyWindow
+        let hadKeyboard = window === mac.keyWindow
         arrange(close)
         if hadKeyboard {
-            substituteKeyWindow = NSApp.keyWindow
+            substituteKeyWindow = mac.keyWindow
             arrangement.keyWindowClosed()
         }
     }
@@ -516,7 +527,7 @@ public final class RDPRemoteAppWindowsController {
         arrangement.followedServer()
         if hasKeyboard, presenter.isOnScreen {
             arrange {
-                presenter.window.makeKeyAndOrderFront(nil)
+                mac.makeKeyAndOrderFront(presenter.window)
             }
         }
     }
@@ -533,11 +544,11 @@ public final class RDPRemoteAppWindowsController {
 
     private func windowResignedKey() {
         // AppKit says which window has the keyboard next only after this.
-        DispatchQueue.main.async { [weak self] in
+        mac.after(.zero) { [weak self] in
             guard let self else {
                 return
             }
-            let isWithSession = NSApp.keyWindow.map { self.isOwn($0) || $0 === self.substituteKeyWindow } ?? false
+            let isWithSession = mac.keyWindow.map { self.isOwn($0) || $0 === self.substituteKeyWindow } ?? false
             if !isWithSession, let id = arrangement.keyboardLeft() {
                 server?.setActive(false, window: id)
             }
@@ -593,7 +604,7 @@ public final class RDPRemoteAppWindowsController {
         }
         isSessionWindowIn = showsSessionWindow
         if isSessionWindowIn {
-            hasKeyboard ? sessionWindow.makeKeyAndOrderFront(nil) : sessionWindow.orderFront(nil)
+            hasKeyboard ? mac.makeKeyAndOrderFront(sessionWindow) : sessionWindow.orderFront(nil)
             return
         }
         takeAway(sessionWindow) {
@@ -604,27 +615,23 @@ public final class RDPRemoteAppWindowsController {
         }
         if arrangement.windowToActivate == nil {
             // The server activated none of the windows that come in its place, and is told of this one.
-            front.makeKey()
+            mac.makeKey(front)
         } else {
             // The one it activated gets the keyboard once it has its picture.
             arrange {
-                front.makeKey()
+                mac.makeKey(front)
             }
         }
     }
 
     private func scheduleFinish() {
         guard arrangement.isFinished else {
-            finishTask?.cancel()
-            finishTask = nil
+            finishTimer?.cancel()
+            finishTimer = nil
             return
         }
-        if finishTask == nil {
-            finishTask = Task { [weak self, timeWithoutWindow] in
-                try? await Task.sleep(for: timeWithoutWindow)
-                guard !Task.isCancelled else {
-                    return
-                }
+        if finishTimer == nil {
+            finishTimer = mac.after(timeWithoutWindow) { [weak self] in
                 self?.onFinish?()
             }
         }

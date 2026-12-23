@@ -214,6 +214,10 @@ struct RDPRemoteAppWindowArrangement {
             let next = remaining.filter { id in
                 presentations[id]?.parentID.map { !remaining.contains($0) } ?? true
             }
+            // Parents have no cycles; one would go round for ever here.
+            guard !next.isEmpty else {
+                return ids + remaining
+            }
             ids += next
             remaining.removeAll(where: next.contains)
         }

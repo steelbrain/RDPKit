@@ -456,6 +456,10 @@ private func shownPixel(_ x: CGFloat, _ y: CGFloat, of size: CGSize, in view: RD
     view.showRemoteAppWindow(viewport(windowX: 0, height: 100, in: view), isEnhanced: false, cornerRadius: 8)
     try view.present(presentation(width: 640, height: 480), id: 6)
     #expect(container.cornerRadius == 0)
+
+    // The desktop itself.
+    view.videoLayout = nil
+    #expect(container.backgroundColor == nil)
 }
 
 /// Black behind the desktop, and nothing behind a window whose shadow the Mac's desktop shows

@@ -4,7 +4,7 @@ import RDPKit
 
 /// The `NSWindow` of one remote window. The server draws all of it, its title bar and buttons too,
 /// so it has no title bar of its own, and what the user asks of it goes to the server.
-final class RDPRemoteAppNSWindow: NSWindow {
+class RDPRemoteAppNSWindow: NSWindow {
     /// A menu leaves the keyboard with the window it belongs to.
     var takesKeyboard = true
     /// Sends what the File and Window menus ask to the server, whose answer changes this window: a
@@ -112,6 +112,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     private let placeholder = NSBox(frame: .zero)
     private let placeholderText = NSTextField(wrappingLabelWithString: "")
     private let missingPictureText: String?
+    private let mac: any RDPRemoteAppMac
     private var minimizing: RDPRemoteAppMinimizing
     /// Where the server has the window, on the Mac's screen.
     private var placedFrame: CGRect?
@@ -119,10 +120,11 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     private var outline: Outline?
 
     /// `missingPictureText` goes under the title of a window whose picture does not come.
-    init(_ remoteWindow: RDPRemoteAppWindow, missingPictureText: String?) {
+    init(_ remoteWindow: RDPRemoteAppWindow, missingPictureText: String?, on mac: any RDPRemoteAppMac) {
         id = remoteWindow.id
         self.remoteWindow = remoteWindow
         self.missingPictureText = missingPictureText
+        self.mac = mac
         minimizing = RDPRemoteAppMinimizing(isMinimized: remoteWindow.showState == .minimized)
         framePresenter = RDPFramePresenter(videoView: videoView)
         super.init()
@@ -167,7 +169,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
 
         if minimizing.serverSays(presentation.isMinimized, isIn: isIn) {
             // Not only if `isMiniaturized`, which changes at the end of the animation.
-            presentation.isMinimized ? window.miniaturize(nil) : window.deminiaturize(nil)
+            presentation.isMinimized ? mac.minimize(window) : mac.restore(window)
         }
         // A minimized window's place is one of Windows' own, far off the desktop.
         guard !presentation.isMinimized else {
@@ -233,7 +235,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
             // was not on the screen before. The user is not to see it there.
             window.alphaValue = 0
             window.orderFront(nil)
-            window.miniaturize(nil)
+            mac.minimize(window)
             return
         }
         if let parent {
@@ -295,8 +297,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     private func waitForPicture() {
-        Task { [weak self] in
-            try? await Task.sleep(for: Self.timeForPicture)
+        mac.after(Self.timeForPicture) { [weak self] in
             guard let self, !hasPicture else {
                 return
             }
@@ -347,7 +348,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowDidBecomeKey(_: Notification) {
-        let event = NSApp.currentEvent
+        let event = mac.currentEvent
         let isClick = switch event?.type {
         case .leftMouseDown, .rightMouseDown, .otherMouseDown: event?.window === window
         default: false
