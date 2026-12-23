@@ -187,6 +187,37 @@ private func monitor(_ left: UInt16, _ top: UInt16, _ width: UInt16, _ height: U
     #expect(!session.display.isLastSentLayoutPending)
 }
 
+/// A picture can come before the PDU, and a layout go out between the Demand Active and either.
+@Test func aDemandActiveAnswersOneLayoutSentBeforeIt() throws {
+    let left = try layoutWithMonitor(left: -800, top: 0)
+    let above = try layoutWithMonitor(left: 0, top: -600)
+    let session = try BitmapSession(connectLayout: left)
+    try session.activate(left)
+    try session.connection.dispatch(monitorLayoutPDU(left))
+    #expect(try session.display.send(above))
+    #expect(try session.display.send(.singlePrimary(width: 1_024, height: 768)))
+    try session.activate(above)
+    #expect(try session.picture().monitors.isEmpty)
+    #expect(session.display.isLastSentLayoutPending)
+    try session.connection.dispatch(monitorLayoutPDU(above))
+    #expect(session.display.isLastSentLayoutPending)
+    #expect(try session.picture().monitors.count == 2)
+
+    // The second is answered now, and the third by the Demand Active after that.
+    for hasPDU in [true, false] {
+        try session.activate(.singlePrimary(width: 1_024, height: 768))
+        #expect(try session.display.send(left))
+        if hasPDU {
+            try session.connection.dispatch(monitorLayoutPDU(.singlePrimary(width: 1_024, height: 768)))
+        }
+        _ = try session.picture()
+        #expect(session.display.isLastSentLayoutPending)
+        try session.activate(left)
+        _ = try session.picture()
+        #expect(!session.display.isLastSentLayoutPending)
+    }
+}
+
 /// The same monitors are in the same places with the same issues, whichever PDU names them.
 @Test(arguments: [
     "one monitor": [(0, 0, 1_279, 799, 1)],

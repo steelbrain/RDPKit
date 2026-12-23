@@ -617,6 +617,8 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     private var desktopLayout = RDPOutputMonitorLayout()
     /// Whether a Demand Active has set the desktop and nothing has shown its monitors since.
     private var isDesktopNew = false
+    /// How many of ``unansweredLayouts`` went out after that, which it cannot answer.
+    private var layoutsSinceDesktop = 0
     private var primaryRect: RDPFrameRect?
 
     /// `onSent` is told of each layout a session sends, as `RDPDisplayControlTestServer`
@@ -665,6 +667,8 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
             sentLayout = layout
             if unansweredLayouts.last?.placesTheSameMonitors(as: layout) == true {
                 unansweredLayouts.removeLast()
+            } else {
+                layoutsSinceDesktop += 1
             }
             unansweredLayouts.append(layout)
             if unansweredLayouts.count > Self.unansweredLayoutLimit {
@@ -733,8 +737,8 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     }
 
     /// Records the monitors of a Monitor Layout PDU, where they are on the desktop. Without RDPGFX
-    /// it answers a layout as a ResetGraphics does: Windows 11 and xrdp 0.10.1 send one right after
-    /// each Demand Active, with which they answer a layout then (observed live).
+    /// it answers a layout as a ResetGraphics does, unless a picture has: Windows 11 and xrdp 0.10.1
+    /// send one right after each Demand Active, with which they answer a layout then (observed live).
     func noteMonitorLayout(_ layout: RDPOutputMonitorLayout) {
         guard !layout.isEmpty else {
             return
@@ -742,11 +746,11 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
         let laidOut = Self.monitorLayout(layout, outputRect: nil)
         lock.withLock {
             desktopLayout = layout
-            isDesktopNew = false
             notePrimaryMonitor(of: layout)
-            if resetCount == 0 {
+            if resetCount == 0, isDesktopNew {
                 answerLayout { laidOut?.placesTheSameMonitors(as: $0) == true }
             }
+            isDesktopNew = false
         }
     }
 
@@ -758,6 +762,7 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     func noteDesktopSize(width: UInt16, height: UInt16) {
         lock.withLock {
             isDesktopNew = true
+            layoutsSinceDesktop = 0
             guard resetCount == 0 else {
                 return
             }
@@ -784,11 +789,13 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     }
 
     /// To be called with the lock held. The server answers the first unanswered layout that
-    /// `isAnswered` says it laid out, or else the oldest.
+    /// `isAnswered` says it laid out, or else the oldest; without RDPGFX, only one sent before its
+    /// Demand Active.
     private func answerLayout(_ isAnswered: (RDPMonitorLayout) -> Bool) {
-        if let answered = unansweredLayouts.firstIndex(where: isAnswered) {
+        let layouts = unansweredLayouts.dropLast(resetCount == 0 ? layoutsSinceDesktop : 0)
+        if let answered = layouts.firstIndex(where: isAnswered) {
             unansweredLayouts.removeFirst(answered + 1)
-        } else if !unansweredLayouts.isEmpty {
+        } else if !layouts.isEmpty {
             unansweredLayouts.removeFirst()
         }
     }
