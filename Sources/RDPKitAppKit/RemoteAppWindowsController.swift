@@ -148,7 +148,8 @@ public final class RDPRemoteAppWindowsController {
     private var hasShownWindow = false
     /// While this moves windows, what AppKit reports of them is no doing of the user's.
     private var isArranging = false
-    /// A window of the app's that AppKit gave the keyboard when the session's window with it closed.
+    /// A window of the app's that AppKit gave the keyboard when the session's window with it closed,
+    /// until another window gets it.
     private weak var substituteKeyWindow: NSWindow?
     private var finishTimer: RDPRemoteAppTimer?
     private var answerTimer: RDPRemoteAppTimer?
@@ -170,6 +171,12 @@ public final class RDPRemoteAppWindowsController {
         }.store(in: &observations)
         center.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in
             self?.followScreen()
+        }.store(in: &observations)
+        center.publisher(for: NSWindow.didBecomeKeyNotification).sink { [weak self] notification in
+            // The keyboard went on from the window that stood in, whoever moved it.
+            if let self, notification.object as? NSWindow !== substituteKeyWindow {
+                substituteKeyWindow = nil
+            }
         }.store(in: &observations)
     }
 
@@ -533,7 +540,7 @@ public final class RDPRemoteAppWindowsController {
         let hadKeyboard = window === mac.keyWindow
         arrange(close)
         if hadKeyboard {
-            substituteKeyWindow = mac.keyWindow
+            substituteKeyWindow = mac.keyWindow.flatMap { isOwn($0) ? nil : $0 }
             arrangement.keyWindowClosed()
             // A server that names no active window cannot say which one is next: AppKit has chosen.
             if !arrangement.focus.isNamedByServer, let id = keyWindowID {
@@ -559,7 +566,6 @@ public final class RDPRemoteAppWindowsController {
 
     private func windowBecameKey(_ id: UInt32, byClick: Bool) {
         if !isArranging {
-            substituteKeyWindow = nil
             tellServer(ofKeyWindow: id, byClick: byClick)
         }
         onKeyWindowChange?()

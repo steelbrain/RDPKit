@@ -274,6 +274,13 @@ struct RemoteAppWindowsOnTheMac {
         try session.open(remoteWindow(2))
         session.handle(.activeWindowChanged(id: 2))
         #expect(session.keyWindowID == 2)
+
+        // From then on it is a window like any other.
+        session.mac.choose(settings)
+        #expect(session.server.takeAsked() == ["deactivate 2"])
+        try session.open(remoteWindow(3))
+        session.handle(.activeWindowChanged(id: 3))
+        #expect(session.mac.keyWindow === settings)
     }
 
     /// Windows Server 2025 makes one of several quick switches (observed live). One left waiting for
