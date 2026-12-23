@@ -209,6 +209,55 @@ func aSessionCancelledThroughItsCancellationStillDelivers() async throws {
     #expect(received.snapshot == ["refused"])
 }
 
+/// A server can send faster than the app takes it, windows' events for one. The session's thread
+/// then waits for the main queue, and takes nothing more from the server.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func aLiveSessionWaitsForAMainQueueFarBehind() async throws {
+    let received = Received()
+    let session = RDPLiveSession()
+    let handedOver = Locked(0)
+    let ran = Locked(0)
+    let count = 3 * RDPLiveSession.maximumBacklog
+    session.start(events: events(received, of: session)) { _ in
+        for _ in 0 ..< count {
+            session.deliver {
+                ran.withLock { $0 += 1 }
+            }
+            handedOver.withLock { $0 += 1 }
+        }
+        return report(status: "success")
+    }
+
+    // The main queue runs nothing meanwhile.
+    let deadline = ContinuousClock.now + .seconds(10)
+    while handedOver.value < RDPLiveSession.maximumBacklog, ContinuousClock.now < deadline {
+        usleep(1_000)
+    }
+    usleep(100_000)
+    #expect(handedOver.value == RDPLiveSession.maximumBacklog)
+    #expect(await wait(for: received.ended))
+    #expect(ran.value == count)
+}
+
+/// However far behind the main queue is, the session's thread goes on once the session is cancelled.
+@MainActor
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aLiveSessionCancelledWhileItWaitsForTheMainQueueGoesOn(throughItsCancellation: Bool) {
+    let session = RDPLiveSession()
+    let hasReturned = DispatchSemaphore(value: 0)
+    session.start(events: events(Received(), of: session)) { run in
+        while !run.cancellation.isCancelled {
+            session.deliver {}
+        }
+        hasReturned.signal()
+        return report(status: "cancelled")
+    }
+    Thread.sleep(forTimeInterval: 0.3)
+    throughItsCancellation ? session.cancellation.cancel() : session.cancel()
+    #expect(blockingWait(for: hasReturned))
+}
+
 /// `waitUntilEnded(timeout:)` returns once the session's thread is done with `run` and with
 /// `onEnd`, for every caller waiting; false when the time runs out first, and true at once for
 /// a session that never started or has ended.

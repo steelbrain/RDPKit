@@ -435,8 +435,8 @@ extension RDPClientConnection {
         }
     }
 
-    /// Hands the app the picture of a RemoteApp window that was just created, if it has dropped
-    /// the one it had because the window was deleted. When a client joins its session, Windows
+    /// Hands the app the pictures of RemoteApp windows that were just created, of those whose picture
+    /// it had and dropped because the window was deleted. When a client joins its session, Windows
     /// Server 2025 can list and draw the windows, delete them as it changes desktops, and list
     /// them again seconds later on the same surfaces, which it draws no more (observed live).
     /// Within an RDPGFX frame, the frame's end shows them, with all it draws.
@@ -447,7 +447,6 @@ extension RDPClientConnection {
         else {
             return
         }
-        // An Orders update can create thousands of windows.
         try callbacks.throwIfCancelledWithoutPolling()
         try showRedrawnSurfaces()
     }

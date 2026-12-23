@@ -72,8 +72,17 @@ public final class RDPLiveSession: @unchecked Sendable {
     public let cancellation = RDPConnectionCancellation()
     public let liveReport = RDPLiveConnectionReport()
     private let threadName: String
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var isDelivering = true
+    /// What was delivered that the main queue has yet to run: 1 for each piece of work, and
+    /// `pictureBacklog` for a picture, which takes megabytes.
+    private var backlog = 0
+    /// Past this the session's thread waits for the main queue, and so takes nothing more from the
+    /// server: one that sends window events, or pictures, faster than the app takes them would
+    /// otherwise fill the memory. It is two seconds of 60 pictures each.
+    static let maximumBacklog = 6_000
+    private static let pictureBacklog = 50
+    private var sessionThread: pthread_t?
     private var hasStarted = false
     private var hasEnded = false
     /// The layout delivered last, and the `liveReport` connection its frame came on.
@@ -102,18 +111,47 @@ public final class RDPLiveSession: @unchecked Sendable {
 
     /// Runs `work` on the main queue after what was delivered before it, unless `cancel()` has
     /// returned by then.
+    ///
+    /// On the session's thread, where `RDPSessionClient.run` calls its handlers, this waits while the
+    /// main queue is thousands of deliveries behind. So hold no lock there that work on the main
+    /// queue takes too.
     public func deliver(_ work: @escaping @MainActor @Sendable () -> Void) {
+        enqueue(work, backlog: 1)
+        waitForMainQueue()
+    }
+
+    private func enqueue(_ work: @escaping @MainActor @Sendable () -> Void, backlog size: Int) {
         // Not written in the call: Swift checks a closure written there as main-actor code on
         // entry, which would warn of a data race ahead of the message below.
         let delivery: @Sendable () -> Void = { [self] in
             runOnMainQueueAsMainActor("RDPLiveSession") {
-                guard lock.withLock({ isDelivering }) else {
+                let isDelivering = lock.withLock {
+                    backlog -= size
+                    if backlog <= Self.maximumBacklog {
+                        lock.broadcast()
+                    }
+                    return self.isDelivering
+                }
+                guard isDelivering else {
                     return
                 }
                 work()
             }
         }
+        lock.withLock { backlog += size }
         DispatchQueue.main.async(execute: delivery)
+    }
+
+    private func waitForMainQueue() {
+        lock.withLock {
+            guard let sessionThread, pthread_equal(sessionThread, pthread_self()) != 0 else {
+                return
+            }
+            while backlog > Self.maximumBacklog, isDelivering, !cancellation.isCancelled {
+                // `cancellation` can be cancelled without a word here.
+                _ = lock.wait(until: Date(timeIntervalSinceNow: 0.05))
+            }
+        }
     }
 
     /// Hands main-thread work to `object` through ``deliver(_:)`` while holding it weakly. Make
@@ -153,6 +191,7 @@ public final class RDPLiveSession: @unchecked Sendable {
     public func cancel() {
         lock.withLock {
             isDelivering = false
+            lock.broadcast()
         }
         cancellation.cancel()
     }
@@ -188,6 +227,7 @@ public final class RDPLiveSession: @unchecked Sendable {
     }
 
     private func runSession(events: Events, run: @Sendable (Run) -> RDPConnectionReport) {
+        lock.withLock { sessionThread = pthread_self() }
         defer {
             end()
         }
@@ -197,9 +237,10 @@ public final class RDPLiveSession: @unchecked Sendable {
                 cancellation.isCancelled
             },
             onDecoded: { [self] presentation, receivedAt, decodedAt, timing in
-                deliver {
+                // On the decode queue's thread, which the session's waits for.
+                enqueue({
                     events.onFrameDecoded(presentation, receivedAt, decodedAt, timing)
-                }
+                }, backlog: Self.pictureBacklog)
             },
             onDecodeFailed: { [self] receivedAt, errorDescription in
                 deliver {
@@ -221,6 +262,7 @@ public final class RDPLiveSession: @unchecked Sendable {
         )
         let report = run(Run(
             onGraphicsFrame: { [self] frame in
+                waitForMainQueue()
                 deliverServerLayout(of: frame, to: events.onServerLayout)
                 try decodeQueue.submitAndWait(
                     frame,
@@ -277,6 +319,7 @@ public final class RDPLiveSession: @unchecked Sendable {
     private func end() {
         let waiters = lock.withLock {
             hasEnded = true
+            sessionThread = nil
             defer { endWaiters.removeAll() }
             return Array(endWaiters.values)
         }
