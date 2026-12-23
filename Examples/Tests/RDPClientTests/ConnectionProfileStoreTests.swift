@@ -5,13 +5,6 @@ import Testing
 
 private let storageKey = "connection-profiles.v1"
 
-private func makeDefaults() throws -> UserDefaults {
-    let suiteName = "RDPClientTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defaults.removePersistentDomain(forName: suiteName)
-    return defaults
-}
-
 private func writeElements(_ elements: [Any], to defaults: UserDefaults) throws {
     defaults.set(try JSONSerialization.data(withJSONObject: elements), forKey: storageKey)
 }
@@ -49,7 +42,7 @@ private func profile(host: String) -> ConnectionProfile {
 }
 
 @Test func aProfileWithMissingOrUnknownFieldsTakesTheDefaults() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     let id = UUID()
     try writeElements([
         [
@@ -84,7 +77,7 @@ private func profile(host: String) -> ConnectionProfile {
 }
 
 @Test func anUnreadableProfileIsSkippedAndKeptWhenOthersAreSaved() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     let store = ConnectionProfileStore(defaults: defaults)
     let kept = profile(host: "kept.example")
     _ = try store.save(kept)
@@ -105,7 +98,7 @@ private func profile(host: String) -> ConnectionProfile {
 }
 
 @Test func savingAProfileKeepsFieldsANewerBuildAdded() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     let id = UUID()
     try writeElements([
         [
@@ -128,7 +121,7 @@ private func profile(host: String) -> ConnectionProfile {
 }
 
 @Test func savingReplacesTheProfileWithTheSameIDOrIdentity() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     let store = ConnectionProfileStore(defaults: defaults)
     let original = profile(host: "desktop.example")
     _ = try store.save(original)
@@ -146,7 +139,7 @@ private func profile(host: String) -> ConnectionProfile {
 /// earlier account, whose saved password then goes as it would with a deleted profile. A profile
 /// already saved for the new account is replaced, so a connection keeps one profile.
 @Test func savingAProfileUnderAnotherAccountLeavesItsEarlierOne() throws {
-    let store = try ConnectionProfileStore(defaults: makeDefaults())
+    let store = try ConnectionProfileStore(defaults: TemporaryDefaults.make())
     let anees = profile(host: "desktop.example")
     var bob = profile(host: "desktop.example")
     bob.username = "bob"
@@ -171,7 +164,7 @@ private func profile(host: String) -> ConnectionProfile {
 /// Profiles earlier builds saved for one account stay when one of them is saved on it: only a
 /// profile moved to an account replaces those saved for it.
 @Test func savingAProfileOnItsAccountLeavesOthersSavedForIt() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     let typed = profile(host: "Desktop.Example")
     let lowercase = profile(host: "desktop.example")
     let encoder = JSONEncoder()
@@ -190,7 +183,7 @@ private func profile(host: String) -> ConnectionProfile {
 /// One account can have a connection to the desktop and one to each RemoteApp, and they share its
 /// saved password. Entering one of them again replaces it alone.
 @Test func aConnectionToARemoteAppIsSavedBesideTheDesktops() throws {
-    let store = try ConnectionProfileStore(defaults: makeDefaults())
+    let store = try ConnectionProfileStore(defaults: TemporaryDefaults.make())
     let desktop = profile(host: "desktop.example")
     var notepad = profile(host: "desktop.example")
     notepad.remoteApp = ConnectionRemoteApp(program: "||notepad", arguments: "a.txt", workingDirectory: #"C:\Notes"#)
@@ -253,7 +246,7 @@ private func profile(host: String) -> ConnectionProfile {
 
 /// "LAB\anees" with no domain signs in as "anees" in LAB, under the same saved password.
 @Test func savingTheDomainInTheUsernameReplacesTheProfileWithThatDomain() throws {
-    let store = try ConnectionProfileStore(defaults: makeDefaults())
+    let store = try ConnectionProfileStore(defaults: TemporaryDefaults.make())
     var domainApart = profile(host: "desktop.example")
     domainApart.domain = "LAB"
     _ = try store.save(domainApart)
@@ -266,7 +259,7 @@ private func profile(host: String) -> ConnectionProfile {
 /// Profiles saved before identities matched by account name can be two for one account, under
 /// one saved password: Delete Profile leaves it to the last of them.
 @Test func aSavedPasswordIsSharedByEveryProfileForItsAccount() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     var domainApart = profile(host: "desktop.example")
     domainApart.domain = "LAB"
     var domainInUsername = profile(host: "Desktop.Example")
@@ -296,7 +289,7 @@ private func profile(host: String) -> ConnectionProfile {
 }
 
 @Test func storedDataThatIsNotAProfileListIsReportedAndNeverOverwritten() throws {
-    let defaults = try makeDefaults()
+    let defaults = try TemporaryDefaults.make()
     let corrupt = Data("{\"connections\": 3}".utf8)
     defaults.set(corrupt, forKey: storageKey)
     let store = ConnectionProfileStore(defaults: defaults)
@@ -308,7 +301,7 @@ private func profile(host: String) -> ConnectionProfile {
 }
 
 @Test func noStoredProfilesIsAnEmptyList() throws {
-    let list = try ConnectionProfileStore(defaults: makeDefaults()).profiles()
+    let list = try ConnectionProfileStore(defaults: TemporaryDefaults.make()).profiles()
 
     #expect(list == ConnectionProfileList())
 }

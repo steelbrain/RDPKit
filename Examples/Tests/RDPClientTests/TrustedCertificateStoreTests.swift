@@ -4,10 +4,7 @@ import RDPKit
 import Testing
 
 private func makeStore() throws -> TrustedCertificateStore {
-    let suiteName = "RDPClientTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defaults.removePersistentDomain(forName: suiteName)
-    return TrustedCertificateStore(defaults: defaults)
+    TrustedCertificateStore(defaults: try TemporaryDefaults.make())
 }
 
 private func certificate(_ sha256: String?, host: String = "desktop.example", trusted: Bool = false) -> RDPServerCertificateInfo {
