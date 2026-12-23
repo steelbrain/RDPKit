@@ -51,6 +51,10 @@ struct RDPRemoteAppWindowModel {
     private(set) var hasSynchronized = false
     /// Why the last order's picture was left out, when the rest of the order counts.
     private(set) var pictureError: Error?
+    /// A move to send again: the last order brought the resize margins it went without. When a client
+    /// joins a session, Windows Server 2025 can list the windows without them and send them on their
+    /// own up to 5 seconds later (observed live). Meanwhile a move makes a window that much smaller.
+    private(set) var moveToRepeat: RDPRemoteAppWindowMove?
 
     /// Whether there is nothing of the server's to see: no notification icon, and no window but
     /// hidden, cloaked and empty ones. Before any program runs, Windows Server 2025 sends two of its
@@ -84,6 +88,7 @@ struct RDPRemoteAppWindowModel {
     /// Applies one order, header included ([MS-RDPERP] 2.2.1.3).
     mutating func apply(_ order: Data) throws -> [RDPRemoteAppEvent] {
         pictureError = nil
+        moveToRepeat = nil
         var cursor = ByteCursor(order)
         _ = try cursor.readUInt8()
         _ = try cursor.readLittleEndianUInt16()
@@ -129,9 +134,14 @@ struct RDPRemoteAppWindowModel {
         }
         let primaryPlace = primaryPlace
         guard fields.contains(.new) else {
-            return try updateWindow(id) {
+            let events = try updateWindow(id) {
                 try $0.merge(fields, placement: &$1, primaryPlace: primaryPlace, from: &cursor)
             }
+            if entries[id]?.placement.hasResizeMargins == true {
+                moveToRepeat = entries[id]?.placement.moveWithoutMargins
+                entries[id]?.placement.moveWithoutMargins = nil
+            }
+            return events
         }
         guard id != markerWindowID else {
             return []
@@ -358,6 +368,9 @@ struct RDPRemoteAppWindowModel {
     /// never says so (rail_process_window_move in chansrv/rail.c), and until another server does,
     /// an order about something else would put the window back.
     mutating func moveWindow(_ move: RDPRemoteAppWindowMove) -> [RDPRemoteAppEvent] {
+        if entries[move.windowID]?.placement.hasResizeMargins == false {
+            entries[move.windowID]?.placement.moveWithoutMargins = move
+        }
         let origin = move.serverOrigin - primaryPlace
         guard let window = window(move.windowID), window.origin != origin || window.size != move.size else {
             return []
@@ -412,6 +425,7 @@ struct RDPRemoteAppWindowMove: Equatable, Sendable {
     /// Counted as the server does, whose monitors can change before the window model has the move.
     var serverOrigin: RDPRemoteAppPoint
     var size: RDPRemoteAppSize
+    var isSnapped = false
 }
 
 /// How many icons the client keeps for the server to name again ([MS-RDPERP] 2.2.1.1.2).

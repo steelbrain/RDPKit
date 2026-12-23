@@ -471,6 +471,10 @@ extension RDPClientConnection {
                     recordRemoteAppWarning("notification icon without its picture: \(pictureError)")
                 }
                 try deliverRemoteApp(events)
+                if let model = remoteApp?.model, let move = model.moveToRepeat, let window = model.window(move.windowID) {
+                    remoteApp?.session?.repeatMove(move, margins: window.resizeMargins)
+                    try deliverPendingRemoteAppMoves()
+                }
             }
         } catch let error as RDPDecodeError {
             recordRemoteAppWarning("dropped the rest of an Orders update: \(error)")

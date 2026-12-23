@@ -196,33 +196,50 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         size: RDPRemoteAppSize,
         isSnapped: Bool = false
     ) -> Bool {
-        let margins = window.resizeMargins
         // Under one lock: the window model gets the moves of several threads in the order they were
         // sent, and each before the server's answer to it, as the session thread takes the pending
         // ones ahead of every order.
         let isSent = lock.withLock {
-            let serverOrigin = origin + primaryPlace
-            let left = Int64(serverOrigin.x) - Int64(margins.left)
-            let top = Int64(serverOrigin.y) - Int64(margins.top)
-            let right = Int64(serverOrigin.x) + Int64(size.width) + Int64(margins.right)
-            let bottom = Int64(serverOrigin.y) + Int64(size.height) + Int64(margins.bottom)
-            let pdu = RDPRemoteAppClientPDU.windowMove(
-                isSnapped && flags.contains(.snapArrange)
-                    ? RDPRemoteAppOrderType.snapArrange
-                    : RDPRemoteAppOrderType.windowMove,
+            let move = RDPRemoteAppWindowMove(
                 windowID: window.id,
-                edges: [left, top, right, bottom].map { Int16(clamping: $0) }
+                serverOrigin: origin + primaryPlace,
+                size: size,
+                isSnapped: isSnapped
             )
-            guard send(pdu) else {
+            guard send(move, margins: window.resizeMargins) else {
                 return false
             }
-            pendingMoves.append(RDPRemoteAppWindowMove(windowID: window.id, serverOrigin: serverOrigin, size: size))
+            pendingMoves.append(move)
             return true
         }
         if isSent {
             pendingMoveHandler()
         }
         return isSent
+    }
+
+    /// Sends a move again, with margins that came after it. The window model takes it over anew, as
+    /// the server's answer to the first one may have come since.
+    func repeatMove(_ move: RDPRemoteAppWindowMove, margins: RDPRemoteAppWindow.ResizeMargins) {
+        lock.withLock {
+            if send(move, margins: margins) {
+                pendingMoves.append(move)
+            }
+        }
+    }
+
+    private func send(_ move: RDPRemoteAppWindowMove, margins: RDPRemoteAppWindow.ResizeMargins) -> Bool {
+        let left = Int64(move.serverOrigin.x) - Int64(margins.left)
+        let top = Int64(move.serverOrigin.y) - Int64(margins.top)
+        let right = Int64(move.serverOrigin.x) + Int64(move.size.width) + Int64(margins.right)
+        let bottom = Int64(move.serverOrigin.y) + Int64(move.size.height) + Int64(margins.bottom)
+        return send(RDPRemoteAppClientPDU.windowMove(
+            move.isSnapped && flags.contains(.snapArrange)
+                ? RDPRemoteAppOrderType.snapArrange
+                : RDPRemoteAppOrderType.windowMove,
+            windowID: move.windowID,
+            edges: [left, top, right, bottom].map { Int16(clamping: $0) }
+        ))
     }
 
     func takePendingMoves() -> [RDPRemoteAppWindowMove] {

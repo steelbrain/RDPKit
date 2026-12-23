@@ -958,6 +958,35 @@ private extension [RDPRemoteAppEvent] {
     #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .fileNotFound)))
 }
 
+/// As Windows Server 2025 can do with the windows of a session joined: New Window orders without the
+/// margins' fields (its flags were 0x1100DF1E, elsewhere 0x1900DF9E), and the margins on their own.
+@Test func ownMoveIsSentAgainOnceTheResizeMarginsItLackedCome() throws {
+    let harness = try RemoteAppHarness()
+    try harness.receive(handshake)
+    try harness.receiveOrders(shownWindow)
+    let window = try #require(harness.takeEvents().windows.first)
+    try harness.discardOutput()
+    harness.session?.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
+    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 64 00 32 00 a4 00 52 00")])
+    // The server takes the margins off what it got.
+    try harness.receiveOrders("2e 1b 00 00 0c 00 01 01 00 00 00 6b 00 00 00 32 00 00 00 32 00 00 00 19 00 00 00")
+    #expect(harness.takeEvents().places == [.init(x: 100, y: 50), .init(x: 107, y: 50)])
+    #expect(try harness.sentPDUs().isEmpty)
+
+    let margins = "2e 1b 00 80 00 00 09 01 00 00 00 07 00 00 00 07 00 00 00 00 00 00 00 07 00 00 00"
+    try harness.receiveOrders(margins)
+    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 5d 00 32 00 ab 00 59 00")])
+    let moved = try #require(harness.takeEvents().windows.last)
+    #expect(moved.resizeMargins == .init(left: 7, top: 0, right: 7, bottom: 7))
+    #expect(moved.origin == .init(x: 100, y: 50))
+    #expect(moved.size == window.size)
+    // Once is enough.
+    try harness.receiveOrders(margins)
+    harness.session?.moveWindow(moved, to: .init(x: 0, y: 0), size: moved.size)
+    try harness.receiveOrders(margins)
+    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 f9 ff 00 00 47 00 27 00")])
+}
+
 @Test func ownMovesReachTheAppFromTheSessionThreadAndBeforeWhatTheServerMakesOfThem() throws {
     let harness = try RemoteAppHarness()
     try harness.receive(handshake)
