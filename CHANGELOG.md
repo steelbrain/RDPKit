@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0
+
 ### Compatibility and fixes
 
 - RDPKit builds with Swift 6.2 again. Since 0.7.0, Swift 6.2.4 (Xcode 26.3)
