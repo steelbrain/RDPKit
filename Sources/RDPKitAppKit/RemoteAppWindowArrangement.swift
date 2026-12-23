@@ -9,6 +9,9 @@ struct RDPRemoteAppWindowPresentation: Equatable {
     var parentID: UInt32?
     /// A menu or a tooltip: the keyboard stays with the window it belongs to.
     var isPopup: Bool
+    /// Whether the server gets the pointer's moves over it while another window has the keyboard: a
+    /// menu follows them, also one whose window is unknown, as all of xrdp's are.
+    var tracksPointer: Bool
     /// Whether the Window menu lists it, and with it the Dock icon's menu.
     var isListed: Bool
     var isMinimized: Bool
@@ -75,6 +78,7 @@ struct RDPRemoteAppWindowArrangement {
             title: title.isEmpty ? untitledWindowTitle : title,
             parentID: parentID,
             isPopup: parentID != nil && isPopup(window),
+            tracksPointer: isPopup(window),
             // Windows says of dialogs and menus too that they have a taskbar button.
             isListed: window.hasTaskbarButton && parentID == nil
                 && window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) == 0,
@@ -258,11 +262,12 @@ struct RDPRemoteAppFocus {
     /// `activeWindowID` is the one that takes the keyboard for the server's active window.
     fileprivate mutating func userActivated(_ id: UInt32, activeWindowID: UInt32?, byClick: Bool) -> Bool {
         windowToActivate = nil
-        guard !byClick, id != (requestedWindowIDs.last ?? activeWindowID) else {
+        guard id != (requestedWindowIDs.last ?? activeWindowID) else {
             return false
         }
+        // Also after a click, as xrdp never answers: another window then needs a request again.
         requestedWindowIDs.append(id)
-        return true
+        return !byClick
     }
 
     fileprivate mutating func keyboardLeft() -> UInt32? {

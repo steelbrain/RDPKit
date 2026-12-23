@@ -67,7 +67,7 @@ private final class Told<State> {
 
     #expect(Set(shown.keys) == [1, 5])
     #expect(shown[1] == RDPRemoteAppWindowPresentation(
-        title: "Untitled - Notepad", parentID: nil, isPopup: false, isListed: true, isMinimized: false
+        title: "Untitled - Notepad", parentID: nil, isPopup: false, tracksPointer: false, isListed: true, isMinimized: false
     ))
     #expect(shown[5]?.isMinimized == true)
 }
@@ -94,6 +94,7 @@ private final class Told<State> {
     #expect(children.map(\.isListed) == [false, false, false, false])
     // The two that take no keyboard.
     #expect(children.map(\.isPopup) == [false, true, false, true])
+    #expect(children.map(\.tracksPointer) == [false, true, false, true])
 }
 
 /// xrdp's main windows have an owner it never sends, and some programs keep a hidden window that
@@ -115,6 +116,7 @@ private final class Told<State> {
     #expect(shown[3]?.parentID == nil)
     #expect(shown[3]?.isListed == true)
     #expect(shown[4]?.isPopup == false)
+    #expect(shown[4]?.tracksPointer == true)
     #expect(shown[6]?.parentID == 3)
 }
 
@@ -246,10 +248,11 @@ private final class Told<State> {
     let notepad = Told(model([window(1), window(2)]))
     notepad.state.apply(.activeWindowChanged(id: 1))
     notepad.state.followedServer()
-    // It sees a click in the window itself.
-    #expect(notepad.asked { $0.windowBecameKey(2, byClick: true) } == false)
     #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
     #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) } == false)
+    // It sees a click in the window itself. xrdp never says which window is active.
+    #expect(notepad.asked { $0.windowBecameKey(1, byClick: true) } == false)
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
 }
 
 /// Two switches in a row, as with Command-`, and the server's answers to both: the first must not
