@@ -136,6 +136,11 @@
   fills and copies was left in it, so a view with something behind it showed that.
 - What a server draws on a surface it deletes in the same frame no longer flashes
   up on the desktop.
+- A Display Control layout has a physical size for each monitor also when the app
+  gives none: one of 96 dpi at 100 % and 192 dpi at 200 %. It went out as 0 by 0
+  mm, for which Weston refuses the layout and all later ones, so its desktop never
+  changed size and no keyframe request was answered. Windows Server 2025 scales
+  programs as before.
 
 ### Additions
 
@@ -201,15 +206,16 @@
   open on the server starts the program again (`.always`, `.ifNoWindowIsOpen`,
   `.never`; xrdp can only be joined with a launch). Windows Server 2025 ends the
   session about 20 seconds after the last window has closed; with Weston and
-  xrdp it stays open. A server without RemoteApp, or one that
-  cannot start the program, ends the run with
+  xrdp it stays open. A server without RemoteApp, or one that cannot start the
+  program, ends the run with
   `RDPConnectionFailure.remoteAppNotSupported` or `.remoteAppLaunch(result:)`:
   a `switch` over `RDPConnectionFailure` needs a case for each, and one over
   `RDPDecodeError` for `.invalidRemoteAppPDU` and `.invalidDrawingOrder`. Weston
   reports every launch as a success, and xrdp reports none.
   `graphicsFrameCaptureLimit` counts only frames that come with a window or
-  notification icon showing.
-  Checked live against Windows Server 2025, xrdp 0.10.1 and the version of
+  notification icon showing. A maximized window fills the primary monitor, also
+  after the desktop has changed size, unless the app sends a `workArea` of its
+  own. Checked live against Windows Server 2025, xrdp 0.10.1 and the version of
   Weston in WSL.
 - `RDPGraphicsFrameSnapshot.windowMapping` names the RemoteApp window a surface
   shows in (MS-RDPEGFX MapSurfaceToWindow and MapSurfaceToScaledWindow), and a
