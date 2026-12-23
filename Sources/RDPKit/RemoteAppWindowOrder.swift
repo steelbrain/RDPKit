@@ -212,17 +212,13 @@ extension RDPRemoteAppWindow {
             // 0,0,480,320 with the window's own offset, and for Weston (rdprail.c), which sends
             // desktop coordinates with a visible offset of 0,0. Either can come without the other.
             let shift = placement.visibleShift
-            let change = shift - placement.regionShift
-            visibleRegion = visibleRegion.map { rect in
-                RDPRemoteAppRect(
-                    left: rect.left &+ change.x,
-                    top: rect.top &+ change.y,
-                    right: rect.right &+ change.x,
-                    bottom: rect.bottom &+ change.y
-                )
-            }
+            visibleRegion = visibleRegion.moved(by: shift - placement.regionShift)
             placement.regionShift = shift
-            placement.beforeMove?.visibleRegion = visibleRegion
+            if fields.contains(.visibility) {
+                placement.beforeMove?.visibleRegion = visibleRegion
+            } else if let before = placement.beforeMove {
+                placement.beforeMove?.visibleRegion = before.visibleRegion.moved(by: shift - before.regionShift)
+            }
             placement.beforeMove?.regionShift = shift
         }
         if fields.contains(.noOverlayIcon) {
@@ -427,6 +423,19 @@ extension RDPRemoteAppIcon {
                 return Color()
             }
             return Color(red: table[index * 4 + 2], green: table[index * 4 + 1], blue: table[index * 4])
+        }
+    }
+}
+
+private extension [RDPRemoteAppRect] {
+    func moved(by change: RDPRemoteAppPoint) -> [RDPRemoteAppRect] {
+        map { rect in
+            RDPRemoteAppRect(
+                left: rect.left &+ change.x,
+                top: rect.top &+ change.y,
+                right: rect.right &+ change.x,
+                bottom: rect.bottom &+ change.y
+            )
         }
     }
 }
