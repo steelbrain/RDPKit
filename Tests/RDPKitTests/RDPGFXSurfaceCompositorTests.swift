@@ -1009,6 +1009,44 @@ func compositorKnowsWhereMissingVideoIsCopied(through way: String, isOnDecoder: 
     #expect(try #require(compositor.makeFrame(frameID: 1)).regionRects.count <= 1_024)
 }
 
+/// One copy can put a thousand areas of video that nobody has at thousands of points. What it
+/// takes along is worked out once: for each point again, 400 of them took 14 seconds.
+@Test func compositorCopiesMissingVideoToManyPointsInTime() throws {
+    let compositor = RDPGFXSurfaceCompositor()
+    try compositor.apply(createSurface(1, width: 64, height: 64))
+    try compositor.apply(createSurface(2, width: 2_048, height: 2_048))
+    // Every other pixel of every other row, of video that goes on from a keyframe that never came.
+    var areas: [RDPFrameRect] = []
+    for top in stride(from: UInt16(0), to: 64, by: 2) {
+        for left in stride(from: UInt16(0), to: 64, by: 2) {
+            areas.append(RDPFrameRect(left: left, top: top, right: left + 1, bottom: top + 1))
+        }
+    }
+    compositor.noteVideo(RDPGraphicsFrameSnapshot(
+        frameID: 1,
+        surfaceID: 1,
+        codecID: RDPGFXCodecID.avc420,
+        codecName: "avc420",
+        pixelFormat: RDPGFXPixelFormat.xrgb8888,
+        destinationRect: RDPFrameRect(left: 0, top: 0, right: 64, bottom: 64),
+        regionRects: areas,
+        encodedVideoData: Data([0x00, 0x00, 0x00, 0x01, 0x41])
+    ))
+    var points: [(UInt16, UInt16)] = []
+    for index in UInt16(0) ..< 400 {
+        points.append((index % 32 * 64, index / 32 * 64))
+    }
+
+    let started = threadCPUTime()
+    try compositor.apply(copySurface(1, to: 2, .square64, at: points))
+    let elapsed = threadCPUTime() - started
+    #expect(elapsed < .seconds(3), "\(elapsed)")
+
+    // The copies lack the video as their source does.
+    try compositor.apply(mapToOutput(2))
+    #expect(compositor.takeSurfacesLackingVideo() == [2])
+}
+
 /// An area drawn twice, or inside one already drawn, is listed once.
 @Test func compositorListsEachChangedAreaOnce() throws {
     let compositor = RDPGFXSurfaceCompositor(outputWidth: 4, outputHeight: 4)

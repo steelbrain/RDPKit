@@ -152,7 +152,14 @@ final class RDPGFXSurfaceCompositor {
 
         private mutating func markMissing(_ rects: [RDPGFXRect16]) {
             clearMissing(rects)
-            missingRects = (missingRects + rects).collapsed(beyond: Self.maximumDirtyRectCount)
+            addMissing(rects)
+        }
+
+        /// Adds areas that `missingRects` does not list yet.
+        private mutating func addMissing(_ rects: [RDPGFXRect16]) {
+            if !rects.isEmpty {
+                missingRects = (missingRects + rects).collapsed(beyond: Self.maximumDirtyRectCount)
+            }
         }
 
         private mutating func clearMissing(_ rects: @autoclosure () -> [RDPGFXRect16]) {
@@ -439,15 +446,14 @@ final class RDPGFXSurfaceCompositor {
             dirtyRects = dirtyRects.subtracting(rect).collapsed(beyond: Self.maximumDirtyRectCount, excluding: exactDecodedRects)
         }
 
-        /// Records a copy into `rect` of what `state` says, in this surface's coordinates.
-        mutating func markCopied(into rect: RDPGFXRect16, _ state: RDPGFXCopiedState) {
+        /// Records a copy into `rect` of what `state` says, which leaves the decoder without
+        /// `changed`, all in this surface's coordinates.
+        mutating func markCopied(into rect: RDPGFXRect16, _ state: RDPGFXCopiedState, changed: [RDPGFXRect16]) {
             setDecodedRects(decodedRects.subtracting(rect), adding: state.decoded, addedIsExact: state.decodedIsExact)
-            dirtyRects = (dirtyRects.subtracting(rect) + (state.decoderLacks ?? [rect].subtracting(state.decoded)))
+            dirtyRects = (dirtyRects.subtracting(rect) + changed)
                 .collapsed(beyond: Self.maximumDirtyRectCount, excluding: exactDecodedRects)
             clearMissing([rect])
-            if !state.missing.isEmpty {
-                markMissing(state.missing)
-            }
+            addMissing(state.missing)
             if state.decoderLacks != nil {
                 isOnDecoder = true
             }
@@ -1150,7 +1156,9 @@ final class RDPGFXSurfaceCompositor {
         try modifySurface(pdu.surfaceID) { surface in
             try surface.write(bitmap.bgraData, bytesPerRow: bitmap.bytesPerRow, width: bitmap.width, height: bitmap.height, x: x, y: y)
             if case let .hit(index)? = bitmap.glyph {
-                surface.markCopied(into: written, (glyphs[index] ?? RDPGFXCopiedState()).offsetBy(dx: x, dy: y))
+                let state = glyphs[index] ?? RDPGFXCopiedState()
+                let changed = state.changedRects(width: bitmap.width, height: bitmap.height, limit: Surface.maximumDirtyRectCount)
+                surface.markCopied(into: written, state.offsetBy(dx: x, dy: y), changed: changed.offsetBy(dx: x, dy: y))
             } else {
                 bitmap.coveredRects.offsetBy(dx: x, dy: y).forEach { surface.markDirty($0) }
             }
@@ -1458,11 +1466,13 @@ final class RDPGFXSurfaceCompositor {
                 surface.startAlpha()
             }
             let alpha: RDPPixelCopyAlpha = surface.hasAlpha && !hasAlpha ? .opaque : .copied
+            // Once for up to 65,535 points, as cutting a thousand areas out takes a while.
+            let changed = state.changedRects(width: width, height: height, limit: Surface.maximumDirtyRectCount)
             for rect in rects {
                 let x = Int(rect.left)
                 let y = Int(rect.top)
                 try surface.write(pixels, bytesPerRow: width * 4, width: width, height: height, x: x, y: y, alpha: alpha)
-                surface.markCopied(into: rect, state.offsetBy(dx: x, dy: y))
+                surface.markCopied(into: rect, state.offsetBy(dx: x, dy: y), changed: changed.offsetBy(dx: x, dy: y))
             }
             return rects
         }
@@ -1487,6 +1497,13 @@ private struct RDPGFXCopiedState {
             decoderLacks: decoderLacks?.offsetBy(dx: dx, dy: dy),
             missing: missing.offsetBy(dx: dx, dy: dy)
         )
+    }
+
+    /// The parts of a copy of `width` x `height` pixels that the decoder lacks where it goes.
+    func changedRects(width: Int, height: Int, limit: Int) -> [RDPGFXRect16] {
+        decoderLacks ?? [RDPGFXRect16(left: 0, top: 0, right: UInt16(width), bottom: UInt16(height))]
+            .subtracting(decoded)
+            .collapsed(beyond: limit, excluding: decodedIsExact ? decoded : [])
     }
 }
 
