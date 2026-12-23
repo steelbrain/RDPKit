@@ -63,6 +63,7 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// The programs the app launched that the server has not answered for, and whether it has
     /// started one.
     private var unansweredPrograms: [String] = []
+    private var latestLaunch = NIODeadline.now()
     private var hasStartedProgram = false
     /// Has the session thread take ``takePendingMoves()``.
     private let pendingMoveHandler: @Sendable () -> Void
@@ -106,6 +107,7 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
                 return false
             }
             unansweredPrograms.append(app.program)
+            latestLaunch = .now()
             return true
         }
     }
@@ -125,14 +127,16 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         }
     }
 
-    enum OtherLaunches {
-        case none, pending, succeeded
+    enum OtherLaunches: Equatable {
+        case none
+        case pending(since: NIODeadline)
+        case succeeded
     }
 
     /// What became of the programs the app launched itself.
     var otherLaunches: OtherLaunches {
         lock.withLock {
-            hasStartedProgram ? .succeeded : unansweredPrograms.isEmpty ? .none : .pending
+            hasStartedProgram ? .succeeded : unansweredPrograms.isEmpty ? .none : .pending(since: latestLaunch)
         }
     }
 

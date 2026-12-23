@@ -426,7 +426,6 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
             try harness.receiveLaunchResult(3)
         } else {
             try harness.receiveLaunchResult(3)
-            try harness.passDeadline()
             try harness.receiveLaunchResult(0, program: "||Other")
         }
         #expect(harness.wait == nil)
@@ -438,6 +437,21 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     try harness.receive(handshake)
     try harness.receiveLaunchResult(3)
     let error = #expect(throws: RDPConnectionError.self) { try harness.receiveLaunchResult(5, program: "||Other") }
+    #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .notInAllowlist)))
+}
+
+@Test func refusedProgramEndsASessionWhoseOtherLaunchIsNeverAnswered() throws {
+    let harness = try RemoteAppHarness(configure: { $0.timeoutSeconds = 20 })
+    try harness.receive(handshake)
+    try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
+    #expect(try harness.session?.launch(RDPRemoteApp(program: "||Other")) == true)
+    try harness.receiveLaunchResult(3)
+    // One launched meanwhile has as long as the first.
+    Thread.sleep(forTimeInterval: 0.02)
+    #expect(try harness.session?.launch(RDPRemoteApp(program: "||Another")) == true)
+    try harness.passDeadline()
+    #expect(try #require(harness.wait) > .seconds(19))
+    let error = #expect(throws: RDPConnectionError.self) { try harness.passDeadline() }
     #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .notInAllowlist)))
 }
 

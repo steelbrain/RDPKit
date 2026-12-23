@@ -175,7 +175,7 @@ extension RDPClientConnection {
         self.remoteApp?.deadline = nil
         guard remoteApp.session == nil else {
             try launchIfDue(isWaitOver: true)
-            try endAfterFailedLaunch(isWaitOver: true)
+            try endAfterFailedLaunch(isWaitOver: true, now: now)
             return
         }
         // The user may be at the server's logon screen or, though Network Level Authentication has
@@ -407,8 +407,8 @@ extension RDPClientConnection {
     /// A session whose program could not start has nothing to show, unless it was there before
     /// with other windows, which the server may still be sending, or the app launched another
     /// program. The server need not say when it has sent them: Weston's ARC_COMPLETED stays in its
-    /// buffer until a window opens.
-    private func endAfterFailedLaunch(isWaitOver: Bool = false) throws {
+    /// buffer until a window opens. Nor need it answer the other launch.
+    private func endAfterFailedLaunch(isWaitOver: Bool = false, now: NIODeadline = .now()) throws {
         guard let remoteApp, case let .failed(result) = remoteApp.launch else {
             return
         }
@@ -418,8 +418,17 @@ extension RDPClientConnection {
             self.remoteApp?.deadline = nil
             return
         }
-        guard otherLaunches != .pending,
-              remoteApp.model.isDesktopMonitored != false,
+        if case let .pending(since) = otherLaunches {
+            guard isWaitOver else {
+                return
+            }
+            let end = since + .seconds(Int64(configuration.timeoutSeconds))
+            guard end <= now else {
+                self.remoteApp?.deadline = end
+                return
+            }
+        }
+        guard remoteApp.model.isDesktopMonitored != false,
               isWaitOver || !remoteApp.model.isSynchronizing
         else {
             return
