@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 @testable import RDPClient
 import RDPKit
+import RDPKitTesting
 import Testing
 
 /// A report of a session that reached graphics, with what the test sets.
@@ -362,13 +363,12 @@ private func passwordField(showing password: String) -> (window: NSWindow, field
     #expect(persistence(nil, false) == (false, false, false))
 }
 
-/// A port above the desktop size's limit of 8192, such as a forwarded 33890, stays in the
-/// session window's Port field once editing ends, rather than leaving it empty.
 @MainActor
-@Test func thePortFieldTakesEveryTCPPort() throws {
-    _ = NSApplication.shared
-    let launchStore = RDPConnectionLaunchStore()
-    let controller = RDPRemoteSessionViewController(
+private func sessionViewController(
+    remoteApp: ConnectionRemoteApp = ConnectionRemoteApp(),
+    launchStore: RDPConnectionLaunchStore
+) -> RDPRemoteSessionViewController {
+    RDPRemoteSessionViewController(
         sessionID: UUID(),
         draft: RDPConnectionDraft(
             host: "desktop.example",
@@ -378,6 +378,7 @@ private func passwordField(showing password: String) -> (window: NSWindow, field
             password: "",
             desktopWidth: 1920,
             desktopHeight: 1080,
+            remoteApp: remoteApp,
             hideCertificateWarnings: false,
             timeoutSeconds: 10,
             graphicsCapabilityProfile: .automatic,
@@ -389,6 +390,48 @@ private func passwordField(showing password: String) -> (window: NSWindow, field
         ),
         launchStore: launchStore
     )
+}
+
+/// The windows are laid out for the new screen at once: with the server's desktop as it was, clicks
+/// would land elsewhere. Display Control gets ready only later, and again at a redirection's target.
+@MainActor
+@Test func aScreenChangedBeforeDisplayControlIsReadyReachesTheServer() async throws {
+    _ = NSApplication.shared
+    let launchStore = RDPConnectionLaunchStore()
+    let controller = sessionViewController(
+        remoteApp: ConnectionRemoteApp(program: "||wordpad"),
+        launchStore: launchStore
+    )
+    defer { controller.closeSession() }
+    controller.loadView()
+    let atConnect = RDPDisplayRequest(pointSize: CGSize(width: 1512, height: 944), backingScaleFactor: 2)
+    let external = RDPDisplayRequest(pointSize: CGSize(width: 2560, height: 1415), backingScaleFactor: 1)
+
+    let first = try await RDPDisplayControlTestServer(connectLayout: atConnect.monitorLayout)
+    controller.remoteAppDesktopChanged(to: external)
+    controller.displayControlBecameReady(first.session)
+    #expect(first.sentLayouts == [external.monitorLayout])
+    controller.remoteAppDesktopChanged(to: atConnect)
+    #expect(first.sentLayouts == [external.monitorLayout, atConnect.monitorLayout])
+
+    controller.remoteAppDesktopChanged(to: external)
+    let target = try await RDPDisplayControlTestServer(connectLayout: atConnect.monitorLayout)
+    controller.displayControlBecameReady(target.session)
+    #expect(target.sentLayouts == [external.monitorLayout])
+
+    // Nothing for a server that has it.
+    let same = try await RDPDisplayControlTestServer(connectLayout: external.monitorLayout)
+    controller.displayControlBecameReady(same.session)
+    #expect(same.sentLayouts.isEmpty)
+}
+
+/// A port above the desktop size's limit of 8192, such as a forwarded 33890, stays in the
+/// session window's Port field once editing ends, rather than leaving it empty.
+@MainActor
+@Test func thePortFieldTakesEveryTCPPort() throws {
+    _ = NSApplication.shared
+    let launchStore = RDPConnectionLaunchStore()
+    let controller = sessionViewController(launchStore: launchStore)
     // As the session window does on closing, before the controller goes.
     defer { controller.closeSession() }
     // Only the controls: viewDidLoad would read Keychain and connect.

@@ -979,12 +979,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
                 },
                 onDisplayControlReady: { session in
                     recipient.deliver { controller in
-                        controller.displayControlSession = session
-                        controller.displayControlMessage = "Display Control ready."
-                        // A server redirection's target has not been sent the layout the first server got.
-                        controller.cancelPendingDisplayResize(resetLastRequestedSize: true)
-                        controller.scheduleAutoDisplaySizeUpdate()
-                        controller.render()
+                        controller.displayControlBecameReady(session)
                     }
                 },
                 onRemoteAppReady: { session in
@@ -1341,6 +1336,16 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
             }
             scheduleAutoDisplaySizeUpdate()
         }
+    }
+
+    func displayControlBecameReady(_ session: RDPDisplayControlSession) {
+        displayControlSession = session
+        displayControlMessage = "Display Control ready."
+        // A server redirection's target has not been sent the layout the first server got.
+        cancelPendingDisplayResize(resetLastRequestedSize: true)
+        scheduleAutoDisplaySizeUpdate()
+        updateRemoteAppDesktop()
+        render()
     }
 
     private func scheduleAutoDisplaySizeUpdate() {
@@ -1702,11 +1707,25 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
             guard let self, isConnecting else {
                 return
             }
-            requestedDesktop = RDPConnectDesktop(request)
-            if displayControlSession != nil {
-                applyDisplayRequestToActiveSession(request)
-            }
+            remoteAppDesktopChanged(to: request)
         }
+    }
+
+    func remoteAppDesktopChanged(to request: RDPDisplayRequest) {
+        requestedDesktop = RDPConnectDesktop(request)
+        updateRemoteAppDesktop()
+    }
+
+    /// Asks the server for the desktop the program's windows are laid out for, unless that is the one
+    /// it has been asked for. The screen can change before Display Control is ready, and a server
+    /// redirection's target was asked for the desktop the connection started with.
+    private func updateRemoteAppDesktop() {
+        guard remoteAppWindows != nil, let displayControlSession, let request = requestedDesktop?.displayRequest,
+              request.monitorLayout != displayControlSession.lastSentLayout ?? displayControlSession.connectLayout
+        else {
+            return
+        }
+        applyDisplayRequestToActiveSession(request)
     }
 
     /// The close button of this window, while the user has it beside the program's windows, closes
