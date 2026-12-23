@@ -533,6 +533,8 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
             try harness.receiveOrders("2e 0c 00 10 00 00 11 01 00 00 00 00")
             try harness.receiveOrders(shownWindow)
         }
+        // The wait starts again with each, and then is over.
+        try harness.passDeadline()
         try harness.passDeadline()
         #expect(try harness.sentOrderTypes() == startOrderTypes)
         #expect(harness.wait == nil)
@@ -596,6 +598,49 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
     #expect(try #require(harness.wait) < .seconds(3))
     try harness.passDeadline()
     #expect(try harness.sentOrderTypes() == [0x01])
+}
+
+/// The wait for the session's windows ends, or a launch is refused, between that window and the server
+/// leaving.
+@Test func windowAfterTheListSettlesTheLaunchOnlyOnceTheServerStays() throws {
+    let shellWindow = "2e 14 00 10 04 00 11 74 01 01 00 05 f1 04 00 00 04 00 00 00"
+    let list = [synchronizationBegan] + windowsServerWindows + [synchronizationCompleted]
+    for (isHidden, isRefused) in [(true, false), (false, false), (true, true)] {
+        let harness = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
+        try harness.receive(handshake)
+        try harness.receiveOrders(list)
+        if isRefused {
+            try harness.passDeadline()
+        }
+        let deadline = harness.connection.remoteApp?.deadline
+        try harness.receiveOrders(shellWindow)
+        if isHidden {
+            try harness.receiveOrders("2e 0c 00 10 00 00 01 74 01 01 00 00")
+        }
+        if let deadline {
+            try harness.connection.handleRemoteAppDeadline(now: deadline)
+        } else {
+            try harness.receiveLaunchResult(7)
+        }
+        #expect(harness.wait != nil)
+        try harness.receiveOrders(desktopNotMonitored)
+        #expect(harness.wait == nil)
+        try harness.discardOutput()
+        try harness.receiveOrders(list)
+        try harness.passDeadline()
+        #expect(try harness.sentOrderTypes() == [0x01])
+    }
+
+    // One of the session's own, which the user closes later, and then locks the session.
+    let joined = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
+    try joined.receive(handshake)
+    try joined.receiveOrders(list + [shownWindow])
+    try joined.passDeadline()
+    try joined.passDeadline()
+    #expect(joined.wait == nil)
+    try joined.receiveOrders([shownWindowDeleted, desktopNotMonitored] + list)
+    #expect(joined.wait == nil)
+    #expect(try joined.sentOrderTypes() == startOrderTypes)
 }
 
 @Test func reconnectRefusedForItsDesktopWaitsForItsWindowsAgain() throws {

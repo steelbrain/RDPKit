@@ -76,9 +76,11 @@ struct RDPRemoteAppConnectionState {
     /// Whether the server is xrdp, which counts places from the desktop's top left rather than from
     /// the primary monitor's: ``RDPClientConnection/updateRemoteAppPrimaryPlace()``.
     var countsFromDesktopCorner = false
-    /// Whether the server has had a window or notification icon to see on the desktop it is at. One
-    /// that has gone since still counts: the user closed it, and is not to get it back.
-    var hasShownSomething = false
+    /// Whether the server has a window or notification icon to see.
+    var showsSomething = false
+    /// When that last changed on the desktop the server is at, and nil while it has shown nothing
+    /// there. What has gone since still counts: the user closed it, and is not to get it back.
+    var lastShownChange: NIODeadline?
     /// When the server first refused the launch for the desktop it was at, on this desktop.
     var refusalStart: NIODeadline?
 
@@ -175,7 +177,7 @@ extension RDPClientConnection {
         }
         self.remoteApp?.deadline = nil
         guard remoteApp.session == nil else {
-            try launchIfDue(isWaitOver: true)
+            try launchIfDue(isWaitOver: true, now: now)
             try endAfterFailedLaunch(isWaitOver: true, now: now)
             return
         }
@@ -366,14 +368,29 @@ extension RDPClientConnection {
     /// has no windows and starts no program, and the order that says it is at another brings this
     /// back. A session joined gets the time to show the windows it has first, and a server that has
     /// just refused the launch the time to get ready.
-    private func launchIfDue(isWaitOver: Bool = false, wasRefused: Bool = false) throws {
+    ///
+    /// What shows by the time the server has listed its windows is the session's own. What shows
+    /// later can be one of the shell's: untitled and 1265x4, Windows Server 2025 showed it for up to
+    /// 0.8 seconds, and left the desktop 1.1 seconds after it came at the latest (observed live in 12
+    /// sessions). So that settles it only once the server has stayed for a while.
+    private func launchIfDue(
+        isListComplete: Bool = false,
+        isWaitOver: Bool = false,
+        wasRefused: Bool = false,
+        now: NIODeadline = .now()
+    ) throws {
         guard let remoteApp, let session = remoteApp.session, case .due = remoteApp.launch else {
             return
         }
         self.remoteApp?.deadline = nil
         let joinsSession = remoteApp.launchCondition == .ifNoWindowIsOpen
-        guard !joinsSession || !remoteApp.hasShownSomething else {
-            self.remoteApp?.launch = .done
+        if joinsSession, let lastShownChange = remoteApp.lastShownChange {
+            let end = lastShownChange + .seconds(Self.remoteAppSettlingSeconds)
+            if isListComplete || end <= now {
+                self.remoteApp?.launch = .done
+            } else {
+                self.remoteApp?.deadline = end
+            }
             return
         }
         guard remoteApp.model.isDesktopMonitored != false else {
@@ -497,8 +514,9 @@ extension RDPClientConnection {
     }
 
     private func deliverRemoteApp(_ events: [RDPRemoteAppEvent]?) throws {
-        if remoteApp?.model.showsNothing == false {
-            remoteApp?.hasShownSomething = true
+        if let remoteApp, remoteApp.showsSomething == remoteApp.model.showsNothing {
+            self.remoteApp?.showsSomething.toggle()
+            self.remoteApp?.lastShownChange = .now()
         }
         for event in events ?? [] {
             callbacks.onRemoteAppEvent?(event)
@@ -506,17 +524,15 @@ extension RDPClientConnection {
             case let .desktopMonitoringChanged(isMonitored):
                 remoteApp?.refusalStart = nil
                 if !isMonitored {
-                    // The server lists all its windows again once it is back at this desktop. Just
-                    // before it leaves, Windows Server 2025 can show a window of its shell for a
-                    // moment, untitled and 1265x4 at the top edge (observed live).
-                    remoteApp?.hasShownSomething = false
+                    // The server lists all its windows again once it is back at this desktop.
+                    remoteApp?.lastShownChange = nil
                 }
                 try launchIfDue()
                 if case .failed = remoteApp?.launch {
                     remoteApp?.deadline = .now() + .seconds(Int64(configuration.timeoutSeconds))
                 }
             case .synchronizationBegan, .synchronizationCompleted:
-                try launchIfDue()
+                try launchIfDue(isListComplete: event == .synchronizationCompleted)
                 try endAfterFailedLaunch()
             default:
                 break
