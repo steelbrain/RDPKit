@@ -171,6 +171,21 @@ import Testing
     #expect(bare.remoteApp == RDPRemoteApp(program: "||WordPad"))
 }
 
+/// A file for the program to open, as one double-clicked on the client, is its last argument, in
+/// quotes when it has a space.
+@Test func rdpFileNamesTheFileItsRemoteAppOpens() {
+    func arguments(_ lines: String) -> String? {
+        RDPFileProperties(parsing: "remoteapplicationmode:i:1\nremoteapplicationprogram:s:||WordPad\n" + lines).remoteApp?.arguments
+    }
+    let file = #"remoteapplicationfile:s:\\tsclient\C\My Texts\a.rtf"#
+    #expect(RDPFileProperties(parsing: file).remoteApplicationFile == #"\\tsclient\C\My Texts\a.rtf"#)
+    #expect(arguments(file) == #""\\tsclient\C\My Texts\a.rtf""#)
+    #expect(arguments(file + "\nremoteapplicationcmdline:s:/p") == #"/p "\\tsclient\C\My Texts\a.rtf""#)
+    #expect(arguments(#"remoteapplicationfile:s:C:\a.rtf"#) == #"C:\a.rtf"#)
+    #expect(arguments(#"remoteapplicationfile:s:"C:\My Texts\a.rtf""#) == #""C:\My Texts\a.rtf""#)
+    #expect(arguments("remoteapplicationfile:s:") == "")
+}
+
 /// Azure Virtual Desktop names a published desktop as it does a program, so only the mode says
 /// which it is.
 @Test(arguments: [

@@ -21,6 +21,10 @@ public struct RDPFileProperties: Equatable, Sendable {
     public var remoteApplicationName: String?
     /// The arguments to start the program with (`remoteapplicationcmdline`).
     public var remoteApplicationCommandLine: String?
+    /// The file the program is to open, as a path in the remote session (`remoteapplicationfile`),
+    /// such as `\\tsclient\Texts\a.rtf` for one on a drive this device shares. `remoteApp` passes
+    /// it as the last argument.
+    public var remoteApplicationFile: String?
     /// Whether the server expands environment variables in the arguments, as it does without the
     /// property; otherwise this device would, and has none of Windows' variables.
     public var remoteApplicationExpandsCommandLine: Bool
@@ -60,6 +64,7 @@ public struct RDPFileProperties: Equatable, Sendable {
         self.remoteApplicationMode = parsed["remoteapplicationmode"].flatMap(Int.init) == 1
         self.remoteApplicationName = Self.nonEmpty(parsed["remoteapplicationname"])
         self.remoteApplicationCommandLine = Self.nonEmpty(parsed["remoteapplicationcmdline"])
+        self.remoteApplicationFile = Self.nonEmpty(parsed["remoteapplicationfile"])
         self.remoteApplicationExpandsCommandLine = parsed["remoteapplicationexpandcmdline"].flatMap(Int.init) != 0
         self.remoteApplicationExpandsWorkingDirectory = parsed["remoteapplicationexpandworkingdir"].flatMap(Int.init) != 0
         self.shellWorkingDirectory = Self.nonEmpty(parsed["shell working directory"])
@@ -76,11 +81,18 @@ public struct RDPFileProperties: Equatable, Sendable {
         }
         return RDPRemoteApp(
             program: remoteApplicationProgram,
-            arguments: remoteApplicationCommandLine ?? "",
+            arguments: [remoteApplicationCommandLine, remoteApplicationFile.map(Self.argument)]
+                .compactMap(\.self)
+                .joined(separator: " "),
             workingDirectory: shellWorkingDirectory ?? "",
             expandsArguments: remoteApplicationExpandsCommandLine,
             expandsWorkingDirectory: shellWorkingDirectory != nil && remoteApplicationExpandsWorkingDirectory
         )
+    }
+
+    /// `path` as one argument: in quotes, which a Windows path cannot contain, when it has a space.
+    private static func argument(_ path: String) -> String {
+        path.contains(" ") && path.contains("\"") == false ? "\"\(path)\"" : path
     }
 
     /// Decodes `.rdp` / `.rdpw` file bytes (UTF-16 with BOM, or UTF-8 with optional BOM).
