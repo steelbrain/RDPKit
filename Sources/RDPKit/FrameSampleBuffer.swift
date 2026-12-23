@@ -20,14 +20,22 @@ public final class RDPFrameSampleBufferFactory {
     /// clip it, as `RDPRemoteDesktopVideoView` in `RDPKitAppKit` does.
     public var sourceRect: RDPFrameRect?
 
+    /// Whether the sample buffers show the part of each picture that is the frame's, or the
+    /// ``sourceRect`` of that. Without it they show all that was coded, for a layer whose frame and
+    /// clip leave the rest out, as a RemoteApp window's own pictures need. Windows makes their
+    /// surface a multiple of 64 pixels large and keeps it while the window is resized within that,
+    /// so the decoder uses the same buffers again, and macOS shows each with the crop it had first:
+    /// the window came out stretched (Windows Server 2025 and macOS 27.0, 2026-12-22).
+    package var cropsPictures = true
+
     public init() {}
 
     public func willChangeDisplayFormat(for presentation: RDPDecodedFramePresentation) -> Bool {
-        format != RDPFrameSampleBufferFormat(presentation: presentation, sourceRect: sourceRect)
+        format != nextFormat(for: presentation)
     }
 
     public func makeSampleBuffer(for presentation: RDPDecodedFramePresentation) throws -> CMSampleBuffer {
-        let nextFormat = RDPFrameSampleBufferFormat(presentation: presentation, sourceRect: sourceRect)
+        let nextFormat = nextFormat(for: presentation)
         if format != nextFormat {
             format = nextFormat
             formatDescription = nil
@@ -70,6 +78,10 @@ public final class RDPFrameSampleBufferFactory {
         }
         markSampleBufferForImmediateDisplay(sampleBuffer)
         return sampleBuffer
+    }
+
+    private func nextFormat(for presentation: RDPDecodedFramePresentation) -> RDPFrameSampleBufferFormat {
+        RDPFrameSampleBufferFormat(presentation: presentation, sourceRect: sourceRect, isCropped: cropsPictures)
     }
 
     public func reset() {
@@ -151,12 +163,18 @@ private struct RDPFrameSampleBufferFormat: Equatable {
     /// The part of the frame shown, within its display size.
     var shownRect: RDPFrameRect
 
-    init(presentation: RDPDecodedFramePresentation, sourceRect: RDPFrameRect?) {
-        displayWidth = Int(presentation.frame.width)
-        displayHeight = Int(presentation.frame.height)
+    init(presentation: RDPDecodedFramePresentation, sourceRect: RDPFrameRect?, isCropped: Bool) {
         decodedWidth = CVPixelBufferGetWidth(presentation.imageBuffer)
         decodedHeight = CVPixelBufferGetHeight(presentation.imageBuffer)
         pixelFormat = CVPixelBufferGetPixelFormatType(presentation.imageBuffer)
+        guard isCropped else {
+            displayWidth = decodedWidth
+            displayHeight = decodedHeight
+            shownRect = RDPFrameRect(left: 0, top: 0, right: UInt16(clamping: decodedWidth), bottom: UInt16(clamping: decodedHeight))
+            return
+        }
+        displayWidth = Int(presentation.frame.width)
+        displayHeight = Int(presentation.frame.height)
         let frameRect = RDPFrameRect(left: 0, top: 0, right: presentation.frame.width, bottom: presentation.frame.height)
         let clippedSourceRect = sourceRect.map {
             RDPFrameRect(

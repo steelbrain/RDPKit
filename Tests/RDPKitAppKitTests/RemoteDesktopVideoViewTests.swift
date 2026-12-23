@@ -368,6 +368,40 @@ private func shownPixel(_ x: CGFloat, _ y: CGFloat, of size: CGSize, in view: RD
     #expect(try shownPixel(159, 100, of: old, in: view).isShown == false)
 }
 
+/// The surface of a window is larger than the window, and stays as the window grows in it. The view
+/// clips its picture: a clean aperture would stay with a surface the decoder uses again, and show the
+/// larger window's picture cut and stretched (seen on screen, 2026-12-22).
+@MainActor
+@Test func aWindowsPictureIsClippedFromItsSurface() throws {
+    let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let surface = CGSize(width: 256, height: 128)
+    let picture = try presentation(width: 256, height: 128, windowID: 7)
+    for (id, height) in [90, 100].enumerated() {
+        view.showRemoteAppWindow(viewport(windowX: 0, height: UInt32(height), in: view), isEnhanced: true)
+        var shown = picture
+        shown.frame = graphicsFrame(width: 200, height: UInt16(height))
+        shown.frame.windowMapping = RDPGraphicsWindowMapping(windowID: 7, width: 200, height: UInt16(height), surfaceWidth: 256, surfaceHeight: 128)
+        view.present(shown, id: id)
+
+        #expect(CVBufferCopyAttachment(picture.imageBuffer, kCVImageBufferCleanApertureKey, nil) == nil)
+        let top = 50 + CGFloat(height) / 2
+        #expect(try shownPixel(0, 0, of: surface, in: view).point == CGPoint(x: 0.5, y: top - 0.5))
+        let last = try shownPixel(199, CGFloat(height - 1), of: surface, in: view)
+        #expect(last.point == CGPoint(x: 199.5, y: top - CGFloat(height) + 0.5))
+        #expect(last.isShown)
+        #expect(try shownPixel(200, 0, of: surface, in: view).isShown == false)
+        #expect(try shownPixel(0, CGFloat(height), of: surface, in: view).isShown == false)
+    }
+
+    // The desktop's padding is cropped off as before.
+    let desktop = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    var shown = picture
+    shown.frame = graphicsFrame(width: 200, height: 100)
+    desktop.present(shown, id: 1)
+    #expect(CVBufferCopyAttachment(picture.imageBuffer, kCVImageBufferCleanApertureKey, nil) != nil)
+    #expect(desktop.displayLayer.frame == desktop.bounds)
+}
+
 /// Black behind the desktop, and nothing behind a window whose shadow the Mac's desktop shows
 /// through.
 @MainActor
