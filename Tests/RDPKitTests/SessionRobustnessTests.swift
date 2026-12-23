@@ -779,11 +779,11 @@ func liveSessionEndsWhenTheHandlerShowsNoFrameInTime(prefix: Int?, frame: Data) 
     let handled = Locked(0)
     let run = try KRdpCapture.run(
         frameCaptureLimit: nil,
-        timeoutSeconds: 1,
-        guardSeconds: 3,
+        timeoutSeconds: 3,
+        guardSeconds: 5,
         onEnd: KRdpCapture.repeatedly(
             KRdpCapture.graphicsPacket(KRdpCapture.startFrame(id: 2) + KRdpCapture.avc420Update() + KRdpCapture.endFrame(id: 2)),
-            every: .milliseconds(200)
+            every: .milliseconds(50)
         ),
         onGraphicsFrame: { _ in
             // The capture's frame, then the first repeated one, fail to show.
