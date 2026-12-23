@@ -1,0 +1,302 @@
+import AppKit
+import RDPKit
+import RDPKitAppKit
+
+/// The `NSWindow` of one remote window. The server draws all of it, its title bar and buttons too,
+/// so it has no title bar of its own, and what the user asks of it goes to the server.
+final class RemoteAppNSWindow: NSWindow {
+    /// A menu leaves the keyboard with the window it belongs to.
+    var takesKeyboard = true
+    /// Sends what the File and Window menus ask to the server, whose answer changes this window: a
+    /// window told to close can stay, to ask about unsaved changes.
+    var onCommand: ((RDPRemoteAppSession.WindowCommand) -> Void)?
+    var isMaximized = false
+    /// When the window last got the keyboard, in seconds since the Mac started.
+    private(set) var lastUsed: TimeInterval = 0
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .miniaturizable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        tabbingMode = .disallowed
+        // What the remote window leaves clear shows what is behind it, and still takes the mouse.
+        isOpaque = false
+        backgroundColor = .clear
+        ignoresMouseEvents = false
+        // Command-` goes to it, as to a window with a title bar.
+        collectionBehavior = [.managed, .participatesInCycle]
+    }
+
+    // Without these a borderless window gets no keys.
+    override var canBecomeKey: Bool {
+        takesKeyboard
+    }
+
+    override var canBecomeMain: Bool {
+        takesKeyboard
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        lastUsed = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// The window goes where the server has it, also past the screen's edge.
+    override func constrainFrameRect(_ frameRect: NSRect, to _: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    // AppKit looks for the buttons of a title bar for these three.
+    override func performClose(_: Any?) {
+        onCommand?(.close)
+    }
+
+    override func performMiniaturize(_: Any?) {
+        onCommand?(.minimize)
+    }
+
+    override func performZoom(_: Any?) {
+        onCommand?(isMaximized ? .restore : .maximize)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(performClose(_:)), #selector(performMiniaturize(_:)), #selector(performZoom(_:)):
+            takesKeyboard
+        default:
+            super.validateUserInterfaceItem(item)
+        }
+    }
+}
+
+/// Shows one remote window in an `NSWindow`: its picture, at its place on the screen, with the
+/// mouse and keyboard going to the server.
+@MainActor
+final class RemoteAppWindowController: NSObject, NSWindowDelegate {
+    let id: UInt32
+    let window = RemoteAppNSWindow()
+    private(set) var remoteWindow: RDPRemoteAppWindow
+    /// Whether the `NSWindow` has a picture to show. One without, as a window has at first, would be
+    /// clear, and nowhere to be seen.
+    private(set) var hasPicture = false
+    /// Whether `show(in:)` brought the window in. AppKit says of none that it is visible while the app
+    /// is hidden.
+    private(set) var isIn = false
+    /// The title the Window menu lists the window under.
+    private var listedTitle: String?
+    let inputView = RDPRemoteInputView(frame: .zero)
+
+    /// The user turned to the window, or away from it, by a click in it or otherwise.
+    var onBecomeKey: ((_ byClick: Bool) -> Void)?
+    var onResignKey: (() -> Void)?
+    /// The user put the window elsewhere on the Mac, as another screen or a window manager can.
+    var onMove: ((_ frame: CGRect) -> Void)?
+    var onFirstPicture: (() -> Void)?
+    /// The window has gone to the Dock, or come from there.
+    var onMinimized: (() -> Void)?
+    var onCommand: ((RDPRemoteAppSession.WindowCommand) -> Void)? {
+        didSet {
+            window.onCommand = onCommand
+        }
+    }
+
+    private let videoView = RDPRemoteDesktopVideoView(frame: .zero)
+    private let presenter: RDPFramePresenter
+    private var minimizing: RemoteAppMinimizing
+    /// Where the server has the window, on the Mac's screen.
+    private var placedFrame: CGRect?
+
+    init(_ remoteWindow: RDPRemoteAppWindow) {
+        id = remoteWindow.id
+        self.remoteWindow = remoteWindow
+        minimizing = RemoteAppMinimizing(isMinimized: remoteWindow.showState == .minimized)
+        presenter = RDPFramePresenter(videoView: videoView)
+        super.init()
+        let contentView = NSView(frame: .zero)
+        window.contentView = contentView
+        // The input view in front, as it takes the mouse for all of the window.
+        for view in [videoView, presenter.clockView, inputView] as [NSView] {
+            view.autoresizingMask = [.width, .height]
+            contentView.addSubview(view)
+        }
+        window.makeFirstResponder(inputView)
+        window.delegate = self
+        presenter.onShow = { [weak self] _ in
+            self?.notePicture()
+        }
+    }
+
+    /// Takes over what the server says of the window, or a new layout. Returns whether the window can
+    /// show pictures from now on, and is to be handed the latest ones.
+    func update(
+        _ remoteWindow: RDPRemoteAppWindow,
+        as presentation: RemoteAppWindowPresentation,
+        isEnhanced: Bool,
+        layout: RDPServerLayout?,
+        screen: RDPRemoteAppScreen
+    ) -> Bool {
+        self.remoteWindow = remoteWindow
+        window.takesKeyboard = !presentation.isPopup
+        window.isMaximized = remoteWindow.showState == .maximized
+        inputView.tracksPointerWithoutKeyWindow = presentation.isPopup
+        if window.title != presentation.title {
+            window.title = presentation.title
+        }
+        // For the Dock, while the window has no picture to show there.
+        window.miniwindowImage = hasPicture ? nil : icon
+
+        if minimizing.serverSays(presentation.isMinimized, isIn: isIn) {
+            // Not only if `isMiniaturized`, which changes at the end of the animation.
+            presentation.isMinimized ? window.miniaturize(nil) : window.deminiaturize(nil)
+        }
+        // A minimized window's place is one of Windows' own, far off the desktop.
+        guard !presentation.isMinimized else {
+            return false
+        }
+        let frame = screen.frame(of: remoteWindow)
+        placedFrame = frame
+        if window.frame != frame {
+            window.setFrame(frame, display: true)
+        }
+        guard let layout, let viewport = RDPRemoteAppWindowViewport(
+            window: remoteWindow,
+            layout: layout,
+            view: videoView,
+            screen: screen
+        ) else {
+            return false
+        }
+        let isFirst = inputView.pointMapping == nil
+        videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced)
+        inputView.pointMapping = viewport
+        return isFirst
+    }
+
+    /// Shows a picture of the window, among those of the desktop and of all windows.
+    func present(_ presentation: RDPDecodedFramePresentation) {
+        if inputView.pointMapping != nil {
+            presenter.present(presentation)
+        }
+    }
+
+    var isReady: Bool {
+        hasPicture || minimizing.isMinimized
+    }
+
+    /// Whether the window is on the screen, and can be put behind another or get the keyboard.
+    var isOnScreen: Bool {
+        isIn && minimizing.isOnScreen
+    }
+
+    var isInDock: Bool {
+        minimizing.isInDock
+    }
+
+    /// Brings a window that is ready onto the screen, or into the Dock when it is minimized.
+    func show(in parent: NSWindow?) {
+        isIn = true
+        if minimizing.comesIn() {
+            if window.frame.isEmpty {
+                // It has no place until it is restored.
+                window.setFrame(CGRect(x: 0, y: 0, width: 640, height: 480), display: false)
+            }
+            // AppKit never shows a window again that it restores right after minimizing it, if that
+            // was not on the screen before. The user is not to see it there.
+            window.alphaValue = 0
+            window.orderFront(nil)
+            window.miniaturize(nil)
+            return
+        }
+        if let parent {
+            parent.addChildWindow(window, ordered: .above)
+        } else {
+            window.orderFront(nil)
+        }
+    }
+
+    /// Has the Window menu list the window under `title`, or not at all. AppKit lists only windows
+    /// with a title bar by itself. The Dock icon's menu has the same windows.
+    func list(as title: String?) {
+        guard title != listedTitle else {
+            return
+        }
+        if let title {
+            if listedTitle == nil {
+                NSApp.addWindowsItem(window, title: title, filename: false)
+            } else {
+                NSApp.changeWindowsItem(window, title: title, filename: false)
+            }
+        } else {
+            NSApp.removeWindowsItem(window)
+        }
+        listedTitle = title
+    }
+
+    func close() {
+        window.delegate = nil
+        inputView.inputSession = nil
+        window.parent?.removeChildWindow(window)
+        for child in window.childWindows ?? [] {
+            window.removeChildWindow(child)
+        }
+        window.close()
+    }
+
+    private func notePicture() {
+        guard !hasPicture else {
+            return
+        }
+        hasPicture = true
+        window.miniwindowImage = nil
+        onFirstPicture?()
+    }
+
+    private var icon: NSImage? {
+        guard let icon = remoteWindow.largeIcon ?? remoteWindow.smallIcon, let image = icon.cgImage else {
+            return nil
+        }
+        return NSImage(cgImage: image, size: NSSize(width: icon.width, height: icon.height))
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowDidBecomeKey(_: Notification) {
+        let event = NSApp.currentEvent
+        let isClick = switch event?.type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: event?.window === window
+        default: false
+        }
+        onBecomeKey?(isClick)
+    }
+
+    func windowDidResignKey(_: Notification) {
+        onResignKey?()
+    }
+
+    /// Something other than the server closes the window, such as an assistive app.
+    func windowShouldClose(_: NSWindow) -> Bool {
+        onCommand?(.close)
+        return false
+    }
+
+    func windowDidMiniaturize(_: Notification) {
+        window.alphaValue = 1
+        if minimizing.windowChanged(to: true) {
+            onCommand?(.minimize)
+        }
+        onMinimized?()
+    }
+
+    func windowDidDeminiaturize(_: Notification) {
+        if minimizing.windowChanged(to: false) {
+            onCommand?(.restore)
+        }
+        onMinimized?()
+    }
+
+    func windowDidMove(_: Notification) {
+        guard !minimizing.isMinimized, let placedFrame, window.frame != placedFrame else {
+            return
+        }
+        onMove?(window.frame)
+    }
+}
