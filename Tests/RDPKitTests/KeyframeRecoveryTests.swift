@@ -1,4 +1,5 @@
 import Foundation
+import NIOCore
 @testable import RDPKit
 import Testing
 
@@ -11,7 +12,7 @@ import Testing
 
     #expect(fails(atIntervals: [0, 0.5, 1, 2, 3]) == [true, false, true, true, false])
     // Other codecs drew over the surface, whose video still decodes nothing.
-    requests.surfaceRepainted(1)
+    requests.stopWaiting(surfaceID: 1)
     #expect(!requests.isWaiting)
     #expect(fails(atIntervals: [4]) == [false])
     #expect(requests.isWaiting)
@@ -411,6 +412,186 @@ func videoWithoutAKeyframeAsksForOneOnceItShows(order: String) throws {
 
     #expect(run.report.rdpKeyframeRequestCount == 2)
     #expect(Date().timeIntervalSince(start) >= RDPKeyframeRequests.minimumInterval)
+}
+
+/// A session with RDPGFX whose app does not get the video of some surfaces decoded. Display Control
+/// never opens, so a request that is due stays held.
+private final class UndecodedVideoHarness {
+    /// The surfaces whose video fails.
+    let failing = Locked<Set<UInt16>>([])
+    private let remoteApp: RemoteAppHarness
+    private var frameID: UInt32 = 0
+
+    var connection: RDPClientConnection {
+        remoteApp.connection
+    }
+
+    /// When a request is due, if none goes out before that.
+    var secondsUntilRequest: TimeInterval? {
+        connection.keyframeRequests.timeUntilRequest(at: Date())
+    }
+
+    init() throws {
+        let failing = failing
+        remoteApp = try RemoteAppHarness(onGraphicsFrame: { frame in
+            if frame.contentKind == .video, failing.value.contains(frame.surfaceID) {
+                throw RDPGraphicsFrameNotPresented(reason: "awaiting a keyframe")
+            }
+        })
+        connection.drdynvcChannelID = 1004
+        try connection.openGraphicsPipeline(channelID: 1)
+        let capability = RDPGFXCapabilitySet(version: connection.configuration.graphicsCapabilityProfile.capabilitySets[0].version, flags: 0)
+        try graphics(graphicsMessage(commandID: RDPGFXCommandID.capsConfirm, payload: capability.encoded))
+        try graphics(resetGraphics(width: 64, height: 64))
+    }
+
+    /// RDPGFX PDUs, in no frame of their own.
+    func graphics(_ messages: Data...) throws {
+        try connection.handleGraphicsMessage(Data([0xE0, 0x04]) + messages.reduce(Data(), +), packet: Data())
+    }
+
+    func frame(_ messages: Data...) throws {
+        frameID += 1
+        try graphics(KRdpCapture.startFrame(id: frameID) + messages.reduce(Data(), +) + KRdpCapture.endFrame(id: frameID))
+    }
+
+    /// The session wakes now, though no request may be due.
+    func wake() {
+        connection.keyframeWakeAt = .now()
+        connection.sendDueKeyframeRequest()
+    }
+}
+
+/// Unmaps a surface from its window or the output: a window without a size shows none.
+private func unmap(_ surfaceID: UInt16) -> Data {
+    mapToWindow(surface: surfaceID, window: 5, width: 0, height: 0)
+}
+
+/// A surface deleted or hidden while it waits for a keyframe asks for none, whether its request was
+/// held or not due yet. Beside it, another goes on waiting.
+@Test(arguments: ["deletion", "unmapping", "another surface in its window"], [false, true])
+func aSurfaceThatShowsNoMoreAsksForNoKeyframe(hiddenBy: String, isBesideAnother: Bool) throws {
+    let harness = try UndecodedVideoHarness()
+    let connection = harness.connection
+    let units = try greys(100, 120)
+    harness.failing.withLock { $0 = [7, 8] }
+    try harness.graphics(
+        createSurface(7, width: 64, height: 64),
+        createSurface(8, width: 64, height: 64),
+        createSurface(9, width: 64, height: 64),
+        mapToOutput(7),
+        mapToWindow(surface: 8, window: 6, width: 64, height: 64)
+    )
+    if isBesideAnother {
+        try harness.frame(video(7, units[0]))
+        #expect(connection.isKeyframeRequestHeld)
+    }
+    try harness.frame(video(8, units[0]))
+    // The other one's request came just before.
+    #expect(isBesideAnother ? harness.secondsUntilRequest != nil : connection.isKeyframeRequestHeld)
+
+    // The session can wake before the frame ends.
+    let hiding = switch hiddenBy {
+    case "deletion": deleteSurface(8)
+    case "unmapping": unmap(8)
+    default: mapToWindow(surface: 9, window: 6, width: 64, height: 64)
+    }
+    try harness.graphics(KRdpCapture.startFrame(id: 100), hiding)
+    harness.wake()
+    #expect(harness.secondsUntilRequest == nil && connection.keyframeWakeAt == nil)
+    #expect(connection.isKeyframeRequestHeld == isBesideAnother)
+    #expect(connection.keyframeRequests.isWaiting == isBesideAnother)
+
+    try harness.graphics(KRdpCapture.endFrame(id: 100))
+    #expect(harness.secondsUntilRequest == nil && connection.isKeyframeRequestHeld == isBesideAnother)
+}
+
+/// Nor does it once Display Control opens with the frame that hides it.
+@Test(arguments: [false, true])
+func displayControlOpensForNoHiddenSurface(isHidden: Bool) throws {
+    let harness = try UndecodedVideoHarness()
+    let connection = harness.connection
+    harness.failing.withLock { $0 = [7] }
+    try harness.graphics(createSurface(7, width: 64, height: 64), mapToOutput(7), createSurface(8, width: 64, height: 64), mapToOutput(8))
+    try harness.frame(video(7, try greys(100)[0]))
+    #expect(connection.isKeyframeRequestHeld)
+
+    connection.pendingDisplayControlSession = RDPDisplayControlSession(
+        dynamicChannelID: 2,
+        capabilities: RDPDisplayControlCapabilities(maxNumMonitors: 1, maxMonitorAreaFactorA: 3840, maxMonitorAreaFactorB: 2400),
+        userChannelID: 1007,
+        staticChannelID: 1004,
+        channel: try #require(connection.transport?.channel),
+        layouts: connection.displayLayouts
+    )
+    try harness.frame(isHidden ? unmap(7) : Data(), fill(8, [1, 2, 3, 0xFF], RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)))
+    #expect(connection.displayControlSession != nil && !connection.isKeyframeRequestHeld)
+    // The request goes out, or finds no layout to ask with.
+    let requests = (connection.report.rdpKeyframeRequestCount ?? 0) + connection.report.warnings.count { $0.code == "keyframe-request-skipped" }
+    #expect(requests == (isHidden ? 0 : 1))
+}
+
+/// A surface hidden while its video waits for a keyframe, or whose video fails while it is hidden,
+/// asks for one when it shows again, unless something has drawn over the video by then.
+@Test(arguments: ["shown", "asked for", "hidden"], ["nothing", "a keyframe", "a fill"])
+func aHiddenSurfaceAsksForAKeyframeOnceItShowsAgain(failedWhile: String, drawnSince: String) throws {
+    let harness = try UndecodedVideoHarness()
+    let connection = harness.connection
+    let units = try greys(100, 120)
+    try harness.graphics(createSurface(7, width: 64, height: 64), mapToOutput(7))
+    try harness.frame(video(7, units[0]))
+    harness.failing.withLock { $0 = [7] }
+    if failedWhile == "hidden" {
+        try harness.graphics(unmap(7))
+        try harness.frame(video(7, units[1]))
+    } else {
+        try harness.frame(video(7, units[1]))
+        #expect(connection.isKeyframeRequestHeld)
+        // As if it had gone out.
+        connection.isKeyframeRequestHeld = failedWhile == "shown"
+        try harness.frame(unmap(7))
+    }
+    #expect(!connection.keyframeRequests.isWaiting && !connection.isKeyframeRequestHeld)
+
+    harness.failing.withLock { $0 = [] }
+    switch drawnSince {
+    case "a keyframe": try harness.frame(video(7, units[0]))
+    case "a fill": try harness.frame(fill(7, [1, 2, 3, 0xFF]))
+    default: break
+    }
+    try harness.graphics(mapToOutput(7))
+    #expect(connection.keyframeRequests.isWaiting == (drawnSince == "nothing"))
+    // The request for a failure while it showed came just before.
+    #expect(connection.isKeyframeRequestHeld == (drawnSince == "nothing" && failedWhile == "hidden"))
+    #expect((connection.keyframeWakeAt != nil) == (drawnSince == "nothing" && failedWhile != "hidden"))
+}
+
+/// Video that fails on a hidden surface asks for a keyframe where it is copied to one that shows:
+/// at once for a copy in its frame, which the decoder made without it, and for a later one then.
+@Test(arguments: [false, true])
+func videoThatFailsOnAHiddenSurfaceAsksForAKeyframeWhereItIsCopied(inItsFrame: Bool) throws {
+    let harness = try UndecodedVideoHarness()
+    let units = try greys(100, 120)
+    let copy = copySurface(7, to: 1, .square64, at: [(0, 0)])
+    try harness.graphics(
+        createSurface(1, width: 64, height: 64),
+        mapToOutput(1),
+        createSurface(7, width: 64, height: 64),
+        mapToWindow(surface: 7, window: 6, width: 64, height: 64)
+    )
+    try harness.frame(video(7, units[0]))
+    try harness.graphics(unmap(7))
+    harness.failing.withLock { $0 = [7] }
+    if inItsFrame {
+        try harness.frame(video(7, units[1]), copy)
+    } else {
+        try harness.frame(video(7, units[1]))
+        #expect(!harness.connection.keyframeRequests.isWaiting)
+        try harness.frame(copy)
+    }
+    #expect(harness.connection.keyframeRequests.isWaiting && harness.connection.isKeyframeRequestHeld)
+    try harness.frame(fill(1, [1, 2, 3, 0xFF], RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)))
+    #expect(harness.connection.isKeyframeRequestHeld)
 }
 
 /// A ResetGraphics may list no monitors ([MS-RDPEGFX] 2.2.2.14): the session then asks for a

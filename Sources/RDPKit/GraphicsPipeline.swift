@@ -448,7 +448,10 @@ extension RDPClientConnection {
         let frames = endedFrameSnapshots(frameID: frameID)
         pendingGraphicsUpdates = RDPPendingGraphicsUpdates()
         let isShown = try deliver(frames, areServerFrames: frameID != nil)
-        graphicsCompositor?.takeSurfacesLackingVideo().forEach(videoFrameWasNotPresented)
+        setAsideHiddenSurfaces()
+        for surfaceID in graphicsCompositor?.takeSurfacesLackingVideo() ?? [] {
+            videoFrameWasNotPresented(surfaceID: surfaceID)
+        }
         return isShown
     }
 
@@ -476,7 +479,7 @@ extension RDPClientConnection {
             announceDisplayControl()
         }
         var presented = false
-        for frame in frames {
+        for (index, frame) in frames.enumerated() {
             framesHandedOver += 1
             keyframeRequests.surfacesDeleted(frame.deletedSurfaceIDs)
             let isWindowPicture = frame.windowMapping != nil && frame.changesSurface
@@ -495,7 +498,8 @@ extension RDPClientConnection {
                     graphicsCompositor?.notePicture(ofSurface: frame.surfaceID, isShown: false)
                 }
                 if frame.contentKind == .video {
-                    videoFrameWasNotPresented(surfaceID: frame.surfaceID)
+                    let isCopied = frames[index...].contains { $0.surfaceCopy?.source == .surface(frame.surfaceID) }
+                    videoFrameWasNotPresented(surfaceID: frame.surfaceID, isCopied: isCopied)
                 }
             } catch {
                 throw RDPConnectionError.graphicsFrameHandler(error)

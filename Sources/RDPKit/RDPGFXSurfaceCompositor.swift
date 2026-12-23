@@ -91,7 +91,7 @@ final class RDPGFXSurfaceCompositor {
             noteVideo(frame)
             if !update.isDecodable {
                 // Nothing before it is held either.
-                missingRects = decodedRects
+                loseVideo()
             }
             return true
         }
@@ -109,7 +109,7 @@ final class RDPGFXSurfaceCompositor {
                 || heldVideoByteCount + byteCount > byteLimit
             {
                 dropHeldVideo()
-                missingRects = decodedRects
+                loseVideo()
                 decoderUpdate = nil
                 guard isKeyframe, byteCount <= byteLimit else {
                     return
@@ -143,6 +143,11 @@ final class RDPGFXSurfaceCompositor {
             }
             missingRects = []
             return true
+        }
+
+        /// Notes that neither the decoder nor `heldVideo` has any of the video here.
+        mutating func loseVideo() {
+            missingRects = decodedRects
         }
 
         private mutating func markMissing(_ rects: [RDPGFXRect16]) {
@@ -853,8 +858,17 @@ final class RDPGFXSurfaceCompositor {
         return surfaces.values[index].heldVideo
     }
 
+    func isShown(surfaceID: UInt16) -> Bool {
+        surfaces[surfaceID]?.isShown == true
+    }
+
+    /// Notes that a surface that does not show is without its video, as the decoder failed there.
+    func noteLostVideo(surfaceID: UInt16) {
+        surfaces[surfaceID]?.loseVideo()
+    }
+
     /// The surfaces that show without video they got earlier, each named once: while they showed
-    /// nowhere, it was too much to hold, or the decoder lacked what it goes on from.
+    /// nowhere, it was too much to hold, or the decoder failed or lacked what it goes on from.
     func takeSurfacesLackingVideo() -> [UInt16] {
         surfaces.keys.sorted().filter { surfaceID in
             guard let index = surfaces.index(forKey: surfaceID) else {

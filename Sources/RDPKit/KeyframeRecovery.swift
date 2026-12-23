@@ -21,6 +21,8 @@ struct RDPKeyframeRequests: Sendable {
         var waits = true
         /// Whether no request has gone out since its video last failed.
         var isUnasked = true
+        /// Whether it does not show itself, but a copy of its video may.
+        var isCopied: Bool
     }
 
     private var surfaces: [UInt16: Surface] = [:]
@@ -38,13 +40,19 @@ struct RDPKeyframeRequests: Sendable {
         surfaces.values.contains(where: \.waits)
     }
 
-    /// Notes that video for a surface did not show at `date`, and returns whether a request is
-    /// due now; counts one that is.
-    mutating func videoFailed(surfaceID: UInt16, at date: Date) -> Bool {
+    /// The surfaces that wait for a keyframe only as long as they show.
+    var shownWaitingSurfaceIDs: [UInt16] {
+        surfaces.filter { $0.value.waits && !$0.value.isCopied }.map(\.key)
+    }
+
+    /// Notes that video for a surface did not show at `date`, there or, if `isCopied`, where it
+    /// was copied, and returns whether a request is due now; counts one that is.
+    mutating func videoFailed(surfaceID: UInt16, isCopied: Bool = false, at date: Date) -> Bool {
         let isAnswer = !shownSurfaceIDs.contains(surfaceID)
             && lastRequestAt.map { date.timeIntervalSince($0) < Self.answerInterval } == true
         let firstCount = isAnswer ? replacedSurfaceRequests : 0
-        surfaces[surfaceID] = Surface(unansweredRequests: surfaces[surfaceID]?.unansweredRequests ?? firstCount)
+        let unansweredRequests = surfaces[surfaceID]?.unansweredRequests ?? firstCount
+        surfaces[surfaceID] = Surface(unansweredRequests: unansweredRequests, isCopied: isCopied)
         return isRequestDue(at: date)
     }
 
@@ -77,9 +85,9 @@ struct RDPKeyframeRequests: Sendable {
         shownSurfaceIDs.insert(surfaceID)
     }
 
-    /// Notes that other codecs drew over the whole surface, which misses no video then. Its
-    /// video has yet to show.
-    mutating func surfaceRepainted(_ surfaceID: UInt16) {
+    /// Notes that nobody sees what the surface misses: other codecs drew over all of it, or it no
+    /// longer shows. Its video has yet to show.
+    mutating func stopWaiting(surfaceID: UInt16) {
         surfaces[surfaceID]?.waits = false
     }
 
@@ -97,13 +105,19 @@ struct RDPKeyframeRequests: Sendable {
 extension RDPClientConnection {
     /// Video the frame handler did not show waits for a keyframe, which Windows 11 and
     /// gnome-remote-desktop send only for a layout sent again: the session asks for one when
-    /// it is due, or once Display Control is handed out.
-    func videoFrameWasNotPresented(surfaceID: UInt16) {
+    /// it is due, or once Display Control is handed out. A surface that does not show asks once it
+    /// does, or now if the frame copied its video elsewhere.
+    func videoFrameWasNotPresented(surfaceID: UInt16, isCopied: Bool = false) {
         guard configuration.recoversVideoWithLayoutResend else {
             return
         }
+        let isShown = graphicsCompositor?.isShown(surfaceID: surfaceID) ?? true
+        guard isShown || isCopied else {
+            graphicsCompositor?.noteLostVideo(surfaceID: surfaceID)
+            return
+        }
         let now = Date()
-        if keyframeRequests.videoFailed(surfaceID: surfaceID, at: now) {
+        if keyframeRequests.videoFailed(surfaceID: surfaceID, isCopied: !isShown, at: now) {
             isKeyframeRequestHeld = true
             sendHeldKeyframeRequest()
         } else {
@@ -117,6 +131,7 @@ extension RDPClientConnection {
             return
         }
         self.keyframeWakeAt = nil
+        setAsideHiddenSurfaces()
         let now = Date()
         if keyframeRequests.isRequestDue(at: now) {
             isKeyframeRequestHeld = true
@@ -124,6 +139,20 @@ extension RDPClientConnection {
         } else {
             wakeForKeyframeRequest(at: now)
         }
+    }
+
+    /// Asks for nothing for surfaces that were deleted or hidden while they waited, as a request
+    /// has the server lay out all its graphics again. One that shows again without its video
+    /// asks then.
+    func setAsideHiddenSurfaces() {
+        guard let graphicsCompositor else {
+            return
+        }
+        for surfaceID in keyframeRequests.shownWaitingSurfaceIDs where !graphicsCompositor.isShown(surfaceID: surfaceID) {
+            keyframeRequests.stopWaiting(surfaceID: surfaceID)
+            graphicsCompositor.noteLostVideo(surfaceID: surfaceID)
+        }
+        isKeyframeRequestHeld = isKeyframeRequestHeld && keyframeRequests.isWaiting
     }
 
     /// Has the session, which else waits for the server, wake when a request is due.
@@ -143,7 +172,7 @@ extension RDPClientConnection {
         case .video:
             keyframeRequests.videoShown(surfaceID: frame.surfaceID)
         case .bitmap where frame.regionRects.contains(frame.destinationRect):
-            keyframeRequests.surfaceRepainted(frame.surfaceID)
+            keyframeRequests.stopWaiting(surfaceID: frame.surfaceID)
         case .bitmap, .surfaceCopy, .alpha:
             return
         }
@@ -153,6 +182,7 @@ extension RDPClientConnection {
     /// Sends a held request through the Display Control session handed out, if it still sends;
     /// a request no layout can make without changing the desktop is dropped.
     func sendHeldKeyframeRequest() {
+        setAsideHiddenSurfaces()
         guard isKeyframeRequestHeld,
               let session = displayControlSession,
               !session.isEnded
