@@ -781,7 +781,7 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     _ = try model.apply(windowOrder(1, flags: 0x1000_1E00, uint32(100, 100, 200, 200, 100, 100) + region))
     #expect(model.windows[1]?.visibleRegion == whole)
     let size = RDPRemoteAppSize(width: 200, height: 200)
-    _ = model.moveWindow(.init(windowID: 1, origin: .init(x: 150, y: 100), size: size))
+    _ = model.moveWindow(.init(windowID: 1, serverOrigin: .init(x: 150, y: 100), size: size))
     _ = try model.apply(windowOrder(1, flags: 0x0200, region))
     #expect(model.windows[1]?.visibleRegion == whole)
     #expect(model.windows[1]?.origin == RDPRemoteAppPoint(x: 150, y: 100))
@@ -789,7 +789,7 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     // At a size of the client's own it shows whole, wherever its visible offset was before.
     _ = try model.apply(windowOrder(1, flags: 0x1800, uint32(100, 100, 110, 100)))
     _ = try model.apply(windowOrder(1, flags: 0x0800, uint32(130, 100)))
-    _ = model.moveWindow(.init(windowID: 1, origin: .init(x: 150, y: 100), size: .init(width: 300, height: 200)))
+    _ = model.moveWindow(.init(windowID: 1, serverOrigin: .init(x: 150, y: 100), size: .init(width: 300, height: 200)))
     #expect(model.windows[1]?.visibleRegion == [.init(left: 0, top: 0, right: 300, bottom: 200)])
     // There the server's two places are 20 apart, as they were before.
     _ = try model.apply(windowOrder(1, flags: 0x1800, uint32(150, 100, 130, 100)))
@@ -802,7 +802,7 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     var window = try #require(model.windows[0x0012_0158])
     // Moved alone, it keeps its visible region.
     window.origin = RDPRemoteAppPoint(x: -20, y: 40)
-    let move = RDPRemoteAppWindowMove(windowID: window.id, origin: window.origin, size: window.size)
+    let move = RDPRemoteAppWindowMove(windowID: window.id, serverOrigin: window.origin, size: window.size)
     #expect(model.moveWindow(move) == [.windowUpdated(window)])
     #expect(model.moveWindow(move).isEmpty)
     // An order about something else leaves it there.
@@ -811,12 +811,12 @@ private func decodedIcon(_ info: Data) throws -> RDPRemoteAppIcon {
     // At a new size, all of it shows.
     window.size = RDPRemoteAppSize(width: 800, height: 600)
     window.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: 800, bottom: 600)]
-    #expect(model.moveWindow(.init(windowID: window.id, origin: window.origin, size: window.size))
+    #expect(model.moveWindow(.init(windowID: window.id, serverOrigin: window.origin, size: window.size))
         == [.windowUpdated(window)])
     // The server put it elsewhere.
     window.origin = RDPRemoteAppPoint(x: 0, y: 25)
     #expect(try model.apply(windowOrder(window.id, flags: 0x0800, uint32(0, 25))) == [.windowUpdated(window)])
-    #expect(model.moveWindow(.init(windowID: 5, origin: window.origin, size: window.size)).isEmpty)
+    #expect(model.moveWindow(.init(windowID: 5, serverOrigin: window.origin, size: window.size)).isEmpty)
 }
 
 @Test func markerWindowIsNoWindowAndDecidesActivation() throws {

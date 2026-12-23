@@ -35,6 +35,9 @@ struct RDPRemoteAppWindowModel {
     /// Windows Server 2016 and later send it as one (note 35).
     private var markerWindowID: UInt32?
     private(set) var entries: [UInt32: Entry] = [:]
+    /// Where the server's desktop has the primary monitor's top left, which the windows' places
+    /// count from: 0,0 but on xrdp.
+    private var primaryPlace = RDPRemoteAppPoint.zero
     private var notificationIcons: [RDPRemoteAppNotificationIcon.ID: RDPRemoteAppNotificationIcon] = [:]
     private var iconCache: [RDPRemoteAppIconCacheKey: RDPRemoteAppIcon] = [:]
     /// The server's windows from front to back, the marker window included.
@@ -119,8 +122,11 @@ struct RDPRemoteAppWindowModel {
                 }
             }
         }
+        let primaryPlace = primaryPlace
         guard fields.contains(.new) else {
-            return try updateWindow(id) { try $0.merge(fields, placement: &$1, from: &cursor) }
+            return try updateWindow(id) {
+                try $0.merge(fields, placement: &$1, primaryPlace: primaryPlace, from: &cursor)
+            }
         }
         guard id != markerWindowID else {
             return []
@@ -143,7 +149,7 @@ struct RDPRemoteAppWindowModel {
             window.processImageName = known.processImageName
         }
         var entry = Entry(window: window)
-        try entry.window.merge(fields, placement: &entry.placement, from: &cursor)
+        try entry.window.merge(fields, placement: &entry.placement, primaryPlace: primaryPlace, from: &cursor)
         entries[id] = entry
         guard known == nil else {
             return [.windowUpdated(entry.window)]
@@ -329,17 +335,30 @@ struct RDPRemoteAppWindowModel {
         return window < marker
     }
 
+    /// Counts the windows' places from another one of the server's.
+    mutating func setPrimaryPlace(_ place: RDPRemoteAppPoint) -> [RDPRemoteAppEvent] {
+        guard place != primaryPlace else {
+            return []
+        }
+        let change = primaryPlace - place
+        primaryPlace = place
+        return entries.keys.sorted().flatMap { id in
+            updateWindow(id) { window, _ in window.origin = window.origin + change }
+        }
+    }
+
     // MARK: Moves of the client's own
 
     /// Takes over where the client told the server to put a window. xrdp moves the window but
     /// never says so (rail_process_window_move in chansrv/rail.c), and until another server does,
     /// an order about something else would put the window back.
     mutating func moveWindow(_ move: RDPRemoteAppWindowMove) -> [RDPRemoteAppEvent] {
-        guard let window = window(move.windowID), window.origin != move.origin || window.size != move.size else {
+        let origin = move.serverOrigin - primaryPlace
+        guard let window = window(move.windowID), window.origin != origin || window.size != move.size else {
             return []
         }
         return updateWindow(move.windowID) { window, placement in
-            window.origin = move.origin
+            window.origin = origin
             if window.size != move.size {
                 window.size = move.size
                 window.visibleRegion = [RDPRemoteAppRect(
@@ -385,7 +404,8 @@ struct RDPRemoteAppWindowModel {
 /// A Window Move or Window Snap PDU as the app asked for it, without the resize margins.
 struct RDPRemoteAppWindowMove: Equatable, Sendable {
     var windowID: UInt32
-    var origin: RDPRemoteAppPoint
+    /// Counted as the server does, whose monitors can change before the window model has the move.
+    var serverOrigin: RDPRemoteAppPoint
     var size: RDPRemoteAppSize
 }
 

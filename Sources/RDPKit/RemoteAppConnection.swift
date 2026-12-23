@@ -21,6 +21,10 @@ struct RDPRemoteAppCapabilities: Equatable, Sendable {
         iconCacheSize: RDPRemoteAppIconCacheSize(caches: 3, entries: 12)
     )
 
+    /// The build number in xrdp's handshake, whatever its version (rail_send_init in
+    /// chansrv/rail.c). Windows, which can offer the same sets, sends its own.
+    static let xrdpBuildNumber: UInt32 = 1
+
     /// What the client confirms to a server offering these, or nil when that server does not
     /// run RemoteApps ([MS-RDPERP] 3.2.5.1.4, 3.2.5.1.5).
     var clientAnswer: RDPRemoteAppCapabilities? {
@@ -69,6 +73,9 @@ struct RDPRemoteAppConnectionState {
     var deadline: NIODeadline?
     /// Whether xrdp's session has sent something: the user has logged on.
     var xrdpSessionRuns = false
+    /// Whether the server is xrdp, which counts places from the desktop's top left rather than from
+    /// the primary monitor's: ``RDPClientConnection/updateRemoteAppPrimaryPlace()``.
+    var countsFromDesktopCorner = false
     /// Whether the server has had a window or notification icon to see in this connection.
     var hasShownSomething = false
     /// When the server first refused the launch for the desktop it was at, on this desktop.
@@ -258,6 +265,8 @@ extension RDPClientConnection {
             features: configuration.remoteAppFeatures,
             isAutoReconnecting: configuration.autoReconnectCookie != nil
         ))
+        self.remoteApp?.countsFromDesktopCorner = remoteApp.serverCapabilities == .xrdp
+            && buildNumber == RDPRemoteAppCapabilities.xrdpBuildNumber
         guard remoteApp.session == nil else {
             session.resendSystemParameters()
             return
@@ -274,6 +283,7 @@ extension RDPClientConnection {
         }
         self.remoteApp?.session = session
         self.remoteApp?.deadline = nil
+        try updateRemoteAppPrimaryPlace()
         report.rdpRemoteAppServerBuild = buildNumber
         report.rdpRemoteAppEnhanced = session.isEnhanced
         if targetFrameCount != nil, stage == .graphics {
@@ -288,6 +298,33 @@ extension RDPClientConnection {
         }
         self.remoteApp?.launch = remoteApp.launchCondition == .never ? .done : .due
         try launchIfDue()
+    }
+
+    /// Has the session and the window model count places as the server does, once it is known to and
+    /// whenever its monitors change.
+    ///
+    /// A window's place counts from the primary monitor's top left ([MS-RDPERP] 2.2.1.3.1.2.1), as
+    /// Weston does too (to_client_coordinate in rdpdisp.c). xrdp moves its monitors so that 0,0 is
+    /// the top left of them all (libxrdp_init_display_size_description in libxrdp/libxrdp.c) and
+    /// counts a window's place from there both ways (rail_create_window and
+    /// rail_process_window_move in chansrv/rail.c). Observed live with xrdp 0.10.1: beside a
+    /// monitor at -800,-600, its window at 210,210 on the primary came as 1010,810, and with one at
+    /// -800,0 a window moved to -700,100 went 700 pixels left of every monitor. When Display Control
+    /// gets another layout, xrdp's windows stay where they were on that desktop, so their places from
+    /// the primary monitor change.
+    ///
+    /// A system menu's place goes the same way, though xrdp only logs it. The other places are left
+    /// as they are: xrdp sends 0,0 for every client area and no other PDU with a place, and reads
+    /// only which system parameter it gets, not its rectangle.
+    func updateRemoteAppPrimaryPlace() throws {
+        guard let remoteApp, remoteApp.countsFromDesktopCorner else {
+            return
+        }
+        let place = displayLayouts.primaryMonitorRect.map {
+            RDPRemoteAppPoint(x: Int32($0.left), y: Int32($0.top))
+        } ?? .zero
+        remoteApp.session?.setPrimaryPlace(place)
+        try deliverRemoteApp(self.remoteApp?.model.setPrimaryPlace(place))
     }
 
     /// Nil without the rail channel.

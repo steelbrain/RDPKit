@@ -10,6 +10,16 @@ public struct RDPRemoteAppPoint: Equatable, Hashable, Sendable {
         self.x = x
         self.y = y
     }
+
+    static let zero = RDPRemoteAppPoint(x: 0, y: 0)
+
+    static func + (left: Self, right: Self) -> Self {
+        Self(x: left.x &+ right.x, y: left.y &+ right.y)
+    }
+
+    static func - (left: Self, right: Self) -> Self {
+        Self(x: left.x &- right.x, y: left.y &- right.y)
+    }
 }
 
 /// A size in the server's desktop pixels.

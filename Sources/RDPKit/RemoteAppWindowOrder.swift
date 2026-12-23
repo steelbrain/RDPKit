@@ -96,7 +96,7 @@ struct RDPWindowingOrderFields: OptionSet {
 /// Where the server last said a window is, from which its visible region counts: the client's own
 /// moves change ``RDPRemoteAppWindow/origin`` alone.
 struct RDPRemoteAppServerPlacement: Equatable, Sendable {
-    /// WindowOffsetX and WindowOffsetY.
+    /// WindowOffsetX and WindowOffsetY, from where the server counts.
     var origin = RDPRemoteAppPoint(x: 0, y: 0)
     /// VisibleOffsetX and VisibleOffsetY, where the server's visibility rectangles count from. Only
     /// Windows Vista, 7, Server 2008 and Server 2008 R2 ([MS-RDPERP] notes 6 and 7) and Weston let
@@ -107,7 +107,7 @@ struct RDPRemoteAppServerPlacement: Equatable, Sendable {
 
     /// Where the visible offset is, counted from the window's corner.
     var visibleShift: RDPRemoteAppPoint {
-        RDPRemoteAppPoint(x: visibleOffset.x &- origin.x, y: visibleOffset.y &- origin.y)
+        visibleOffset - origin
     }
 }
 
@@ -117,10 +117,11 @@ extension RDPRemoteAppWindow {
     static let westonDesktopID: UInt32 = 0xFFFF_FFFF
 
     /// Takes over the fields a New or Existing Window order has ([MS-RDPERP] 2.2.1.3.1.2.1), in
-    /// the order they are sent.
+    /// the order they are sent. `primaryPlace` is where the server has the primary monitor.
     mutating func merge(
         _ fields: RDPWindowingOrderFields,
         placement: inout RDPRemoteAppServerPlacement,
+        primaryPlace: RDPRemoteAppPoint,
         from cursor: inout ByteCursor
     ) throws {
         if fields.contains(.owner) {
@@ -164,9 +165,8 @@ extension RDPRemoteAppWindow {
             rootParentID = try cursor.readLittleEndianUInt32()
         }
         if fields.contains(.windowOffset) {
-            let serverOrigin = try cursor.readRemoteAppPoint()
-            placement.origin = serverOrigin
-            origin = serverOrigin
+            placement.origin = try cursor.readRemoteAppPoint()
+            origin = placement.origin - primaryPlace
         }
         if fields.contains(.clientDelta) {
             clientAreaDelta = try cursor.readRemoteAppPoint()
@@ -191,14 +191,13 @@ extension RDPRemoteAppWindow {
             // 0,0,480,320 with the window's own offset, and for Weston (rdprail.c), which sends
             // desktop coordinates with a visible offset of 0,0. Either can come without the other.
             let shift = placement.visibleShift
-            let x = shift.x &- placement.regionShift.x
-            let y = shift.y &- placement.regionShift.y
+            let change = shift - placement.regionShift
             visibleRegion = visibleRegion.map { rect in
                 RDPRemoteAppRect(
-                    left: rect.left &+ x,
-                    top: rect.top &+ y,
-                    right: rect.right &+ x,
-                    bottom: rect.bottom &+ y
+                    left: rect.left &+ change.x,
+                    top: rect.top &+ change.y,
+                    right: rect.right &+ change.x,
+                    bottom: rect.bottom &+ change.y
                 )
             }
             placement.regionShift = shift

@@ -572,6 +572,18 @@ extension RDPMonitorLayout {
         }
         return placements(self) == placements(other)
     }
+
+    /// Where the primary monitor, whose own top left is 0,0, is from the desktop's.
+    var primaryRect: RDPFrameRect? {
+        monitors.first(where: \.isPrimary).map { primary in
+            RDPFrameRect(
+                left: UInt16(clamping: -bounds.left),
+                top: UInt16(clamping: -bounds.top),
+                right: UInt16(clamping: Int64(primary.width) - bounds.left),
+                bottom: UInt16(clamping: Int64(primary.height) - bounds.top)
+            )
+        }
+    }
 }
 
 private func cappedAreaProduct(_ lhs: UInt32, _ rhs: UInt32, _ other: UInt32) -> UInt64 {
@@ -596,12 +608,19 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     private var monitors: [RDPRemoteMonitor] = []
     private var monitorLayoutIssues: RDPRemoteMonitorLayoutIssues = []
     private var outputRect: RDPFrameRect?
+    private var primaryRect: RDPFrameRect?
 
     /// `onSent` is told of each layout a session sends, as `RDPDisplayControlTestServer`
     /// records them.
     package init(connectLayout: RDPMonitorLayout, onSent: (@Sendable (RDPMonitorLayout) -> Void)? = nil) {
         self.connectLayout = connectLayout
         self.onSent = onSent
+    }
+
+    /// Where the primary monitor is on the server's desktop, from the desktop's top left; nil when
+    /// nothing says that the desktop is more than one monitor.
+    var primaryMonitorRect: RDPFrameRect? {
+        lock.withLock { primaryRect }
     }
 
     var lastSentLayout: RDPMonitorLayout? {
@@ -696,12 +715,41 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
             self.monitors = monitors
             monitorLayoutIssues = issues
             resetCount &+= 1
+            notePrimaryMonitor(of: monitors, issues: issues)
             if let laidOut, let answered = unansweredLayouts.firstIndex(where: { $0.placesTheSameMonitors(as: laidOut) }) {
                 unansweredLayouts.removeFirst(answered + 1)
             } else if !unansweredLayouts.isEmpty {
                 unansweredLayouts.removeFirst()
             }
             return resetCount
+        }
+    }
+
+    /// Records the monitors of a Monitor Layout PDU, for ``primaryMonitorRect`` alone.
+    func noteMonitorLayout(_ layout: RDPOutputMonitorLayout) {
+        lock.withLock { notePrimaryMonitor(of: layout.monitors, issues: layout.issues) }
+    }
+
+    /// Records the desktop size a Demand Active sets. It is all that tells of the monitors without
+    /// RDPGFX and a Monitor Layout PDU: they are those of the latest layout asked for whose desktop
+    /// has that size, or else one.
+    func noteDesktopSize(width: UInt16, height: UInt16) {
+        lock.withLock {
+            guard resetCount == 0 else {
+                return
+            }
+            primaryRect = (unansweredLayouts.reversed() + [connectLayout])
+                .first { $0.desktopWidth == width && $0.desktopHeight == height }?
+                .primaryRect
+        }
+    }
+
+    /// To be called with the lock held. Monitors none of which is the primary say nothing.
+    private func notePrimaryMonitor(of monitors: [RDPRemoteMonitor], issues: RDPRemoteMonitorLayoutIssues) {
+        if let primary = monitors.first(where: \.isPrimary) {
+            primaryRect = primary.rect
+        } else if monitors.isEmpty, issues.isEmpty {
+            primaryRect = nil
         }
     }
 

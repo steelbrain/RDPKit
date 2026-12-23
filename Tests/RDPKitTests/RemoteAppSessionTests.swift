@@ -90,6 +90,11 @@ private final class RemoteAppHarness {
         return pdus
     }
 
+    func discardOutput() throws {
+        embedded.embeddedEventLoop.run()
+        while try embedded.readOutbound(as: ByteBuffer.self) != nil {}
+    }
+
     func sentOrderTypes() throws -> [UInt16] {
         try sentPDUs().map { $0.littleEndianUInt16(at: 0) }
     }
@@ -639,6 +644,203 @@ private let soundData = "07 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0
     #expect(try harness.sentPDUs().isEmpty)
 }
 
+// MARK: Where xrdp counts places from
+
+/// The primary monitor of 1280x800 with one of 800x600 at `left`,`top`.
+private func layoutWithMonitor(left: Int32, top: Int32) throws -> RDPMonitorLayout {
+    try RDPMonitorLayout(monitors: [
+        .singlePrimary(width: 1_280, height: 800),
+        RDPDisplayControlMonitorLayout(left: left, top: top, width: 800, height: 600),
+    ])
+}
+
+/// A new window of 480x320, as xrdp sends one: its visible offset is its own, and its one
+/// rectangle counts from there.
+private func xrdpWindow(_ id: UInt32, x: Int32, y: Int32) -> String {
+    var body = Data()
+    body.appendLittleEndianUInt32(id)
+    body.appendUInt8(5)
+    let place = [UInt32(bitPattern: x), UInt32(bitPattern: y)]
+    for value in place + [480, 320] + place {
+        body.appendLittleEndianUInt32(value)
+    }
+    body += hexData("01 00 00 00 00 00 e0 01 40 01")
+    var order = Data([0x2E])
+    order.appendLittleEndianUInt16(UInt16(7 + body.count))
+    order.appendLittleEndianUInt32(0x1100_1E10)
+    return (order + body).rdpHexString
+}
+
+/// A Demand Active with xrdp's RemoteApp capability sets and a desktop of `width` x `height`.
+private func xrdpDemandActive(width: UInt16, height: UInt16) -> Data {
+    var bitmap = hexData("02 00 1c 00 20 00 01 00 01 00 01 00")
+    bitmap.appendLittleEndianUInt16(width)
+    bitmap.appendLittleEndianUInt16(height)
+    bitmap += hexData("00 00 01 00 01 00 00 00 01 00 00 00")
+    let sets = bitmap + hexData("17 00 08 00 03 00 00 00 18 00 0b 00 02 00 00 00 03 0c 00")
+    var data = Data()
+    data.appendLittleEndianUInt16(UInt16(22 + sets.count))
+    data += hexData("11 00 ea 03 ea 03 01 00 04 00")
+    data.appendLittleEndianUInt16(UInt16(4 + sets.count))
+    data += hexData("52 44 50 00 03 00 00 00")
+    data += sets
+    data.appendLittleEndianUInt32(0)
+    return mcsSendDataIndication(channelID: 1_003, userData: data)
+}
+
+private func monitorDefinitions(_ layout: RDPMonitorLayout) -> Data {
+    var data = Data()
+    data.appendLittleEndianUInt32(UInt32(layout.monitors.count))
+    for monitor in layout.monitors {
+        data += RDPMonitorDefinition(monitor).encoded()
+    }
+    return data
+}
+
+private func monitorLayoutPDU(_ layout: RDPMonitorLayout) -> Data {
+    mcsSendDataIndication(channelID: 1_003, userData: rdpShareDataPDUData(
+        shareID: 0x0001_03EA,
+        pduSource: 0,
+        pduType2: 0x37,
+        payload: monitorDefinitions(layout)
+    ))
+}
+
+/// Activated by xrdp with the desktop of `layout`, which the client asked for at the start.
+private func xrdpHarness(layout: RDPMonitorLayout) throws -> RemoteAppHarness {
+    let harness = try xrdpHarness(configure: { $0.monitorLayout = layout })
+    let connection = harness.connection
+    connection.ioChannelID = 1_003
+    connection.licensingComplete = true
+    connection.displayLayouts = RDPDisplayLayoutRecord(connectLayout: layout)
+    try connection.dispatch(xrdpDemandActive(width: UInt16(layout.desktopWidth), height: UInt16(layout.desktopHeight)))
+    try harness.discardOutput()
+    connection.graphicsCompositor = RDPGFXSurfaceCompositor(
+        capabilitySet: connection.configuration.graphicsCapabilityProfile.capabilitySets[0],
+        outputWidth: connection.desktopWidth,
+        outputHeight: connection.desktopHeight
+    )
+    return harness
+}
+
+@Test func xrdpsPlacesCountFromThePrimaryMonitor() throws {
+    // xrdp has the primary monitor at 800,600.
+    let harness = try xrdpHarness(layout: layoutWithMonitor(left: -800, top: -600))
+    // Left from an earlier connection, a window can come before the handshake that tells it is xrdp.
+    try harness.receiveOrders(xrdpWindow(1, x: 1_010, y: 810))
+    #expect(harness.takeEvents().places == [.init(x: 1_010, y: 810)])
+    try harness.receive(xrdpHandshake)
+    #expect(harness.takeEvents().places == [.init(x: 210, y: 210)])
+    try harness.receiveOrders(xrdpWindow(2, x: 0, y: 0))
+    let created = harness.takeEvents()
+    #expect(created.places == [.init(x: -800, y: -600)])
+    let window = try #require(created.windows.first)
+    #expect(window.visibleRegion == [RDPRemoteAppRect(left: 0, top: 0, right: 480, bottom: 320)])
+    // The whole of the primary monitor or more: xrdp does not read the rectangle.
+    #expect(try harness.sentPDUs().contains(hexData("03 00 10 00 2f 00 00 00 00 00 00 00 20 08 78 05")))
+
+    let session = try #require(harness.session)
+    // To 100,100 and 580,420 on xrdp's desktop, snapped or not.
+    for isSnapped in [false, true] {
+        session.moveWindow(window, to: .init(x: -700, y: -500), size: window.size, isSnapped: isSnapped)
+        #expect(try harness.sentPDUs() == [hexData("08 00 10 00 02 00 00 00 64 00 64 00 44 02 a4 01")])
+    }
+    try harness.connection.deliverPendingRemoteAppMoves()
+    #expect(harness.takeEvents().places == [.init(x: -700, y: -500)])
+    session.showSystemMenu(ofWindow: 2, at: .init(x: -690, y: -480))
+    #expect(try harness.sentPDUs() == [hexData("0c 00 0c 00 02 00 00 00 6e 00 78 00")])
+}
+
+@Test(arguments: ["ResetGraphics", "Monitor Layout PDU", "Demand Active"])
+func xrdpsPlacesFollowItsMonitors(source: String) throws {
+    let harness = try xrdpHarness(layout: layoutWithMonitor(left: -800, top: -600))
+    let connection = harness.connection
+    func layOut(_ layout: RDPMonitorLayout) throws {
+        switch source {
+        case "ResetGraphics":
+            var payload = Data()
+            payload.appendLittleEndianUInt32(layout.desktopWidth)
+            payload.appendLittleEndianUInt32(layout.desktopHeight)
+            payload += monitorDefinitions(layout)
+            payload += Data(count: 332 - payload.count)
+            let message = graphicsMessage(commandID: RDPGFXCommandID.resetGraphics, payload: payload)
+            try connection.handleGraphicsMessage(hexData("e0 04") + message, packet: Data())
+        case "Monitor Layout PDU":
+            try connection.dispatch(monitorLayoutPDU(layout))
+        default:
+            // The desktop's size tells which of the layouts asked for it is.
+            connection.displayLayouts.noteSent(layout)
+            try connection.displayLayouts.noteSent(layoutWithMonitor(left: 1_280, top: 700))
+            try connection.dispatch(
+                xrdpDemandActive(width: UInt16(layout.desktopWidth), height: UInt16(layout.desktopHeight))
+            )
+        }
+        try harness.discardOutput()
+    }
+    try harness.receive(xrdpHandshake)
+    try harness.receiveOrders(xrdpWindow(1, x: 1_010, y: 810), xrdpWindow(2, x: 0, y: 0))
+    let window = try #require(harness.takeEvents().windows.last)
+    // A move that the window model gets only after the monitors changed.
+    harness.session?.moveWindow(window, to: .init(x: -700, y: -500), size: window.size)
+    try harness.discardOutput()
+
+    // The primary monitor goes from 800,600 to 800,0; xrdp leaves the windows where they are.
+    try layOut(layoutWithMonitor(left: -800, top: 0))
+    #expect(harness.takeEvents().places == [.init(x: 210, y: 810), .init(x: -800, y: 0)])
+    try connection.deliverPendingRemoteAppMoves()
+    #expect(harness.takeEvents().places == [.init(x: -700, y: 100)])
+    harness.session?.moveWindow(window, to: .init(x: 0, y: 0), size: window.size)
+    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 02 00 00 00 20 03 00 00 00 05 40 01")])
+    try connection.deliverPendingRemoteAppMoves()
+    #expect(harness.takeEvents().places == [.init(x: 0, y: 0)])
+
+    // To one monitor, which nothing has to list.
+    try layOut(.singlePrimary(width: 1_280, height: 800))
+    #expect(harness.takeEvents().places == [.init(x: 1_010, y: 810), .init(x: 800, y: 0)])
+    try layOut(.singlePrimary(width: 1_440, height: 900))
+    #expect(harness.takeEvents().isEmpty)
+}
+
+@Test func onlyXrdpsPlacesAreCountedAnew() throws {
+    // Windows 7 can offer the same capability sets, with a build of its own.
+    let servers: [(String, String, RDPRemoteAppCapabilities)] = [
+        ("Windows 7", "05 00 08 00 b1 1d 00 00", .xrdp),
+        ("another with build 1", xrdpHandshake, .init(supportLevel: 0x07, windowSupportLevel: 2, iconCacheSize: .init(caches: 3, entries: 12))),
+        ("Weston", westonHandshake, .init(supportLevel: 0x9D, windowSupportLevel: 3, iconCacheSize: .init(caches: 3, entries: 12))),
+    ]
+    for (name, handshake, capabilities) in servers {
+        let harness = try xrdpHarness(layout: layoutWithMonitor(left: -800, top: -600))
+        harness.connection.remoteApp?.serverCapabilities = capabilities
+        try harness.receive(handshake)
+        try harness.receiveOrders(xrdpWindow(1, x: -700, y: -500))
+        let events = harness.takeEvents()
+        #expect(events.places == [.init(x: -700, y: -500)], "\(name)")
+        try harness.discardOutput()
+        let window = try #require(events.windows.first)
+        harness.session?.moveWindow(window, to: .init(x: 0, y: 0), size: window.size)
+        #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 00 00 00 00 e0 01 40 01")], "\(name)")
+        try harness.connection.dispatch(monitorLayoutPDU(layoutWithMonitor(left: -800, top: 0)))
+        try harness.connection.deliverPendingRemoteAppMoves()
+        #expect(harness.takeEvents().places == [.init(x: 0, y: 0)], "\(name)")
+    }
+}
+
+private extension [RDPRemoteAppEvent] {
+    /// The windows created or updated.
+    var windows: [RDPRemoteAppWindow] {
+        compactMap { event in
+            switch event {
+            case let .windowCreated(window), let .windowUpdated(window): window
+            default: nil
+            }
+        }
+    }
+
+    var places: [RDPRemoteAppPoint] {
+        windows.map(\.origin)
+    }
+}
+
 @Test func xrdpIsNotLaunchedOnWhenJoiningASession() throws {
     let configurations: [(inout RDPConnectionConfiguration) -> Void] = [
         { $0.autoReconnectCookie = RDPAutoReconnectCookie(logonID: 1, arcRandomBits: Data(count: 16)) },
@@ -767,7 +969,7 @@ private let soundData = "07 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0
     }
     threads.wait()
     try channel.eventLoop.submit {}.wait()
-    #expect(session.takePendingMoves().map { Int16($0.origin.x) } == sink.leftEdges.value)
+    #expect(session.takePendingMoves().map { Int16($0.serverOrigin.x) } == sink.leftEdges.value)
     #expect(sink.leftEdges.value.count == 32_000)
     try channel.close().wait()
     try server.close().wait()

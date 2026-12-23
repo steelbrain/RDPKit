@@ -94,7 +94,7 @@ extension RDPClientConnection {
         return waitsIndefinitely ? nil : .seconds(Int64(milestoneSeconds))
     }
 
-    private func dispatch(_ message: Data) throws {
+    func dispatch(_ message: Data) throws {
         guard message.first == TPKT.version else {
             autoDetectMeter.countReceivedBytes(message.count)
             try handleFastPath(message)
@@ -233,6 +233,8 @@ extension RDPClientConnection {
             let layout = monitors.boundingBoxLayout
             report.rdpMonitorLayout = layout.monitors
             report.rdpMonitorLayoutIssues = layout.issues
+            displayLayouts.noteMonitorLayout(layout)
+            try updateRemoteAppPrimaryPlace()
         }
         if let update = shareData.graphicsUpdate {
             try handleSlowPathGraphics(update, packet: packet)
@@ -433,6 +435,8 @@ extension RDPClientConnection {
            Self.acceptsDesktopSize(width: width, height: height)
         {
             resizeDesktop(width: width, height: height)
+            displayLayouts.noteDesktopSize(width: width, height: height)
+            try updateRemoteAppPrimaryPlace()
         }
 
         let confirmActive = RDPClientConfirmActivePDU(

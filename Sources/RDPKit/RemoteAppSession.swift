@@ -56,6 +56,8 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     private let lock = NSLock()
     /// The latest PDU for each system parameter sent, in the order first sent.
     private var systemParameters: [(type: UInt32, pdu: Data)] = []
+    /// Where the server's desktop has the primary monitor's top left: 0,0 but on xrdp.
+    private var primaryPlace = RDPRemoteAppPoint.zero
     /// Moves sent that the window model does not have yet.
     private var pendingMoves: [RDPRemoteAppWindowMove] = []
     /// The programs the app launched that the server has not answered for, and whether it has
@@ -149,14 +151,22 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         send(RDPRemoteAppClientPDU.systemCommand(windowID: id, command: command.rawValue))
     }
 
+    /// Has places counted as the server does from now on.
+    func setPrimaryPlace(_ place: RDPRemoteAppPoint) {
+        lock.withLock { primaryPlace = place }
+    }
+
     /// Opens a window's system menu at a place on the desktop.
     @discardableResult
     public func showSystemMenu(ofWindow id: UInt32, at point: RDPRemoteAppPoint) -> Bool {
-        send(RDPRemoteAppClientPDU.systemMenu(
-            windowID: id,
-            x: Int16(clamping: point.x),
-            y: Int16(clamping: point.y)
-        ))
+        lock.withLock {
+            let serverPoint = point + primaryPlace
+            return send(RDPRemoteAppClientPDU.systemMenu(
+                windowID: id,
+                x: Int16(clamping: serverPoint.x),
+                y: Int16(clamping: serverPoint.y)
+            ))
+        }
     }
 
     /// Moves and resizes a window on the server to where the user left it on this device, as a
@@ -183,25 +193,26 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         isSnapped: Bool = false
     ) -> Bool {
         let margins = window.resizeMargins
-        let left = Int64(origin.x) - Int64(margins.left)
-        let top = Int64(origin.y) - Int64(margins.top)
-        let right = Int64(origin.x) + Int64(size.width) + Int64(margins.right)
-        let bottom = Int64(origin.y) + Int64(size.height) + Int64(margins.bottom)
-        let pdu = RDPRemoteAppClientPDU.windowMove(
-            isSnapped && flags.contains(.snapArrange)
-                ? RDPRemoteAppOrderType.snapArrange
-                : RDPRemoteAppOrderType.windowMove,
-            windowID: window.id,
-            edges: [left, top, right, bottom].map { Int16(clamping: $0) }
-        )
         // Under one lock: the window model gets the moves of several threads in the order they were
         // sent, and each before the server's answer to it, as the session thread takes the pending
         // ones ahead of every order.
         let isSent = lock.withLock {
+            let serverOrigin = origin + primaryPlace
+            let left = Int64(serverOrigin.x) - Int64(margins.left)
+            let top = Int64(serverOrigin.y) - Int64(margins.top)
+            let right = Int64(serverOrigin.x) + Int64(size.width) + Int64(margins.right)
+            let bottom = Int64(serverOrigin.y) + Int64(size.height) + Int64(margins.bottom)
+            let pdu = RDPRemoteAppClientPDU.windowMove(
+                isSnapped && flags.contains(.snapArrange)
+                    ? RDPRemoteAppOrderType.snapArrange
+                    : RDPRemoteAppOrderType.windowMove,
+                windowID: window.id,
+                edges: [left, top, right, bottom].map { Int16(clamping: $0) }
+            )
             guard send(pdu) else {
                 return false
             }
-            pendingMoves.append(RDPRemoteAppWindowMove(windowID: window.id, origin: origin, size: size))
+            pendingMoves.append(RDPRemoteAppWindowMove(windowID: window.id, serverOrigin: serverOrigin, size: size))
             return true
         }
         if isSent {
