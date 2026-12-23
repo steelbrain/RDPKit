@@ -40,17 +40,19 @@ extension RDPRemoteAppWindowViewport {
     /// for a layout with no `graphicsOutputRect`, as from a server without the graphics channel,
     /// where the desktop is the size of its picture.
     ///
-    /// With `includesResizeMargins` the view, and so the app's window, has room for the window's
-    /// `resizeMargins` around it, as `RDPRemoteAppWindow.frameWithResizeMargins` is, and takes the
-    /// mouse there for dragging its edges. Nothing is drawn in them, and macOS gives a click on a
-    /// clear pixel to the window behind unless the app has set its `NSWindow`'s
-    /// `ignoresMouseEvents` to false.
+    /// With `screen`, the app's `NSWindow` is at `screen.frame(of: window)`. The view shows the
+    /// window at the screen's scale, each remote pixel on the screen's own where they are the same
+    /// size, and has room for the window's `resizeMargins`, where it takes the mouse for dragging
+    /// the window's edges. Nothing is drawn in them, and macOS gives a click on a clear pixel to the
+    /// window behind unless the app has set its `NSWindow`'s `ignoresMouseEvents` to false.
+    ///
+    /// Without `screen`, the window alone is fitted into the view, whatever the view's size.
     @MainActor
     public init?(
         window: RDPRemoteAppWindow,
         layout: RDPServerLayout,
         view: NSView,
-        includesResizeMargins: Bool = false
+        screen: RDPRemoteAppScreen? = nil
     ) {
         guard let desktop = layout.graphicsOutputRect else {
             return nil
@@ -59,10 +61,10 @@ extension RDPRemoteAppWindowViewport {
             window: window,
             desktopSize: CGSize(width: Int(desktop.width), height: Int(desktop.height)),
             monitors: layout.monitors,
-            bounds: view.bounds,
+            bounds: screen?.bounds(of: window, in: view.bounds) ?? view.bounds,
             coordinateOrigin: .bottomLeft,
             backingScaleFactor: view.window?.backingScaleFactor,
-            includesResizeMargins: includesResizeMargins
+            includesResizeMargins: screen != nil
         )
     }
 }

@@ -1748,7 +1748,8 @@ private let rightOptionFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierF
         graphicsResetCount: 0,
         graphicsOutputRect: RDPFrameRect(left: 0, top: 0, right: 640, bottom: 480)
     )
-    let viewport = try #require(RDPRemoteAppWindowViewport(window: window, layout: layout, view: view, includesResizeMargins: true))
+    let screen = RDPRemoteAppScreen(frame: CGRect(x: 0, y: 0, width: 640, height: 480), pixelsPerPoint: 1)
+    let viewport = try #require(RDPRemoteAppWindowViewport(window: window, layout: layout, view: view, screen: screen))
     #expect(viewport.contentRect == CGRect(x: 7, y: 7, width: 200, height: 100))
     view.pointMapping = viewport
     func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) throws -> NSEvent {
