@@ -319,18 +319,22 @@ without a width or height: Windows announces two helper windows as shown at
 ```swift
 func update(
     _ window: RDPRemoteAppWindow,
+    from old: RDPRemoteAppWindow?,
     isEnhanced: Bool,
     layout: RDPServerLayout,
     nsWindow: NSWindow,
     videoView: RDPRemoteDesktopVideoView,
     inputView: RDPRemoteInputView
 ) {
+    let wasMinimized = old?.showState == .minimized
     // Windows puts a minimized window far off the desktop.
     guard window.showState != .minimized else {
-        nsWindow.miniaturize(nil)
+        if !wasMinimized {
+            nsWindow.miniaturize(nil)
+        }
         return
     }
-    if nsWindow.isMiniaturized {
+    if wasMinimized {
         nsWindow.deminiaturize(nil)
     }
     // Larger than the window: a user drags its edges in a strip outside it (`resizeMargins`).
@@ -348,8 +352,15 @@ func update(
 }
 ```
 
+`old` is what the last `update` of this `nsWindow` was called with, nil the
+first time. Go by its `showState` and not by `isMiniaturized`, which changes
+only once the animation is over: Windows can say `.minimized` and `.normal`
+within 10 ms when a window is restored.
+
 When the user brings a miniaturized window back or miniaturizes one, tell the
-server: `RDPRemoteAppSession.perform(.restore, onWindow:)` or `.minimize`.
+server: `RDPRemoteAppSession.perform(.restore, onWindow:)` or `.minimize`. The
+window's delegate hears of the calls above too, so tell the server only what the
+last `showState` does not say already.
 
 The Dock icon, Cmd-Tab and the window lists are the app's job: to macOS, the
 remote windows are windows of the app. A plain `[.borderless]` `NSWindow`
@@ -399,7 +410,8 @@ sends a frame only when something changes, so keep the latest of the desktop
 and of each window for the views made after it:
 
 ```swift
-// The desktop's is under nil. Remove a window's with its windowDeleted.
+// The desktop's is under nil. Remove a window's with its windowDeleted. One can come before
+// its window's windowCreated.
 var latestFrames: [UInt64?: RDPDecodedFramePresentation] = [:]
 
 let events = RDPLiveSession.Events(
@@ -413,7 +425,19 @@ let events = RDPLiveSession.Events(
 )
 // After the first `update` of a new window; it shows only its own.
 latestFrames.values.forEach { newPresenter.present($0) }
+// With synchronizationCompleted. `remoteWindows` are all the server lists, by id, hidden ones too.
+latestFrames = latestFrames.filter { id, _ in id.map { id in remoteWindows.keys.contains { $0 == id } } ?? true }
 ```
+
+The last line drops pictures of windows the server never lists: Windows sends
+one as large as the desktop in every connection. Pass the events on in
+`RDPLiveSession.deliver(_:)`, which keeps them in order with the frames.
+
+Windows Server 2025 sends no picture of a window that was opened while no client
+was connected, not to Microsoft's own client either, which shows it black. On a
+clear background such a window is invisible, so show something in its place until
+a picture comes. To get one, minimize the window and, once its `showState` is
+`.minimized`, restore it.
 
 Input goes to the server's desktop, where another window may lie in front.
 When the user turns to a window, call `setActive(true, window:)` on the
