@@ -374,6 +374,7 @@ struct RDPRemoteAppWindowModel {
 
     /// Counts the windows' places from another one of the server's.
     mutating func setPrimaryPlace(_ place: RDPRemoteAppPoint) -> [RDPRemoteAppEvent] {
+        let place = place.bounded
         guard place != primaryPlace else {
             return []
         }

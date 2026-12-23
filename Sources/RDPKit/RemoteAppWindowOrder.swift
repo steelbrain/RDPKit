@@ -172,12 +172,12 @@ extension RDPRemoteAppWindow {
             clientAreaSize = try cursor.readRemoteAppSize()
         }
         if fields.contains(.resizeMarginX) {
-            resizeMargins.left = try cursor.readLittleEndianUInt32()
-            resizeMargins.right = try cursor.readLittleEndianUInt32()
+            resizeMargins.left = try cursor.readRemoteAppExtent()
+            resizeMargins.right = try cursor.readRemoteAppExtent()
         }
         if fields.contains(.resizeMarginY) {
-            resizeMargins.top = try cursor.readLittleEndianUInt32()
-            resizeMargins.bottom = try cursor.readLittleEndianUInt32()
+            resizeMargins.top = try cursor.readRemoteAppExtent()
+            resizeMargins.bottom = try cursor.readRemoteAppExtent()
         }
         if fields.contains(.renderPlugInContent) {
             isDrawnByPlugIn = try cursor.readUInt8() != 0
@@ -245,6 +245,18 @@ extension RDPRemoteAppWindow {
     }
 }
 
+extension RDPRemoteAppPoint {
+    /// Not farther from the desktop than any window is, for the same reason as a size has a bound.
+    /// Windows Server 2025 has minimized windows at -64,000 on a desktop at 200 % (observed live).
+    var bounded: RDPRemoteAppPoint {
+        let places = Int32(-1_000_000) ... 1_000_000
+        return RDPRemoteAppPoint(
+            x: min(max(x, places.lowerBound), places.upperBound),
+            y: min(max(y, places.lowerBound), places.upperBound)
+        )
+    }
+}
+
 /// How many rectangles the client keeps of a window's visible region.
 private let maximumRegionRectCount = 256
 
@@ -270,11 +282,18 @@ extension ByteCursor {
         try RDPRemoteAppPoint(
             x: Int32(bitPattern: readLittleEndianUInt32()),
             y: Int32(bitPattern: readLittleEndianUInt32())
-        )
+        ).bounded
     }
 
     fileprivate mutating func readRemoteAppSize() throws -> RDPRemoteAppSize {
-        try RDPRemoteAppSize(width: readLittleEndianUInt32(), height: readLittleEndianUInt32())
+        try RDPRemoteAppSize(width: readRemoteAppExtent(), height: readRemoteAppExtent())
+    }
+
+    /// A width, a height or a margin. No desktop reaches 32,768 pixels, so none is more: an app that
+    /// makes a window as large as a server says could not take it. AppKit raises an exception for a
+    /// frame that passes 2^31.
+    fileprivate mutating func readRemoteAppExtent() throws -> UInt32 {
+        try min(readLittleEndianUInt32(), 0x7FFF)
     }
 
     /// A 16-bit count and as many TS_RECTANGLE_16, which the order's own 16-bit size bounds.

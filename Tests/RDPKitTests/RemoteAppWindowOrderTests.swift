@@ -195,6 +195,30 @@ extension RDPRemoteAppWindowModel {
     #expect(events == [.windowCreated(window)])
 }
 
+/// AppKit raises an exception for a window whose frame passes 2^31, and an app can make one as the
+/// server says.
+@Test func aWindowsPlaceAndSizeHaveABound() throws {
+    let lowest = UInt32(bitPattern: Int32.min)
+    var model = RDPRemoteAppWindowModel()
+    var body = uint32(.max, 5, .max, .max) // RESIZE_MARGIN_X, RESIZE_MARGIN_Y
+    body += uint32(lowest, UInt32(bitPattern: Int32.max)) // WNDOFFSET
+    body += uint32(.max, 0x8000_0000) // WNDSIZE
+    var window = RDPRemoteAppWindow(id: 1)
+    window.resizeMargins = .init(left: 32_767, top: 32_767, right: 5, bottom: 32_767)
+    window.origin = RDPRemoteAppPoint(x: -1_000_000, y: 1_000_000)
+    window.size = RDPRemoteAppSize(width: 32_767, height: 32_767)
+    #expect(try model.apply(windowOrder(1, flags: 0x1800_0C80, body)) == [.windowCreated(window)])
+
+    // Where the server has the primary monitor.
+    window.origin = RDPRemoteAppPoint(x: 0, y: 2_000_000)
+    #expect(model.setPrimaryPlace(RDPRemoteAppPoint(x: .min, y: .min)) == [.windowUpdated(window)])
+
+    // Windows', minimized at 200 %.
+    window.origin = RDPRemoteAppPoint(x: -64_000 + 1_000_000, y: -64_000 + 1_000_000)
+    let minimized = UInt32(bitPattern: -64_000)
+    #expect(try model.apply(windowOrder(1, flags: 0x0800, uint32(minimized, minimized))) == [.windowUpdated(window)])
+}
+
 @Test func windowUpdatesMergeIntoTheStateSoFar() throws {
     var model = RDPRemoteAppWindowModel()
     _ = try model.apply(newWindowCapture)

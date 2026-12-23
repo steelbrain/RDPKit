@@ -151,6 +151,24 @@ struct RemoteAppWindowsOnTheMac {
         #expect(sessionWindow.isVisible)
     }
 
+    /// The largest and farthest RDPKit has any be, whatever the server says: more than AppKit takes
+    /// would end the app.
+    @Test func aWindowAtTheBoundsIsNoTroubleForAppKit() throws {
+        for (place, hasPicture) in [(-1_000_000, true), (2_000_000, false)] as [(Int32, Bool)] {
+            let session = RemoteAppSessionOnTheMac()
+            defer { session.end() }
+            var window = remoteWindow(1)
+            window.origin = RDPRemoteAppPoint(x: place, y: place)
+            window.size = RDPRemoteAppSize(width: 32_767, height: 32_767)
+            window.resizeMargins = .init(left: 32_767, top: 32_767, right: 32_767, bottom: 32_767)
+            try session.open(window, withPicture: hasPicture)
+            session.mac.pass(.seconds(3))
+            CATransaction.flush()
+            #expect(session.shown == [1])
+            #expect(session.nsWindow(1)?.frame.width == 98_301)
+        }
+    }
+
     // MARK: - The end
 
     /// Runs the session's steps and tells after how many seconds it is over, if within a minute.
