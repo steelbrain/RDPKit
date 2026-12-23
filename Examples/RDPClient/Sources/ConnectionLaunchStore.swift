@@ -12,6 +12,13 @@ enum MacLayoutTextOption {
         + "needs the keys."
 }
 
+/// The setting for a server that draws a RemoteApp at 100 % whatever it is asked for.
+enum RemoteAppScaleOption {
+    static let title = "Draw at the Mac's Scale"
+    static let help = "Turn it off for a server that always draws at 100 %, as xrdp does. On a Retina "
+        + "display its windows would otherwise show at half their size."
+}
+
 struct RDPConnectionDraft: Equatable, Sendable {
     var host: String
     var port: UInt16

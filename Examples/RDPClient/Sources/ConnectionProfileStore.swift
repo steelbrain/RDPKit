@@ -8,6 +8,9 @@ struct ConnectionRemoteApp: Codable, Equatable, Sendable {
     var program = ""
     var arguments = ""
     var workingDirectory = ""
+    /// Whether the server is asked to draw at the Mac's scale, or at 100 %
+    /// (`RDPRemoteAppWindowsController.show(on:isAtScreenScale:)`).
+    var usesScreenScale = true
 
     /// What the session launches; nil for a connection to the desktop.
     var launch: RDPRemoteApp? {
@@ -28,7 +31,12 @@ struct ConnectionRemoteApp: Codable, Equatable, Sendable {
 
     /// What the form's fields say, without the spaces around the program and the directory. The
     /// other fields say nothing without a program.
-    static func entered(program: String, arguments: String, workingDirectory: String) -> ConnectionRemoteApp {
+    static func entered(
+        program: String,
+        arguments: String,
+        workingDirectory: String,
+        usesScreenScale: Bool = true
+    ) -> ConnectionRemoteApp {
         let program = program.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !program.isEmpty else {
             return ConnectionRemoteApp()
@@ -36,8 +44,20 @@ struct ConnectionRemoteApp: Codable, Equatable, Sendable {
         return ConnectionRemoteApp(
             program: program,
             arguments: arguments,
-            workingDirectory: workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+            workingDirectory: workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines),
+            usesScreenScale: usesScreenScale
         )
+    }
+}
+
+extension ConnectionRemoteApp {
+    /// Takes what is missing as a new connection has it, as `ConnectionProfile` does.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        program = try container.decode(String.self, forKey: .program)
+        arguments = try container.decodeIfPresent(String.self, forKey: .arguments) ?? ""
+        workingDirectory = try container.decodeIfPresent(String.self, forKey: .workingDirectory) ?? ""
+        usesScreenScale = try container.decodeIfPresent(Bool.self, forKey: .usesScreenScale) ?? true
     }
 }
 
@@ -77,7 +97,7 @@ struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     /// Whether both are the same connection, which is saved once: the same account on the same
     /// server, for its desktop or for the same RemoteApp.
     func hasSameIdentity(as other: ConnectionProfile) -> Bool {
-        identity.hasSameConnectionIdentity(as: other.identity) && remoteApp == other.remoteApp
+        identity.hasSameConnectionIdentity(as: other.identity) && remoteApp.launch == other.remoteApp.launch
     }
 }
 

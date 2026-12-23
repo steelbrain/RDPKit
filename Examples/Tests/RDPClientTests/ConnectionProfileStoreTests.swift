@@ -208,6 +208,11 @@ private func profile(host: String) -> ConnectionProfile {
     enteredAgain.remoteApp = notepad.remoteApp
     #expect(Set(try store.save(enteredAgain).profiles.map(\.id)) == [desktop.id, enteredAgain.id, otherFile.id])
 
+    // The scale is a setting of the connection, and not what tells it from others.
+    enteredAgain.remoteApp.usesScreenScale = false
+    #expect(try store.save(enteredAgain).profiles.first { $0.id == enteredAgain.id } == enteredAgain)
+    #expect(enteredAgain.hasSameIdentity(as: notepad))
+
     // Changed to what another connection is, on the same account, it replaces that one.
     var changed = otherFile
     changed.remoteApp = notepad.remoteApp
@@ -217,6 +222,12 @@ private func profile(host: String) -> ConnectionProfile {
     // Without its program it is the desktop's again, also in what is stored.
     changed.remoteApp = ConnectionRemoteApp()
     #expect(try store.save(changed).profiles == [changed])
+}
+
+@Test func aStoredRemoteAppWithoutAScaleUsesTheMacs() throws {
+    let stored = Data(#"{"program":"||notepad","arguments":"a.txt","workingDirectory":""}"#.utf8)
+    #expect(try JSONDecoder().decode(ConnectionRemoteApp.self, from: stored)
+        == ConnectionRemoteApp(program: "||notepad", arguments: "a.txt", usesScreenScale: true))
 }
 
 @Test func aRemoteAppIsNamedAfterItsProgram() throws {

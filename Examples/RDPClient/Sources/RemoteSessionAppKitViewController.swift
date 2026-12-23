@@ -755,7 +755,9 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
         keyboard = RDPMacKeyboardLayout.current()
         let connectDesktop: RDPConnectDesktop
         if let remoteAppWindows, let screen = view.window?.screen ?? NSScreen.main {
-            connectDesktop = RDPConnectDesktop(remoteAppWindows.show(on: screen))
+            connectDesktop = RDPConnectDesktop(
+                remoteAppWindows.show(on: screen, isAtScreenScale: remoteApp.usesScreenScale)
+            )
         } else {
             connectDesktop = RDPConnectDesktop(
                 fieldSize: requestedDesktopSize,

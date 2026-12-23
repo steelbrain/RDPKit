@@ -20,6 +20,7 @@ struct ConnectionManagerView: View {
     @State private var remoteAppProgram = ""
     @State private var remoteAppArguments = ""
     @State private var remoteAppWorkingDirectory = ""
+    @State private var remoteAppUsesScreenScale = true
     @State private var username = ""
     @State private var domain = ""
     @State private var password = ""
@@ -100,12 +101,16 @@ struct ConnectionManagerView: View {
                         .disabled(enteredRemoteApp.launch == nil)
                     TextField("Working Directory", text: $remoteAppWorkingDirectory)
                         .disabled(enteredRemoteApp.launch == nil)
+                    Toggle(RemoteAppScaleOption.title, isOn: $remoteAppUsesScreenScale)
+                        .help(RemoteAppScaleOption.help)
+                        .disabled(enteredRemoteApp.launch == nil)
                 } header: {
                     Text("RemoteApp")
                 } footer: {
                     Text(
-                        "Shows a program's windows in place of the desktop, at the screen's size and scale. "
-                            + "Enter its path on the server, or || and the alias it is published under."
+                        "Shows a program's windows in place of the desktop. Enter its path on the server, or || "
+                            + "and the alias it is published under. If the windows come out half their size, as "
+                            + "from xrdp, turn off the Mac's scale."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -230,6 +235,7 @@ struct ConnectionManagerView: View {
         remoteAppProgram = ""
         remoteAppArguments = ""
         remoteAppWorkingDirectory = ""
+        remoteAppUsesScreenScale = true
         username = ""
         domain = ""
         password = ""
@@ -370,6 +376,7 @@ struct ConnectionManagerView: View {
         remoteAppProgram = profile.remoteApp.program
         remoteAppArguments = profile.remoteApp.arguments
         remoteAppWorkingDirectory = profile.remoteApp.workingDirectory
+        remoteAppUsesScreenScale = profile.remoteApp.usesScreenScale
         username = profile.username
         domain = profile.domain
         password = ""
@@ -434,7 +441,12 @@ struct ConnectionManagerView: View {
     }
 
     private var enteredRemoteApp: ConnectionRemoteApp {
-        .entered(program: remoteAppProgram, arguments: remoteAppArguments, workingDirectory: remoteAppWorkingDirectory)
+        .entered(
+            program: remoteAppProgram,
+            arguments: remoteAppArguments,
+            workingDirectory: remoteAppWorkingDirectory,
+            usesScreenScale: remoteAppUsesScreenScale
+        )
     }
 
     private var credentialLookupSignature: String {
