@@ -631,6 +631,15 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
         #expect(try harness.sentOrderTypes() == [0x01])
     }
 
+    // The server starting its list over settles nothing either, and is a change as well.
+    let restarted = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
+    try restarted.receive(handshake)
+    try restarted.receiveOrders(list + [shellWindow])
+    let shown = try #require(restarted.connection.remoteApp?.lastShownChange)
+    try restarted.receiveOrders(synchronizationBegan)
+    #expect(restarted.wait != nil)
+    #expect(try #require(restarted.connection.remoteApp?.lastShownChange) > shown)
+
     // One of the session's own, which the user closes later, and then locks the session.
     let joined = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
     try joined.receive(handshake)
