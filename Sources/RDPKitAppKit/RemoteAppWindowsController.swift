@@ -549,15 +549,15 @@ public final class RDPRemoteAppWindowsController {
         }
     }
 
-    /// Brings the window the server activated to the front, once it is there.
+    /// Brings the window the server activated to the front, once it is there. One in the Dock may be
+    /// on its way out: Windows says that a window a program restores is active before it says that it
+    /// is not minimized any more (observed live).
     private func followServer() {
-        guard let id = arrangement.windowToActivate, let presenter = presenters[id], presenter.isIn,
-              presenter.isOnScreen || presenter.isInDock
-        else {
+        guard let id = arrangement.windowToActivate, let presenter = presenters[id], presenter.isOnScreen else {
             return
         }
         arrangement.followedServer()
-        if hasKeyboard, presenter.isOnScreen {
+        if hasKeyboard {
             arrange {
                 mac.makeKeyAndOrderFront(presenter.window)
             }

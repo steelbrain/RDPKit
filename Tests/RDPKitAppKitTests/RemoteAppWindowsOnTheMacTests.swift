@@ -420,6 +420,26 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.server.asked.isEmpty)
     }
 
+    /// Windows says that it is active before it says that it is not minimized any more (observed live).
+    @Test func aWindowTheProgramRestoresGetsTheKeyboard() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        session.handle(.windowUpdated(remoteWindow(1, state: .minimized)), .activeWindowChanged(id: 2))
+        session.mac.finishAnimations()
+        #expect(session.keyWindowID == 2)
+
+        session.handle(.windowOrderChanged([1, 2]), .activeWindowChanged(id: 1))
+        session.handle(.windowUpdated(remoteWindow(1, state: .minimized)))
+        #expect(session.keyWindowID == 2)
+        session.handle(.windowUpdated(remoteWindow(1)))
+        session.mac.finishAnimations()
+        #expect(session.keyWindowID == 1)
+        #expect(session.shown == [1, 2])
+        #expect(session.server.asked.isEmpty)
+    }
+
     /// As from the Dock, and by an app that minimizes others' windows.
     @Test func theServerIsToldOfAWindowTheUserMinimizesAndRestores() throws {
         let session = RemoteAppSessionOnTheMac()

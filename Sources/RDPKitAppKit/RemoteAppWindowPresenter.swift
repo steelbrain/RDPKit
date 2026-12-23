@@ -219,10 +219,6 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         isIn && minimizing.isOnScreen
     }
 
-    var isInDock: Bool {
-        minimizing.isInDock
-    }
-
     /// Brings a window that is ready onto the screen, or into the Dock when it is minimized.
     func show(in parent: NSWindow?) {
         isIn = true
