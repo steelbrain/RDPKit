@@ -138,7 +138,8 @@ extension RDPRemoteAppWindow {
             extendedStyle = try cursor.readLittleEndianUInt32()
         }
         if fields.contains(.show) {
-            // Any other of Win32's ShowWindow values shows the window: none is worth losing it.
+            // [MS-RDPERP] has only 0x05 besides these, for a window shown. Any other is taken as that:
+            // none is worth losing the window.
             showState = switch try cursor.readUInt8() {
             case 0x00: .hidden
             case 0x02: .minimized

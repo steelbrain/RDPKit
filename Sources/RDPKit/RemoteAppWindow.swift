@@ -57,7 +57,8 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
         case hidden
         case minimized
         case maximized
-        /// Shown at its own size and place.
+        /// Shown at its own size and place. A window of no width or height is nothing to show:
+        /// Windows Server 2025 has two of its own in every session (observed live).
         case normal
     }
 
@@ -110,7 +111,8 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     /// The window this one belongs to, such as a dialog's; nil without one. It can name a window
     /// the client was not sent.
     public var ownerID: UInt32?
-    /// The window's Win32 styles, such as WS_CAPTION.
+    /// The window's Win32 styles, such as WS_THICKFRAME, as far as the server says them: Windows
+    /// Server 2025 leaves out WS_CAPTION and WS_VISIBLE (observed live).
     public var style: UInt32 = 0
     /// The window's Win32 extended styles, such as WS_EX_TOOLWINDOW.
     public var extendedStyle: UInt32 = 0
@@ -141,8 +143,9 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     /// Whether a render plug-in on this device draws the window. Windows never sends it
     /// ([MS-RDPERP] note 4).
     public var isDrawnByPlugIn = false
-    /// Whether the window is to have a button in the taskbar, or a tab in its application's; false
-    /// for one such as a dialog.
+    /// Whether the window is to have a button in the taskbar, or a tab in its application's. Weston
+    /// says no for a dialog; Windows Server 2025 says nothing, so it stays true for dialogs and
+    /// menus as well, which had an ``ownerID`` (observed live).
     public var hasTaskbarButton = true
     /// Whether the window keeps the server's place among the others that say so: do not
     /// reorder them, or put another window between them.
@@ -316,7 +319,8 @@ public enum RDPRemoteAppEvent: Equatable, Sendable {
     /// The server's windows from front to back. It can name windows the client was not sent.
     case windowOrderChanged([UInt32])
     /// The window to bring to the front and give the keyboard; nil when the active window is none
-    /// of those created so far, so a window of this device's own keeps the keyboard.
+    /// of those created so far, so a window of this device's own keeps the keyboard. It can be a
+    /// hidden one, such as Windows' "Rdptray", which leaves nothing to bring to the front.
     case activeWindowChanged(id: UInt32?)
     /// Whether the server watches the desktop the user is at. While it does not, such as at its
     /// logon screen or a User Account Control prompt, there are no windows, and only the

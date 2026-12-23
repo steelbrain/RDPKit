@@ -85,7 +85,10 @@ public struct RDPRemoteApp: Equatable, Sendable {
 /// When a session launches ``RDPConnectionConfiguration/remoteApp``.
 ///
 /// The server keeps the session of a user who disconnects, and a new connection commonly joins it:
-/// its windows are then sent again, and launching adds another instance beside them.
+/// its windows are then sent again, and launching can add another instance beside them. Windows
+/// Server 2025 answers a launch of the program and arguments that the session was started with as a
+/// success and mostly starts no other instance (observed live); it does for other arguments, for
+/// ``RDPRemoteAppSession/launch(_:)``, and after it refused the first launch as locked.
 ///
 /// xrdp starts its RemoteApp side only for a launch. With anything but ``always`` it shows its
 /// desktop and never becomes ready, so the session ends with ``RDPConnectionFailure/timedOut``.

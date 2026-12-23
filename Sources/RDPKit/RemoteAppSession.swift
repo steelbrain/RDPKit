@@ -185,7 +185,8 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     ///
     /// What the server said before it got the move can still come after it, and puts the window
     /// back in the events. A server that confirms the move puts that right. After one that does
-    /// not, such as xrdp, move the window again when an update has it back where it was.
+    /// not, such as xrdp, move the window again when an update has it back where it was, but only
+    /// once: a program can also refuse to be moved.
     ///
     /// `isSnapped` says this device's window arrangement put it there, for servers that arrange
     /// their windows in the same way; any other just moves it.

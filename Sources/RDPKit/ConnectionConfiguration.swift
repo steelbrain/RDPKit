@@ -182,12 +182,17 @@ public struct RDPConnectionConfiguration: Sendable, Equatable {
     /// RDPKit tries again for the same 30 seconds.
     ///
     /// A live session then goes on until the server or the app ends it. Nothing tells that a
-    /// program has ended: the session stays open after its last window has closed. Watch
-    /// ``RDPRemoteAppEvent/windowDeleted(id:)`` and
+    /// program has ended. Windows Server 2025 ends the session about 20 seconds after its last
+    /// window has closed, and as long after it was locked with no program open; with Weston and xrdp
+    /// it stays open (all observed live). Watch ``RDPRemoteAppEvent/windowDeleted(id:)`` and
     /// ``RDPRemoteAppEvent/notificationIconDeleted(id:)``, and disconnect a while after the last
-    /// window to see and the last notification icon are gone. Weston answers every launch as a
-    /// success and xrdp answers none, so a program that did not start shows only in that no window
-    /// comes.
+    /// window to see and the last notification icon are gone. Hidden windows are none to see, nor
+    /// are those of no width or height, which Windows always has.
+    ///
+    /// Weston answers every launch as a success and xrdp answers none, so a program that did not
+    /// start shows only in that no window comes. xrdp starts its RemoteApp side only once it is sent
+    /// a launch, which RDPKit does when its session's clipboard or sound speaks: an xrdp that allows
+    /// neither channel shows its desktop instead, with no error.
     ///
     /// A run with a ``graphicsFrameCaptureLimit`` counts and records the frames that come while
     /// there is a window or notification icon to see. The first of them has as long as the server
