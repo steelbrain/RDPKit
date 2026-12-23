@@ -481,9 +481,13 @@ extension RDPClientConnection {
                 if let pictureError = remoteApp?.model.pictureError {
                     recordRemoteAppWarning("notification icon without its picture: \(pictureError)")
                 }
-                try deliverRemoteApp(events)
-                if let model = remoteApp?.model, let move = model.moveToRepeat, let window = model.window(move.windowID) {
+                let move = remoteApp?.model.moveToRepeat
+                if let move, let window = remoteApp?.model.window(move.windowID) {
+                    // Ahead of any move by which the app answers this order.
                     remoteApp?.session?.repeatMove(move, margins: window.resizeMargins)
+                }
+                try deliverRemoteApp(events)
+                if move != nil {
                     try deliverPendingRemoteAppMoves()
                 }
             }

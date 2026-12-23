@@ -183,6 +183,10 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// puts the window elsewhere says where with its next order; Weston keeps the size as it was.
     /// Move no menu or other popup: the version of Weston in WSL crashes on it.
     ///
+    /// In the first seconds after a client has joined a session, Windows Server 2025 can ignore a
+    /// move or make the window smaller by margins it has not told yet (observed live). RDPKit then
+    /// sends the move again.
+    ///
     /// What the server said before it got the move can still come after it, and puts the window
     /// back in the events. A server that confirms the move puts that right. After one that does
     /// not, such as xrdp, move the window again when an update has it back where it was, but only
@@ -219,11 +223,11 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         return isSent
     }
 
-    /// Sends a move again, with margins that came after it. The window model takes it over anew, as
-    /// the server's answer to the first one may have come since.
+    /// Sends a move again, unless the app has moved the window since. The window model takes it over
+    /// anew, as the server may have placed the window elsewhere meanwhile.
     func repeatMove(_ move: RDPRemoteAppWindowMove, margins: RDPRemoteAppWindow.ResizeMargins) {
         lock.withLock {
-            if send(move, margins: margins) {
+            if !pendingMoves.contains(where: { $0.windowID == move.windowID }), send(move, margins: margins) {
                 pendingMoves.append(move)
             }
         }

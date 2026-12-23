@@ -106,9 +106,6 @@ struct RDPRemoteAppServerPlacement: Equatable, Sendable {
     var regionShift = RDPRemoteAppPoint(x: 0, y: 0)
     /// Whether the server has said how wide the resize margins are, 0 included.
     var hasResizeMargins = false
-    /// The client's last move of the window while it did not know the margins, which the PDU for it
-    /// is to include.
-    var moveWithoutMargins: RDPRemoteAppWindowMove?
 
     /// Where the visible offset is, counted from the window's corner.
     var visibleShift: RDPRemoteAppPoint {

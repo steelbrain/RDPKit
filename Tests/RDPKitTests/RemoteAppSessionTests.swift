@@ -1037,6 +1037,82 @@ private extension [RDPRemoteAppEvent] {
     #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 f9 ff 00 00 47 00 27 00")])
 }
 
+/// Window 1, new and shown, with resize margins of 7,0,7,7.
+private func listedWindow(x: Int32, y: Int32, width: UInt32, height: UInt32) -> String {
+    "2e 2c 00 90 0c 00 19 01 00 00 00 05 07 00 00 00 07 00 00 00 00 00 00 00 07 00 00 00"
+        + [UInt32(bitPattern: x), UInt32(bitPattern: y), width, height].map { value in
+            withUnsafeBytes(of: value.littleEndian) { $0.map { String(format: " %02x", $0) }.joined() }
+        }.joined()
+}
+
+/// As Windows Server 2025 did in most sessions joined: it listed the windows without their margins,
+/// left the desktop a second or two later and came back with a new list that has them. Of a move from
+/// before that, it had made a smaller window, or nothing.
+@Test func ownMoveIsSentAgainWhenTheServerIsBackAtTheDesktop() throws {
+    let sentWithMargins = hexData("08 00 10 00 01 00 00 00 5d 00 32 00 ab 00 59 00")
+    let away = [shownWindowDeleted, desktopNotMonitored]
+    let places: [(x: Int32, y: Int32, width: UInt32, height: UInt32)] = [(107, 50, 50, 25), (0, 0, 64, 32)]
+    for place in places {
+        let harness = try RemoteAppHarness()
+        try harness.receive(handshake)
+        try harness.receiveOrders(synchronizationBegan, shownWindow, synchronizationCompleted)
+        let window = try #require(harness.takeEvents().windows.first)
+        harness.session?.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
+        try harness.receiveOrders(away)
+        try harness.discardOutput()
+
+        let list = listedWindow(x: place.x, y: place.y, width: place.width, height: place.height)
+        try harness.receiveOrders(synchronizationBegan, list, synchronizationCompleted)
+        #expect(try harness.sentPDUs() == [sentWithMargins])
+        #expect(harness.takeEvents().places.suffix(2) == [.init(x: place.x, y: place.y), .init(x: 100, y: 50)])
+
+        // The server leaves again before it has done so.
+        try harness.receiveOrders(away)
+        try harness.receiveOrders(synchronizationBegan, list, synchronizationCompleted)
+        #expect(try harness.sentPDUs() == [sentWithMargins])
+        // Or without a word that it has.
+        try harness.receiveOrders(away)
+        try harness.receiveOrders(synchronizationBegan, listedWindow(x: 100, y: 50, width: 64, height: 32), synchronizationCompleted)
+        #expect(try harness.sentPDUs().isEmpty)
+        try harness.receiveOrders(away)
+        try harness.receiveOrders(synchronizationBegan, list, synchronizationCompleted)
+        #expect(try harness.sentPDUs().isEmpty)
+    }
+}
+
+/// A move is done with once the server has placed the window, and is not another window's.
+@Test func ownMoveIsNotSentAgainOnceAnsweredOrForAnotherWindow() throws {
+    let list = listedWindow(x: 0, y: 0, width: 64, height: 32)
+    let placed = "2e 13 00 00 08 00 01 01 00 00 00 64 00 00 00 32 00 00 00"
+    let endings = [
+        [placed, shownWindowDeleted, desktopNotMonitored, synchronizationBegan, list],
+        [shownWindowDeleted, list],
+        [shownWindowDeleted, synchronizationBegan, synchronizationCompleted, synchronizationBegan, list],
+    ]
+    for orders in endings {
+        let harness = try RemoteAppHarness()
+        try harness.receive(handshake)
+        try harness.receiveOrders(synchronizationBegan, list, synchronizationCompleted)
+        let window = try #require(harness.takeEvents().windows.first)
+        harness.session?.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
+        try harness.discardOutput()
+        try harness.receiveOrders(orders)
+        #expect(harness.takeEvents().places.last == .init(x: 0, y: 0))
+        #expect(try harness.sentPDUs().isEmpty)
+    }
+
+    // The app has moved the window again meanwhile.
+    let harness = try RemoteAppHarness()
+    try harness.receive(handshake)
+    try harness.receiveOrders(list)
+    let window = try #require(harness.takeEvents().windows.first)
+    let session = try #require(harness.session)
+    session.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
+    try harness.discardOutput()
+    session.repeatMove(.init(windowID: 1, serverOrigin: .init(x: 7, y: 0), size: window.size), margins: window.resizeMargins)
+    #expect(try harness.sentPDUs().isEmpty)
+}
+
 @Test func ownMovesReachTheAppFromTheSessionThreadAndBeforeWhatTheServerMakesOfThem() throws {
     let harness = try RemoteAppHarness()
     try harness.receive(handshake)
