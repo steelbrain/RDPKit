@@ -137,6 +137,14 @@ public final class RDPRemoteAppWindowsController {
     /// The latest pictures, of the desktop under nil and of each window: a server sends one only when
     /// it changes, and a window can be made after it came.
     private(set) var latestFrames: [UInt64?: RDPDecodedFramePresentation] = [:]
+    /// How long the picture of a window the server has not listed is kept: one can come before its
+    /// window, but Windows sends pictures as large as the desktop of windows it never lists.
+    static let timeForWindow: Duration = .seconds(2)
+    /// The windows such pictures are of.
+    private var awaitedWindowIDs: Set<UInt64> = []
+    /// Whether the server has listed all the windows it had as the session began. Until then more of
+    /// them can come, however long that takes.
+    private var hasListedWindows = false
     /// The screen the server's desktop is laid over.
     private var screen = RDPRemoteAppScreen(frame: .zero, pixelsPerPoint: 1)
     private var screenNumber: NSNumber?
@@ -223,11 +231,11 @@ public final class RDPRemoteAppWindowsController {
         switch event {
         case let .windowDeleted(id):
             latestFrames[UInt64(id)] = nil
+        case .synchronizationBegan:
+            hasListedWindows = false
         case .synchronizationCompleted:
-            // Windows sends a picture as large as the desktop of a window it never lists.
-            latestFrames = latestFrames.filter { id, _ in
-                id.map { id in arrangement.windows.keys.contains { $0 == id } } ?? true
-            }
+            hasListedWindows = true
+            latestFrames = latestFrames.filter { id, _ in id.map(isListed) ?? true }
         case .windowOrderChanged, .activeWindowChanged:
             needsOrdering = true
         default:
@@ -246,12 +254,35 @@ public final class RDPRemoteAppWindowsController {
     /// too: in some sessions the windows are parts of it.
     public func present(_ presentation: RDPDecodedFramePresentation) {
         let oldLayout = completeLayout
-        latestFrames[presentation.frame.windowMapping?.windowID] = presentation
+        let id = presentation.frame.windowMapping?.windowID
+        latestFrames[id] = presentation
+        if let id {
+            keepOnlyIfListed(id)
+        }
         for presenter in presenters.values {
             presenter.present(presentation)
         }
         if completeLayout != oldLayout {
             refresh()
+        }
+    }
+
+    private func isListed(_ id: UInt64) -> Bool {
+        arrangement.windows.keys.contains { $0 == id }
+    }
+
+    private func keepOnlyIfListed(_ id: UInt64) {
+        guard hasListedWindows, !isListed(id), awaitedWindowIDs.insert(id).inserted else {
+            return
+        }
+        mac.after(Self.timeForWindow) { [weak self] in
+            guard let self else {
+                return
+            }
+            awaitedWindowIDs.remove(id)
+            if !isListed(id) {
+                latestFrames[id] = nil
+            }
         }
     }
 
@@ -268,6 +299,7 @@ public final class RDPRemoteAppWindowsController {
         inputSession = nil
         layout = nil
         latestFrames = [:]
+        hasListedWindows = false
         arrangement = RDPRemoteAppWindowArrangement(untitledWindowTitle: untitledWindowTitle)
         hasShownWindow = false
         showsSessionWindow = true

@@ -107,8 +107,8 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
 /// Windows sends a picture as large as the desktop of a window it never lists, in every connection.
 @MainActor
 @Test func picturesOfWindowsTheServerDoesNotListAreDropped() throws {
-    _ = NSApplication.shared
-    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad")
+    let mac = RemoteAppMacStandIn()
+    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad", on: mac)
     defer { windows.reset() }
     for id in [nil, 1, 2, 3] as [UInt64?] {
         windows.present(try picture(windowID: id))
@@ -121,6 +121,20 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
     #expect(Set(windows.latestFrames.keys) == [nil, 1, 3])
     windows.handle(.windowDeleted(id: 3))
     #expect(Set(windows.latestFrames.keys) == [nil, 1])
+
+    // Later ones: of a window about to come, of one that never does, and of one that has just gone.
+    for id in [4, 5, 3] as [UInt64] {
+        windows.present(try picture(windowID: id))
+    }
+    mac.pass(.seconds(1))
+    windows.present(try picture(windowID: 5))
+    windows.handle(.windowCreated(remoteWindow(4, "New \(UUID())")))
+    #expect(Set(windows.latestFrames.keys) == [nil, 1, 3, 4, 5])
+    mac.pass(.seconds(1))
+    #expect(Set(windows.latestFrames.keys) == [nil, 1, 4])
+    windows.present(try picture(windowID: 5))
+    mac.pass(.seconds(2))
+    #expect(Set(windows.latestFrames.keys) == [nil, 1, 4])
 }
 
 @MainActor
