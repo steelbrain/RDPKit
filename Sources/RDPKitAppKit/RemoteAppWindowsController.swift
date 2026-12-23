@@ -684,11 +684,14 @@ public final class RDPRemoteAppWindowsController {
         onDisplayChange?(layOut(on: next))
     }
 
-    /// Something other than the server moved the window, such as a window manager.
+    /// Something other than the server moved the window, such as a window manager. A menu, which AppKit
+    /// moves along with its window, is not the user's to place.
     private func windowMoved(_ id: UInt32, to frame: CGRect) {
         // macOS moves the windows of a screen that goes away: `screen` follows, and they with it.
         let isOnScreen = NSScreen.screens.contains { place(of: $0) == screen }
-        guard !isArranging, isOnScreen, let server, let window = arrangement.windows[id] else {
+        guard !isArranging, isOnScreen, let server, let window = arrangement.windows[id],
+              arrangement.presentations[id]?.isPopup == false
+        else {
             return
         }
         let target = screen.place(of: window, movedTo: frame)

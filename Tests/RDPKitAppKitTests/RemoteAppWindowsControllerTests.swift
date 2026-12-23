@@ -246,5 +246,11 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
 
     shown.setFrameOrigin(CGPoint(x: shown.frame.minX + 10, y: shown.frame.minY - 20))
     #expect(server.asked == ["move 1 to \(300 + Int(10 * scale)),\(50 + Int(20 * scale)) 800x600"])
+    // Its menu goes along with it.
+    let menuTitle = "title \(UUID())"
+    windows.handle(.windowCreated(remoteWindow(2, menuTitle, owner: 1, style: 0x8000_0000, extendedStyle: 0x88)))
+    let menu = try nsWindow(menuTitle)
+    menu.setFrameOrigin(CGPoint(x: menu.frame.minX + 10, y: menu.frame.minY - 20))
+    #expect(server.asked.count == 1)
 }
 #endif
