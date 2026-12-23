@@ -271,7 +271,10 @@ enum RDPRemoteAppClientPDU {
 public enum RDPRemoteAppSystemParameter: Equatable, Sendable {
     /// The part of a monitor windows may cover when maximized, in pixels from the primary monitor's
     /// top left: the screen without the menu bar and the Dock. RDPKit sends the whole primary
-    /// monitor at the start; send it again when the desktop changes.
+    /// monitor at the start, and again whenever its size changes, until the app sends a work area of
+    /// its own. RDPKit then sends only the app's, again to a server that starts over, so the app has to
+    /// send a new one after each change of the desktop: once the server has made the change, as it can
+    /// leave out one that its monitor does not hold.
     case workArea(RDPFrameRect)
     /// The desktop's new size, after the display changed.
     case displayChange(RDPFrameRect)

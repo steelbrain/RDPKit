@@ -919,6 +919,32 @@ func monitorLayoutPDU(definitions: Data) -> Data {
     ))
 }
 
+private extension RemoteAppHarness {
+    func resetGraphics(_ layout: RDPMonitorLayout, listsMonitors: Bool = true) throws {
+        var payload = Data()
+        payload.appendLittleEndianUInt32(layout.desktopWidth)
+        payload.appendLittleEndianUInt32(layout.desktopHeight)
+        payload += listsMonitors ? monitorDefinitions(layout) : Data(count: 4)
+        payload += Data(count: 332 - payload.count)
+        let message = graphicsMessage(commandID: RDPGFXCommandID.resetGraphics, payload: payload)
+        try connection.handleGraphicsMessage(hexData("e0 04") + message, packet: Data())
+    }
+
+    /// The widths and heights of the work areas sent since the last call, amid whatever else was.
+    func sentWorkAreas() throws -> [[UInt16]] {
+        embedded.embeddedEventLoop.run()
+        var sizes: [[UInt16]] = []
+        while var buffer: ByteBuffer = try embedded.readOutbound() {
+            let request = try mcsSendDataRequest(fromTPKT: Data(buffer.readBytes(length: buffer.readableBytes) ?? []))
+            let pdu = Data(request.userData.dropFirst(8))
+            if request.channelID == railChannelID, pdu.starts(with: hexData("03 00 10 00 2f 00 00 00 00 00 00 00")) {
+                sizes.append([pdu.littleEndianUInt16(at: 12), pdu.littleEndianUInt16(at: 14)])
+            }
+        }
+        return sizes
+    }
+}
+
 /// Activated by xrdp with the desktop of `layout`, which the client asked for at the start.
 private func xrdpHarness(layout: RDPMonitorLayout) throws -> RemoteAppHarness {
     let harness = try xrdpHarness(configure: { $0.monitorLayout = layout })
@@ -971,14 +997,8 @@ func xrdpsPlacesFollowItsMonitors(source: String) throws {
     func layOut(_ layout: RDPMonitorLayout) throws {
         switch source {
         case "ResetGraphics":
-            var payload = Data()
-            payload.appendLittleEndianUInt32(layout.desktopWidth)
-            payload.appendLittleEndianUInt32(layout.desktopHeight)
             // One monitor need not be listed.
-            payload += layout.monitors.count == 1 ? Data(count: 4) : monitorDefinitions(layout)
-            payload += Data(count: 332 - payload.count)
-            let message = graphicsMessage(commandID: RDPGFXCommandID.resetGraphics, payload: payload)
-            try connection.handleGraphicsMessage(hexData("e0 04") + message, packet: Data())
+            try harness.resetGraphics(layout, listsMonitors: layout.monitors.count > 1)
         case "Monitor Layout PDU":
             try connection.dispatch(monitorLayoutPDU(layout))
         default:
@@ -1043,6 +1063,84 @@ func xrdpsPlacesFollowItsMonitors(source: String) throws {
         try harness.connection.deliverPendingRemoteAppMoves()
         #expect(harness.takeEvents().places == [.init(x: 0, y: 0)], "\(name)")
     }
+}
+
+@Test func workAreaFollowsThePrimaryMonitor() throws {
+    let harness = try xrdpHarness(layout: .singlePrimary(width: 1_280, height: 800))
+    try harness.receive(westonHandshake)
+    #expect(try harness.sentWorkAreas() == [[1_280, 800]])
+    // Growing, which needs no more than the one PDU, and again with nothing changed.
+    try harness.resetGraphics(.singlePrimary(width: 2_560, height: 1_440))
+    #expect(try harness.sentPDUs() == [hexData("03 00 10 00 2f 00 00 00 00 00 00 00 00 0a a0 05")])
+    try harness.resetGraphics(.singlePrimary(width: 2_560, height: 1_440))
+    #expect(try harness.sentPDUs().isEmpty)
+    // Shrinking, to one monitor that the server need not list.
+    try harness.resetGraphics(.singlePrimary(width: 1_024, height: 768), listsMonitors: false)
+    #expect(try harness.sentWorkAreas() == [[1_024, 768]])
+    // Only the primary monitor of several counts, and only its size.
+    try harness.resetGraphics(layoutWithMonitor(left: -800, top: 0))
+    #expect(try harness.sentWorkAreas() == [[1_280, 800]])
+    try harness.resetGraphics(layoutWithMonitor(left: 1_280, top: 100))
+    #expect(try harness.sentWorkAreas().isEmpty)
+
+    try harness.resetGraphics(.singlePrimary(width: 1_600, height: 1_000))
+    try harness.discardOutput()
+    try harness.receive(westonHandshake)
+    #expect(try harness.sentWorkAreas() == [[1_600, 1_000]], "to a server that starts over")
+}
+
+@Test(arguments: [[1_000, 700], [1_280, 800]] as [[UInt16]])
+func workAreaOfTheAppIsLeftToIt(size: [UInt16]) throws {
+    let harness = try xrdpHarness(layout: .singlePrimary(width: 1_280, height: 800))
+    try harness.receive(westonHandshake)
+    // The second is what RDPKit has sent itself.
+    let session = try #require(harness.session)
+    #expect(session.send(.workArea(RDPFrameRect(left: 0, top: 0, right: size[0], bottom: size[1]))))
+    #expect(try harness.sentWorkAreas() == [[1_280, 800], size])
+    try harness.resetGraphics(.singlePrimary(width: 2_560, height: 1_440))
+    #expect(try harness.sentWorkAreas().isEmpty)
+    try harness.receive(westonHandshake)
+    #expect(try harness.sentWorkAreas() == [size])
+    #expect(session.send(.workArea(RDPFrameRect(left: 0, top: 0, right: 2_560, bottom: 1_400))))
+    #expect(try harness.sentWorkAreas() == [[2_560, 1_400]])
+}
+
+/// The desktop's size comes with a Demand Active, its monitors right after.
+@Test func workAreaWithoutRDPGFXWaitsForTheDesktop() throws {
+    let harness = try xrdpHarness(layout: .singlePrimary(width: 1_280, height: 800))
+    let connection = harness.connection
+    let fontMap = mcsSendDataIndication(channelID: 1_003, userData: rdpShareDataPDUData(
+        shareID: 0x0001_03EA,
+        pduSource: 0,
+        pduType2: 0x28,
+        payload: hexData("00 00 00 00 03 00 04 00")
+    ))
+    try connection.dispatch(fontMap)
+    #expect(connection.stage == .graphics)
+    try harness.receive(xrdpHandshake)
+    #expect(try harness.sentWorkAreas() == [[1_280, 800]])
+
+    func activate(width: UInt16, height: UInt16, _ layout: RDPMonitorLayout?) throws -> [[UInt16]] {
+        try connection.dispatch(xrdpDemandActive(width: width, height: height))
+        if let layout {
+            try connection.dispatch(monitorLayoutPDU(layout))
+        }
+        #expect(try harness.sentWorkAreas().isEmpty, "before the desktop is active")
+        try connection.dispatch(fontMap)
+        return try harness.sentWorkAreas()
+    }
+    let large = try RDPMonitorLayout(monitors: [
+        .singlePrimary(width: 2_560, height: 1_440),
+        RDPDisplayControlMonitorLayout(left: 2_560, top: 0, width: 800, height: 600),
+    ])
+    #expect(try activate(width: 3_360, height: 1_440, large) == [[2_560, 1_440]])
+    #expect(try activate(width: 3_360, height: 1_440, large).isEmpty)
+    #expect(try activate(width: 1_024, height: 768, .singlePrimary(width: 1_024, height: 768)) == [[1_024, 768]])
+    // A server that names no monitors has one.
+    #expect(try activate(width: 1_600, height: 1_000, nil) == [[1_600, 1_000]])
+    // Of an active desktop, the monitors alone.
+    try connection.dispatch(monitorLayoutPDU(layoutWithMonitor(left: 1_280, top: 0)))
+    #expect(try harness.sentWorkAreas() == [[1_280, 800]])
 }
 
 private extension [RDPRemoteAppEvent] {

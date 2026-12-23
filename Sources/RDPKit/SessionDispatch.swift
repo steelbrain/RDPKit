@@ -239,6 +239,9 @@ extension RDPClientConnection {
                 height: UInt32(desktopHeight)
             ))
             try updateRemoteAppPrimaryPlace()
+            if stage == .graphics {
+                updateRemoteAppWorkArea()
+            }
         }
         if let update = shareData.graphicsUpdate {
             try handleSlowPathGraphics(update, packet: packet)
@@ -494,6 +497,7 @@ extension RDPClientConnection {
         stage = .graphics
         startPhase(awaitingFrame: true)
         awaitRemoteAppHandshake()
+        updateRemoteAppWorkArea()
         guard let transport else {
             return
         }

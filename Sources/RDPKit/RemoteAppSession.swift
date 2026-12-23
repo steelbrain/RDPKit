@@ -56,6 +56,8 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     private let lock = NSLock()
     /// The latest PDU for each system parameter sent, in the order first sent.
     private var systemParameters: [(type: UInt32, pdu: Data)] = []
+    /// Whether the app has sent a work area, which RDPKit then leaves to it.
+    private var hasWorkAreaOfApp = false
     /// Where the server's desktop has the primary monitor's top left: 0,0 but on xrdp.
     private var primaryPlace = RDPRemoteAppPoint.zero
     /// What was sent that the window model does not have yet.
@@ -318,13 +320,35 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
             return false
         }
         return lock.withLock {
-            if let index = systemParameters.firstIndex(where: { $0.type == parameter.type }) {
-                systemParameters[index].pdu = pdu
-            } else {
-                systemParameters.append((parameter.type, pdu))
+            if case .workArea = parameter {
+                hasWorkAreaOfApp = true
             }
-            return send(pdu)
+            return sendSystemParameter(pdu, type: parameter.type)
         }
+    }
+
+    /// Sends a primary monitor of this size as the work area, unless it was the last one or the app has
+    /// sent its own.
+    func sendWorkArea(width: UInt16, height: UInt16) {
+        let parameter = RDPRemoteAppSystemParameter.workArea(RDPFrameRect(left: 0, top: 0, right: width, bottom: height))
+        guard let pdu = parameter.encoded() else {
+            return
+        }
+        lock.withLock {
+            if !hasWorkAreaOfApp, !systemParameters.contains(where: { $0.pdu == pdu }) {
+                _ = sendSystemParameter(pdu, type: parameter.type)
+            }
+        }
+    }
+
+    /// To be called with the lock held.
+    private func sendSystemParameter(_ pdu: Data, type: UInt32) -> Bool {
+        if let index = systemParameters.firstIndex(where: { $0.type == type }) {
+            systemParameters[index].pdu = pdu
+        } else {
+            systemParameters.append((type, pdu))
+        }
+        return send(pdu)
     }
 
     /// Sends every system parameter again as it was last sent, for a server that starts over.

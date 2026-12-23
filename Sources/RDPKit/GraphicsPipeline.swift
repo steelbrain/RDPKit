@@ -162,6 +162,7 @@ extension RDPClientConnection {
                 issues: compositor.monitorLayoutIssues
             )
             try updateRemoteAppPrimaryPlace()
+            updateRemoteAppWorkArea()
         default:
             break
         }

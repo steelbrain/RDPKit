@@ -274,27 +274,17 @@ extension RDPClientConnection {
             session.resendSystemParameters()
             return
         }
-        // A work area is that of the monitor it is in ([MS-RDPERP] 2.2.2.4.1), and counts from the
-        // primary monitor's top left. Weston maximizes windows to all of one that is larger (observed
-        // live); Windows Server 2025 leaves that one out.
-        let primaryMonitor = displayLayouts.primaryMonitorRect
-        let workArea = RDPFrameRect(
-            left: 0,
-            top: 0,
-            right: primaryMonitor?.width ?? desktopWidth,
-            bottom: primaryMonitor?.height ?? desktopHeight
-        )
         for parameter: RDPRemoteAppSystemParameter in [
             .dragsFullWindows(true),
             .showsKeyboardCues(false),
             .prefersKeyboard(false),
             .swapsMouseButtons(false),
             .highContrast(isOn: false, colorScheme: ""),
-            .workArea(workArea),
         ] {
             session.send(parameter)
         }
         self.remoteApp?.session = session
+        updateRemoteAppWorkArea()
         self.remoteApp?.deadline = nil
         try updateRemoteAppPrimaryPlace()
         report.rdpRemoteAppServerBuild = buildNumber
@@ -338,6 +328,25 @@ extension RDPClientConnection {
         } ?? .zero
         remoteApp.session?.setPrimaryPlace(place)
         try deliverRemoteApp(self.remoteApp?.model.setPrimaryPlace(place))
+    }
+
+    /// Has the server maximize windows to all of the primary monitor, whenever that has another size.
+    ///
+    /// A work area is that of the monitor it is in ([MS-RDPERP] 2.2.2.4.1), and counts from the
+    /// primary monitor's top left. When Display Control changes the desktop, Weston keeps the last one
+    /// it was sent, and goes on maximizing windows to the size of the monitor it had. Windows Server
+    /// 2025 fits the last one to the new monitor by itself, at the same distances from its edges (both
+    /// observed live). xrdp does not read the rectangle (rail_process_system_param in chansrv/rail.c).
+    ///
+    /// Weston takes a work area larger than its monitor, and Windows leaves it out. So one goes out
+    /// only once the server has the monitor: after its ResetGraphics or, without RDPGFX, once it has
+    /// activated the desktop anew, since virtual channels wait for that ([MS-RDPBCGR] 1.3.1.1).
+    func updateRemoteAppWorkArea() {
+        let primaryMonitor = displayLayouts.primaryMonitorRect
+        remoteApp?.session?.sendWorkArea(
+            width: primaryMonitor?.width ?? desktopWidth,
+            height: primaryMonitor?.height ?? desktopHeight
+        )
     }
 
     /// Nil without the rail channel.

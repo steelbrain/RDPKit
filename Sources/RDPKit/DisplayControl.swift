@@ -629,7 +629,7 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
     }
 
     /// Where the primary monitor is on the server's desktop, from the desktop's top left; nil when
-    /// nothing says that the desktop is more than one monitor.
+    /// nothing says, which leaves a desktop of one monitor to go by.
     var primaryMonitorRect: RDPFrameRect? {
         lock.withLock { primaryRect }
     }
@@ -800,12 +800,13 @@ package final class RDPDisplayLayoutRecord: @unchecked Sendable {
         }
     }
 
-    /// To be called with the lock held. Monitors none of which is the primary say nothing.
+    /// To be called with the lock held. Monitors none of which is the primary say nothing; a
+    /// ResetGraphics that lists none has one, of the size of its graphics output.
     private func notePrimaryMonitor(of layout: RDPOutputMonitorLayout) {
         if let primary = layout.monitors.first(where: \.isPrimary) {
             primaryRect = primary.rect
         } else if layout.isEmpty {
-            primaryRect = nil
+            primaryRect = outputRect
         }
     }
 
