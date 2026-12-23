@@ -1035,6 +1035,15 @@ private extension [RDPRemoteAppEvent] {
     harness.session?.moveWindow(moved, to: .init(x: 0, y: 0), size: moved.size)
     try harness.receiveOrders(margins)
     #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 f9 ff 00 00 47 00 27 00")])
+
+    // The margins come ahead of the answer, and the window seems to have the size it was given.
+    let early = try RemoteAppHarness()
+    try early.receive(handshake)
+    try early.receiveOrders(shownWindow)
+    early.session?.moveWindow(window, to: .init(x: 0, y: 0), size: .init(width: 100, height: 50))
+    try early.discardOutput()
+    try early.receiveOrders(margins)
+    #expect(try early.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 f9 ff 00 00 6b 00 39 00")])
 }
 
 /// Window 1, new and shown, with resize margins of 7,0,7,7.
@@ -1066,8 +1075,8 @@ private func listedWindow(x: Int32, y: Int32, width: UInt32, height: UInt32) -> 
         #expect(try harness.sentPDUs() == [sentWithMargins])
         #expect(harness.takeEvents().places.suffix(2) == [.init(x: place.x, y: place.y), .init(x: 100, y: 50)])
 
-        // The server leaves again before it has done so.
-        try harness.receiveOrders(away)
+        // The server leaves again before it has done so, with an order about something else.
+        try harness.receiveOrders(["2e 0c 00 10 00 00 01 01 00 00 00 05"] + away)
         try harness.receiveOrders(synchronizationBegan, list, synchronizationCompleted)
         #expect(try harness.sentPDUs() == [sentWithMargins])
         // Or without a word that it has.
