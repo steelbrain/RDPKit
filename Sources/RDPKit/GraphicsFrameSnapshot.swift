@@ -616,14 +616,14 @@ extension RDPGraphicsFrameSnapshot {
             && RDPH264AnnexB.nalUnitTypes(from: encodedVideoData.prefix(256)).contains(7)
     }
 
-    /// The surface areas a video update writes: its region rectangles, or the whole
-    /// destination when it lists none.
+    /// The surface areas a video update writes: its region rectangles that are none too small or
+    /// inverted, or the whole destination when it lists none.
     var videoSurfaceRegions: [RDPFrameRect] {
         let regions = regionRects + auxiliaryRegionRects
         guard !regions.isEmpty else {
             return [destinationRect]
         }
         let relative = hasRelativeRegions
-        return regions.map { surfaceRegion($0, relative: relative) }
+        return regions.filter { $0.width > 0 && $0.height > 0 }.map { surfaceRegion($0, relative: relative) }
     }
 }

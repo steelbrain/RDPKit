@@ -2829,6 +2829,68 @@ func pendingCopiesStopAtAMemoryBound(width: UInt16, height: UInt16, byteCount: I
     )
 }
 
+/// Video for a surface that lacks some takes its regions out of what is missing, one by one: 24 that
+/// end left of where they start took 8 seconds, each doubling the pieces, and 1,024 strips across
+/// each other 5 seconds.
+@Test func videoRegionsCutTheMissingAreasInTheirTime() throws {
+    let whole = RDPFrameRect(left: 0, top: 0, right: 2_048, bottom: 2_048)
+    func video(_ regions: [RDPFrameRect]) -> RDPGraphicsFrameSnapshot {
+        RDPGraphicsFrameSnapshot(
+            frameID: 1,
+            surfaceID: 1,
+            codecID: RDPGFXCodecID.avc420,
+            codecName: "avc420",
+            pixelFormat: RDPGFXPixelFormat.xrgb8888,
+            destinationRect: whole,
+            regionRects: regions.boundedVideoRegions(within: whole),
+            // No keyframe.
+            encodedVideoData: Data([0, 0, 0, 1, 0x41, 1, 2, 3])
+        )
+    }
+    let inverted = (UInt16(0) ..< 20).map { RDPFrameRect(left: 1_100 - $0, top: 0, right: 900 + $0, bottom: 2_048) }
+    // One past the update's edge, for all to be in surface coordinates.
+    let outside = RDPFrameRect(left: 0, top: 2_050, right: 1, bottom: 2_051)
+    let strips = (UInt16(0) ..< 512).map { RDPFrameRect(left: 4 * $0 + 1, top: 0, right: 4 * $0 + 2, bottom: 2_048) }
+        + (UInt16(0) ..< 512).map { RDPFrameRect(left: 0, top: 4 * $0 + 1, right: 2_048, bottom: 4 * $0 + 2) }
+    for regions in [inverted + [outside], strips] {
+        let compositor = RDPGFXSurfaceCompositor()
+        try compositor.apply(createSurface(1, width: 2_048, height: 2_048))
+        compositor.noteVideo(video([whole]))
+        let started = threadCPUTime()
+        compositor.noteVideo(video(regions))
+        let elapsed = threadCPUTime() - started
+        #expect(elapsed < .milliseconds(400), "\(elapsed) for \(regions.count) regions")
+    }
+}
+
+/// The server counts a ClearCodec stream it sends for a place outside the surface, and the next one
+/// follows it.
+@Test func clearCodecGoesOnAfterAnUpdateOutsideTheSurface() throws {
+    let compositor = RDPGFXSurfaceCompositor()
+    let clearCodec = RDPClearCodecDecoder()
+    try compositor.process(try createSurfaceMessage(surfaceID: 1, width: 64, height: 64), clearCodec: clearCodec)
+    func update(_ sequenceNumber: UInt8, left: UInt16) throws -> RDPGFXHeader {
+        // Four residual pixels of one colour.
+        var stream = Data([0, sequenceNumber])
+        stream.appendLittleEndianUInt32(4)
+        stream.appendLittleEndianUInt32(0)
+        stream.appendLittleEndianUInt32(0)
+        stream.append(contentsOf: [1, 2, 3, 4])
+        return try wireToSurface1Message(
+            surfaceID: 1,
+            codecID: RDPGFXCodecID.clearCodec,
+            pixelFormat: 0x20,
+            destinationRect: RDPGFXRect16(left: left, top: 0, right: left + 2, bottom: 2),
+            bitmapData: stream
+        )
+    }
+    try compositor.process(update(0, left: 0), clearCodec: clearCodec)
+    #expect(throws: RDPDecodeError.invalidRDPGFXPDU) {
+        try compositor.process(update(1, left: 63), clearCodec: clearCodec)
+    }
+    try compositor.process(update(2, left: 2), clearCodec: clearCodec)
+}
+
 /// MS-RDPEGFX 2.2.4.2.1.5: a region may be covered by tiles an earlier WireToSurface2 of
 /// the same RDPGFX frame sent.
 @Test func compositorDrawsProgressiveRegionsWithTilesOfEarlierPDUsInTheFrame() throws {

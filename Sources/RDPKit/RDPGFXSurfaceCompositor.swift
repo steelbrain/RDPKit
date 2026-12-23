@@ -162,9 +162,11 @@ final class RDPGFXSurfaceCompositor {
             }
         }
 
+        /// Rectangles that cut the areas into too many pieces leave them as they are: at worst a
+        /// keyframe is asked for that need not be.
         private mutating func clearMissing(_ rects: @autoclosure () -> [RDPGFXRect16]) {
             if !missingRects.isEmpty {
-                missingRects = missingRects.subtracting(rects()).collapsed(beyond: Self.maximumDirtyRectCount)
+                missingRects = missingRects.subtracting(rects(), limit: Self.maximumDirtyRectCount) ?? missingRects
             }
         }
 
