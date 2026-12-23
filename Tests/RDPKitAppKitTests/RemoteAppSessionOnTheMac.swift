@@ -193,6 +193,131 @@ final class RemoteAppServerStandIn: RDPRemoteAppWindowServer {
     }
 }
 
+/// A server that activates windows as it likes: it takes its time, makes one of several switches it
+/// was asked for, refuses one to a window behind its modal dialog, and switches by itself.
+@MainActor
+struct SwitchingServer {
+    enum Message {
+        case activate(UInt32)
+        case deactivate
+    }
+
+    private let session: RemoteAppSessionOnTheMac
+    private var state: UInt64
+    private(set) var active: UInt32?
+    /// Window 1 has a modal dialog, 2.
+    private var windows: [UInt32] = [1, 2, 3, 4]
+    private var nextID: UInt32 = 5
+    private var received: [Message] = []
+    /// What is on its way to the Mac.
+    private var said: [(after: Duration, event: RDPRemoteAppEvent)] = []
+
+    init(for session: RemoteAppSessionOnTheMac, seed: UInt64) throws {
+        self.session = session
+        state = seed
+        for id in windows {
+            try session.open(id == 2 ? remoteWindow(2, "Question", owner: 1, style: 0x800B_0000) : remoteWindow(id))
+        }
+        active = 2
+        session.handle(.activeWindowChanged(id: 2))
+        _ = session.server.takeAsked()
+    }
+
+    /// SplitMix64, for the same run each time.
+    mutating func random(_ bound: Int) -> Int {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
+        return Int((value ^ (value >> 31)) % UInt64(bound))
+    }
+
+    mutating func someWindow() -> UInt32 {
+        windows[random(windows.count)]
+    }
+
+    mutating func receive(_ message: Message) {
+        received.append(message)
+    }
+
+    mutating func switchByItself() {
+        activate(someWindow())
+        tell()
+    }
+
+    /// Closes a window that has no dialog, and opens another.
+    mutating func replaceWindow() throws {
+        let old = windows.removeLast()
+        said.append((.zero, .windowDeleted(id: old)))
+        if active == old {
+            active = 2
+        }
+        tell()
+        deliver(all: true)
+        try session.open(remoteWindow(nextID))
+        windows.append(nextID)
+        activate(nextID)
+        nextID += 1
+        tell()
+    }
+
+    /// Time passes: what was asked arrives, and the server does some of it and says so.
+    mutating func pass(_ time: Duration) {
+        var rest = time
+        while rest > .zero {
+            let slice = min(rest, .milliseconds(20))
+            rest -= slice
+            session.mac.pass(slice)
+            for index in said.indices {
+                said[index].after -= slice
+            }
+            deliver(all: false)
+            takeAsked()
+            // All it has got by then, with one answer.
+            if !received.isEmpty, random(6) == 0 {
+                for message in received {
+                    switch message {
+                    case let .activate(id): activate(id)
+                    case .deactivate: active = nil
+                    }
+                }
+                received = []
+                // At times it says nothing where nothing changed.
+                tell()
+            }
+        }
+    }
+
+    private mutating func takeAsked() {
+        for asked in session.server.takeAsked() {
+            let words = asked.split(separator: " ")
+            switch words.first {
+            case "activate": words.last.flatMap { UInt32($0) }.map { receive(.activate($0)) }
+            case "deactivate": receive(.deactivate)
+            default: Issue.record("asked to \(asked)")
+            }
+        }
+    }
+
+    private mutating func activate(_ id: UInt32) {
+        if windows.contains(id), id != 1 || active == nil {
+            active = id == 1 ? 2 : id
+        }
+    }
+
+    private mutating func tell() {
+        let delay = max(said.last?.after ?? .zero, .milliseconds(random(300)))
+        said.append((delay, .activeWindowChanged(id: active)))
+    }
+
+    private mutating func deliver(all: Bool) {
+        while let next = said.first, all || next.after <= .zero {
+            said.removeFirst()
+            session.handle(next.event)
+        }
+    }
+}
+
 /// A RemoteApp session whose windows show, clear ones, as nobody is to see them.
 @MainActor
 final class RemoteAppSessionOnTheMac {

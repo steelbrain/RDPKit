@@ -41,6 +41,10 @@ struct RDPRemoteAppWindowArrangement {
     /// Whether there has been a window to show.
     private(set) var hadWindow = false
     private(set) var focus = RDPRemoteAppFocus()
+    var isWaitingForAnswers: Bool {
+        focus.isWaiting
+    }
+
     /// `RDPRemoteAppSession.roundsCorners`.
     var roundsCorners = false
 
@@ -175,6 +179,9 @@ struct RDPRemoteAppWindowArrangement {
 
     /// The user turned to a window here. Returns whether to tell the server, which sees a click by
     /// itself: activating the window again after that could close the menu the click opened.
+    ///
+    /// The server's answer is then awaited: `stopWaitingForAnswers()` after
+    /// `RDPRemoteAppFocus.timeToAnswer`.
     mutating func windowBecameKey(_ id: UInt32, byClick: Bool) -> Bool {
         focus.userActivated(id, activeWindowID: keyboardWindowID(for: focus.activeWindowID), byClick: byClick)
     }
@@ -198,6 +205,11 @@ struct RDPRemoteAppWindowArrangement {
     /// The window with the keyboard went: the one the server has active is to get it.
     mutating func keyWindowClosed() {
         focus.followAgain()
+    }
+
+    /// The server has had its time to answer the user's last switch.
+    mutating func stopWaitingForAnswers() {
+        focus.stopWaiting(keyboardWindowID: keyboardWindowID(for: focus.activeWindowID))
     }
 
     // MARK: - Order
@@ -269,11 +281,25 @@ struct RDPRemoteAppWindowArrangement {
 /// Which of the session's windows is active, as the server and the Mac tell each other. Either can
 /// switch at any time, and the server's answer to a switch comes after the user may have made the
 /// next one: going back to it would have the two undo each other.
+///
+/// What is typed goes to the window the server has active, so in the end the server's word counts.
+/// Not every switch gets an answer: Windows Server 2025 makes one of several in a row, and leaves out
+/// one to a window behind its modal dialog (observed live). So the answers are awaited for only a
+/// while after the last switch, `stopWaiting(keyboardWindowID:)`.
 struct RDPRemoteAppFocus {
-    /// The window the server has active.
+    /// How long a server has for its answer.
+    static let timeToAnswer: Duration = .seconds(1)
+
+    /// The window the server has active. Where the server never names one, as xrdp does not, it is the
+    /// one the user turned to.
     private(set) var activeWindowID: UInt32?
+    /// Whether the server says which window is active.
+    private(set) var isNamedByServer = false
     /// The windows the server was told to activate and has not answered for.
     private var requestedWindowIDs: [UInt32] = []
+    /// Whether the server was told that the keyboard left: whatever it says until it hears of the
+    /// next window can be from before that.
+    private var isAway = false
     fileprivate private(set) var windowToActivate: UInt32?
 
     mutating func serverActivated(_ id: UInt32?) {
@@ -282,6 +308,7 @@ struct RDPRemoteAppFocus {
             return
         }
         activeWindowID = id
+        isNamedByServer = isNamedByServer || id != nil
         if let id, let answered = requestedWindowIDs.firstIndex(of: id) {
             requestedWindowIDs.removeSubrange(...answered)
         } else {
@@ -294,17 +321,39 @@ struct RDPRemoteAppFocus {
     /// `activeWindowID` is the one that takes the keyboard for the server's active window.
     fileprivate mutating func userActivated(_ id: UInt32, activeWindowID: UInt32?, byClick: Bool) -> Bool {
         windowToActivate = nil
-        guard id != (requestedWindowIDs.last ?? activeWindowID) else {
+        guard isAway || id != (requestedWindowIDs.last ?? activeWindowID) else {
             return false
         }
-        // Also after a click, as xrdp never answers: another window then needs a request again.
+        isAway = false
+        // Also after a click, which the server may not answer either.
         requestedWindowIDs.append(id)
         return !byClick
     }
 
+    fileprivate var isWaiting: Bool {
+        !requestedWindowIDs.isEmpty
+    }
+
+    /// Takes what the server said by now for its answer to all switches. `keyboardWindowID` is the
+    /// window that takes the keyboard for the server's active one.
+    fileprivate mutating func stopWaiting(keyboardWindowID: UInt32?) {
+        guard let last = requestedWindowIDs.last else {
+            return
+        }
+        requestedWindowIDs = []
+        if !isNamedByServer {
+            activeWindowID = last
+        } else if keyboardWindowID != last {
+            windowToActivate = activeWindowID
+        }
+    }
+
     fileprivate mutating func keyboardLeft() -> UInt32? {
         let id = requestedWindowIDs.last ?? activeWindowID
+        let isNamedByServer = isNamedByServer
         self = RDPRemoteAppFocus()
+        self.isNamedByServer = isNamedByServer
+        isAway = id != nil
         return id
     }
 

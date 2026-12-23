@@ -127,11 +127,15 @@ struct RemoteAppWindowsOnTheMac {
         session.windows.sessionWindow = sessionWindow
         session.windows.inputSession = InputStandIn()
         try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
         let window = try #require(session.nsWindow(1))
         #expect(window.isVisible)
         #expect(sessionWindow.isVisible == false)
+        session.mac.choose(window)
+        _ = session.server.takeAsked()
 
         session.windows.reset()
+        #expect(session.server.asked.isEmpty)
         #expect(window.isVisible == false)
         #expect(session.windows.presenters.isEmpty)
         #expect(session.windows.inputSession == nil)
@@ -149,7 +153,9 @@ struct RemoteAppWindowsOnTheMac {
         session.windows.sessionWindow = sessionWindow
         try session.open(remoteWindow(1))
         #expect(sessionWindow.isVisible == false)
+        // The keyboard goes with it, and the server, which has named no window, is told.
         #expect(session.keyWindowID == 1)
+        #expect(session.server.takeAsked() == ["activate 1"])
 
         // The user wants it beside the program's.
         session.windows.isSessionWindowRequested = true
@@ -238,6 +244,20 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.server.takeAsked() == ["deactivate 1"])
     }
 
+    /// What the server says of its active window right after the keyboard left can be from before that.
+    @Test func theServerIsToldThatTheKeyboardIsBack() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        try session.open(remoteWindow(1))
+        session.handle(.activeWindowChanged(id: 1))
+        session.mac.choose(settings)
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.mac.keyWindow === settings)
+        session.mac.choose(try #require(session.nsWindow(1)))
+        #expect(session.server.takeAsked() == ["deactivate 1", "activate 1"])
+    }
+
     /// The keyboard AppKit gives another window of the app as the program's closes is still the
     /// session's, for the next window.
     @Test func theKeyboardComesBackFromTheWindowThatStoodIn() throws {
@@ -254,6 +274,104 @@ struct RemoteAppWindowsOnTheMac {
         try session.open(remoteWindow(2))
         session.handle(.activeWindowChanged(id: 2))
         #expect(session.keyWindowID == 2)
+    }
+
+    /// Windows Server 2025 makes one of several quick switches (observed live). One left waiting for
+    /// its answer had a later switch of the program's taken for that: the Mac showed one window and
+    /// what was typed went to another.
+    @Test func theServersWordCountsWhereItMadeOneOfSeveralSwitches() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        session.handle(.activeWindowChanged(id: 1))
+        for id in [2, 1, 2] as [UInt32] {
+            session.mac.choose(try #require(session.nsWindow(id)))
+        }
+        #expect(session.server.takeAsked() == ["activate 2", "activate 1", "activate 2"])
+        session.handle(.activeWindowChanged(id: 2))
+        #expect(session.keyWindowID == 2)
+
+        session.mac.pass(.seconds(1))
+        session.handle(.windowOrderChanged([1, 2]), .activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+        #expect(session.shown == [1, 2])
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// As Windows does with a window behind its modal dialog.
+    @Test func theMacGoesBackWhereTheServerDoesNotFollow() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x800B_0000))
+        session.handle(.activeWindowChanged(id: 2))
+        session.mac.click(try #require(session.nsWindow(1)))
+        #expect(session.keyWindowID == 1)
+        session.mac.pass(.milliseconds(900))
+        #expect(session.keyWindowID == 1)
+        session.mac.pass(.milliseconds(100))
+        #expect(session.keyWindowID == 2)
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// xrdp says nothing of its active window: it is where the user turned, or AppKit for them.
+    @Test func aServerThatNamesNoActiveWindowIsToldOfEveryOne() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        for id in 1 ... 3 as ClosedRange<UInt32> {
+            try session.open(remoteWindow(id))
+        }
+        session.mac.choose(try #require(session.nsWindow(1)))
+        session.mac.pass(.seconds(2))
+        #expect(session.keyWindowID == 1)
+        session.mac.click(try #require(session.nsWindow(2)))
+        session.mac.pass(.seconds(2))
+        session.mac.choose(try #require(session.nsWindow(3)))
+        #expect(session.keyWindowID == 3)
+        #expect(session.server.takeAsked() == ["activate 1", "activate 3"])
+
+        session.handle(.windowDeleted(id: 3))
+        #expect(session.keyWindowID == 2)
+        #expect(session.server.takeAsked() == ["activate 2"])
+    }
+
+    /// Whatever the server does with the user's switches and whatever it does by itself: once it is
+    /// quiet for as long as it has for an answer, the Mac has the keyboard where the server has it.
+    @Test(arguments: 5 ..< 9 as Range<UInt64>)
+    func inTheEndTheKeyboardIsWhereTheServerHasIt(seed: UInt64) throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        var server = try SwitchingServer(for: session, seed: seed)
+        for step in 0 ..< 40 {
+            switch server.random(8) {
+            case 0, 1, 2:
+                session.mac.choose(try #require(session.nsWindow(server.someWindow())))
+            case 3:
+                let id = server.someWindow()
+                session.mac.click(try #require(session.nsWindow(id)))
+                server.receive(.activate(id))
+            case 4:
+                server.switchByItself()
+            case 5 where server.random(4) == 0:
+                session.mac.choose(settings)
+            case 6 where server.random(4) == 0:
+                try server.replaceWindow()
+            default:
+                break
+            }
+            server.pass(.milliseconds(server.random(5) == 0 ? 900 : server.random(150)))
+            guard step % 8 == 7 else {
+                continue
+            }
+            if session.mac.keyWindow === settings {
+                session.mac.choose(try #require(session.nsWindow(server.someWindow())))
+            }
+            server.pass(.seconds(4))
+            #expect(server.active != nil)
+            #expect(session.keyWindowID == server.active, "step \(step)")
+        }
     }
 
     // MARK: - Order
