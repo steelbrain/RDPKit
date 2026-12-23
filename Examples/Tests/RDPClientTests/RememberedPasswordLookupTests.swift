@@ -308,6 +308,7 @@ private func answer(
         domain: "",
         desktopWidth: 1920,
         desktopHeight: 1080,
+        remoteApp: ConnectionRemoteApp(program: "||notepad"),
         hideCertificateWarnings: false,
         timeoutSeconds: 10,
         graphicsCapabilityProfile: .automatic,
@@ -323,6 +324,7 @@ private func answer(
     let formChoice = form.connecting(profile, fromFormShowing: try key(username: "anees"))
     let draft = try RDPConnectionDraft(profile: profile, choice: formChoice, answer: saved)
     #expect(draft.password == "secret")
+    #expect(draft.remoteApp == profile.remoteApp)
     #expect(draft.rememberPassword)
     let window = try answer("secret", asked: choice(draft.password, remember: draft.rememberPassword), keepsEnteredPassword: true)
     #expect(window.choice == choice("secret", remember: true))

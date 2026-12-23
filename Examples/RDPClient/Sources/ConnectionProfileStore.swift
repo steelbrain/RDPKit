@@ -1,6 +1,46 @@
 import Foundation
 import RDPKit
 
+/// The program a connection starts as a RemoteApp, whose windows show in place of a desktop. With
+/// an empty `program`, the default, the connection shows the desktop.
+struct ConnectionRemoteApp: Codable, Equatable, Sendable {
+    /// The program's path on the server, or `||` and the alias it is published under.
+    var program = ""
+    var arguments = ""
+    var workingDirectory = ""
+
+    /// What the session launches; nil for a connection to the desktop.
+    var launch: RDPRemoteApp? {
+        guard !program.isEmpty else {
+            return nil
+        }
+        return RDPRemoteApp(program: program, arguments: arguments, workingDirectory: workingDirectory)
+    }
+
+    /// The program's name for the user: its alias, or its file's name without `.exe`.
+    var name: String {
+        if program.hasPrefix("||") {
+            return String(program.dropFirst(2))
+        }
+        let file = program.split { $0 == "\\" || $0 == "/" }.last.map(String.init) ?? program
+        return file.lowercased().hasSuffix(".exe") ? String(file.dropLast(4)) : file
+    }
+
+    /// What the form's fields say, without the spaces around the program and the directory. The
+    /// other fields say nothing without a program.
+    static func entered(program: String, arguments: String, workingDirectory: String) -> ConnectionRemoteApp {
+        let program = program.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !program.isEmpty else {
+            return ConnectionRemoteApp()
+        }
+        return ConnectionRemoteApp(
+            program: program,
+            arguments: arguments,
+            workingDirectory: workingDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+}
+
 struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     var id: UUID
     var host: String
@@ -9,6 +49,7 @@ struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     var domain: String
     var desktopWidth: UInt16
     var desktopHeight: UInt16
+    var remoteApp = ConnectionRemoteApp()
     var hideCertificateWarnings: Bool
     var timeoutSeconds: Int
     var graphicsCapabilityProfile: RDPGraphicsCapabilityProfile
@@ -30,12 +71,22 @@ struct ConnectionProfile: Codable, Equatable, Identifiable, Sendable {
     }
 
     var displayName: String {
-        identity.displayName
+        connectionDisplayName(identity: identity, remoteApp: remoteApp)
     }
 
+    /// Whether both are the same connection, which is saved once: the same account on the same
+    /// server, for its desktop or for the same RemoteApp.
     func hasSameIdentity(as other: ConnectionProfile) -> Bool {
-        identity.hasSameConnectionIdentity(as: other.identity)
+        identity.hasSameConnectionIdentity(as: other.identity) && remoteApp == other.remoteApp
     }
+}
+
+/// The connection's name in the list of connections and its window's title.
+func connectionDisplayName(identity: RDPConnectionIdentity, remoteApp: ConnectionRemoteApp) -> String {
+    guard remoteApp.launch != nil else {
+        return identity.displayName
+    }
+    return "\(remoteApp.name) on \(identity.displayName)"
 }
 
 extension ConnectionProfile {
@@ -54,6 +105,7 @@ extension ConnectionProfile {
         domain = value(.domain, default: "")
         desktopWidth = value(.desktopWidth, default: 1920)
         desktopHeight = value(.desktopHeight, default: 1080)
+        remoteApp = value(.remoteApp, default: ConnectionRemoteApp())
         hideCertificateWarnings = value(.hideCertificateWarnings, default: false)
         timeoutSeconds = value(.timeoutSeconds, default: 10)
         graphicsCapabilityProfile = value(.graphicsCapabilityProfile, default: .automatic)
@@ -73,8 +125,8 @@ struct ConnectionProfileList: Equatable {
     var unreadableCount = 0
 
     /// The other profiles for `profile`'s account on the same server, which share its saved
-    /// password: those with the same `credentialAccountName`. Saving merges such profiles, but
-    /// ones saved by earlier builds can be two.
+    /// password: those with the same `credentialAccountName`, such as one for the desktop and one
+    /// for each RemoteApp.
     func profiles(sharingSavedPasswordWith profile: ConnectionProfile) -> [ConnectionProfile] {
         guard let account = profile.identity.credentialAccountName else {
             return []
@@ -93,10 +145,10 @@ struct ConnectionProfileList: Equatable {
         return saved
     }
 
-    /// The profiles saving `profile` replaces: when it moves `profile` off its account, the
-    /// others saved for the account it moves to, so one account keeps one profile.
+    /// The profiles saving `profile` replaces: when it makes `profile` another connection, the
+    /// others saved for that one, so a connection keeps one profile.
     func profiles(replacedBy profile: ConnectionProfile) -> [ConnectionProfile] {
-        guard self.profile(movedOffItsAccountBy: profile) != nil else {
+        guard let saved = profiles.first(where: { $0.id == profile.id }), !saved.hasSameIdentity(as: profile) else {
             return []
         }
         return profiles.filter { $0.id != profile.id && $0.hasSameIdentity(as: profile) }
@@ -192,8 +244,8 @@ struct ConnectionProfileStore {
 
     func save(_ profile: ConnectionProfile) throws -> ConnectionProfileList {
         var stored = try storedProfiles()
-        // One account on a server keeps one profile: one moved to another's account replaces
-        // those saved for it.
+        // A connection keeps one profile: one changed into another connection replaces those
+        // saved for it.
         let replacedIDs = Set(list(stored).profiles(replacedBy: profile).map(\.id))
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         guard var element = encoded as? [String: Any] else {

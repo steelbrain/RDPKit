@@ -377,31 +377,12 @@ struct ConnectionManagerView: View {
         let target = try RDPConnectionTarget(host: host, portText: port)
         let desktopSize = try RDPDesktopSize(widthText: desktopWidth, heightText: desktopHeight)
 
-        let trimmedUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedDomain = domain.trimmingCharacters(in: .whitespacesAndNewlines)
-        let candidateIdentity = RDPConnectionIdentity(
+        var profile = ConnectionProfile(
+            id: selectedProfileID ?? UUID(),
             host: target.host,
             port: target.port,
-            username: trimmedUsername,
-            domain: trimmedDomain
-        )
-        let nextID: UUID
-        if let selectedProfileID {
-            nextID = selectedProfileID
-        } else if let matchingProfile = profiles.first(where: { existing in
-            existing.identity.hasSameConnectionIdentity(as: candidateIdentity)
-        }) {
-            nextID = matchingProfile.id
-        } else {
-            nextID = UUID()
-        }
-
-        return ConnectionProfile(
-            id: nextID,
-            host: target.host,
-            port: target.port,
-            username: trimmedUsername,
-            domain: trimmedDomain,
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            domain: domain.trimmingCharacters(in: .whitespacesAndNewlines),
             desktopWidth: desktopSize.width,
             desktopHeight: desktopSize.height,
             hideCertificateWarnings: hideCertificateWarnings,
@@ -413,6 +394,10 @@ struct ConnectionManagerView: View {
             rememberPassword: rememberPassword,
             updatedAt: Date()
         )
+        if selectedProfileID == nil, let saved = profiles.first(where: { $0.hasSameIdentity(as: profile) }) {
+            profile.id = saved.id
+        }
+        return profile
     }
 
     private var credentialLookupSignature: String {

@@ -1,5 +1,6 @@
 import Foundation
 @testable import RDPClient
+import RDPKit
 import Testing
 
 private let storageKey = "connection-profiles.v1"
@@ -72,6 +73,7 @@ private func profile(host: String) -> ConnectionProfile {
     #expect(loaded.domain.isEmpty)
     #expect(loaded.desktopWidth == 1920)
     #expect(loaded.desktopHeight == 1080)
+    #expect(loaded.remoteApp.launch == nil)
     #expect(loaded.timeoutSeconds == 10)
     #expect(loaded.graphicsCapabilityProfile == .automatic)
     #expect(loaded.clipboardSharingEnabled)
@@ -142,7 +144,7 @@ private func profile(host: String) -> ConnectionProfile {
 
 /// Saving a profile under another account, as after editing its username, moves it off its
 /// earlier account, whose saved password then goes as it would with a deleted profile. A profile
-/// already saved for the new account is replaced, so one account keeps one profile.
+/// already saved for the new account is replaced, so a connection keeps one profile.
 @Test func savingAProfileUnderAnotherAccountLeavesItsEarlierOne() throws {
     let store = try ConnectionProfileStore(defaults: makeDefaults())
     let anees = profile(host: "desktop.example")
@@ -183,6 +185,59 @@ private func profile(host: String) -> ConnectionProfile {
     resized.desktopWidth = 2560
     #expect(try store.profiles().profiles(replacedBy: resized).isEmpty)
     #expect(Set(try store.save(resized).profiles.map(\.id)) == [typed.id, lowercase.id])
+}
+
+/// One account can have a connection to the desktop and one to each RemoteApp, and they share its
+/// saved password. Entering one of them again replaces it alone.
+@Test func aConnectionToARemoteAppIsSavedBesideTheDesktops() throws {
+    let store = try ConnectionProfileStore(defaults: makeDefaults())
+    let desktop = profile(host: "desktop.example")
+    var notepad = profile(host: "desktop.example")
+    notepad.remoteApp = ConnectionRemoteApp(program: "||notepad", arguments: "a.txt", workingDirectory: #"C:\Notes"#)
+    var otherFile = profile(host: "desktop.example")
+    otherFile.remoteApp = ConnectionRemoteApp(program: "||notepad", arguments: "b.txt", workingDirectory: #"C:\Notes"#)
+    for saved in [desktop, notepad, otherFile] {
+        _ = try store.save(saved)
+    }
+    let list = try store.profiles()
+    #expect(Set(list.profiles.map(\.id)) == [desktop.id, notepad.id, otherFile.id])
+    #expect(list.profiles.first { $0.id == notepad.id } == notepad)
+    #expect(Set(list.profiles(sharingSavedPasswordWith: notepad).map(\.id)) == [desktop.id, otherFile.id])
+
+    var enteredAgain = profile(host: "Desktop.Example")
+    enteredAgain.remoteApp = notepad.remoteApp
+    #expect(Set(try store.save(enteredAgain).profiles.map(\.id)) == [desktop.id, enteredAgain.id, otherFile.id])
+
+    // Changed to what another connection is, on the same account, it replaces that one.
+    var changed = otherFile
+    changed.remoteApp = notepad.remoteApp
+    #expect(try store.profiles().profiles(replacedBy: changed) == [enteredAgain])
+    #expect(Set(try store.save(changed).profiles.map(\.id)) == [desktop.id, otherFile.id])
+
+    // Without its program it is the desktop's again, also in what is stored.
+    changed.remoteApp = ConnectionRemoteApp()
+    #expect(try store.save(changed).profiles == [changed])
+}
+
+@Test func aRemoteAppIsNamedAfterItsProgram() throws {
+    func name(_ program: String) -> String {
+        ConnectionRemoteApp(program: program).name
+    }
+    #expect(name("||WordPad") == "WordPad")
+    #expect(name(#"C:\Program Files\Paint\Paint.EXE"#) == "Paint")
+    #expect(name("/usr/bin/gedit") == "gedit")
+    #expect(name("notepad.exe") == "notepad")
+    #expect(name(#"C:\"#) == "C:")
+
+    var notepad = profile(host: "desktop.example")
+    #expect(notepad.displayName == "anees@desktop.example")
+    notepad.remoteApp = .entered(program: " ||notepad ", arguments: " a.txt", workingDirectory: #" C:\Notes "#)
+    #expect(notepad.displayName == "notepad on anees@desktop.example")
+    let launch = try #require(notepad.remoteApp.launch)
+    #expect(launch == RDPRemoteApp(program: "||notepad", arguments: " a.txt", workingDirectory: #"C:\Notes"#))
+
+    // Arguments alone start nothing.
+    #expect(ConnectionRemoteApp.entered(program: " ", arguments: "a.txt", workingDirectory: "") == ConnectionRemoteApp())
 }
 
 /// "LAB\anees" with no domain signs in as "anees" in LAB, under the same saved password.

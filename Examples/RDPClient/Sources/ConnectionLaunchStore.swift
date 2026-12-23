@@ -20,6 +20,7 @@ struct RDPConnectionDraft: Equatable, Sendable {
     var password: String
     var desktopWidth: UInt16
     var desktopHeight: UInt16
+    var remoteApp = ConnectionRemoteApp()
     var hideCertificateWarnings: Bool
     var timeoutSeconds: Int
     var graphicsCapabilityProfile: RDPGraphicsCapabilityProfile
@@ -32,7 +33,10 @@ struct RDPConnectionDraft: Equatable, Sendable {
     var passwordAnswer: RememberedPasswordAnswer?
 
     var displayName: String {
-        RDPConnectionIdentity(host: host, port: port, username: username, domain: domain).displayName
+        connectionDisplayName(
+            identity: RDPConnectionIdentity(host: host, port: port, username: username, domain: domain),
+            remoteApp: remoteApp
+        )
     }
 }
 
@@ -62,6 +66,7 @@ extension RDPConnectionDraft {
             password: choice.password,
             desktopWidth: profile.desktopWidth,
             desktopHeight: profile.desktopHeight,
+            remoteApp: profile.remoteApp,
             hideCertificateWarnings: profile.hideCertificateWarnings,
             timeoutSeconds: profile.timeoutSeconds,
             graphicsCapabilityProfile: profile.graphicsCapabilityProfile,
