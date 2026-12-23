@@ -26,6 +26,12 @@ final class RDPPrimarySurfaceCompositor {
         self.width = Int(width)
         self.height = Int(height)
         data = Data(count: Int(width) * Int(height) * 4)
+        // Black, and as opaque as all that is drawn over it.
+        data.withUnsafeMutableBytes { pixels in
+            if let start = pixels.baseAddress {
+                memset_pattern4(start, [0, 0, 0, 0xFF] as [UInt8], pixels.count)
+            }
+        }
         remoteFX = RDPRemoteFXDecoder(isCancelled: isCancelled)
         self.isCancelled = isCancelled
     }
@@ -353,6 +359,10 @@ final class RDPPrimarySurfaceCompositor {
         switch bitsPerPixel {
         case 32:
             destination.copyMemory(from: source)
+            // Servers leave the fourth byte 0, or anything else.
+            for alphaOffset in stride(from: 3, to: destination.count, by: 4) {
+                destination[alphaOffset] = 0xFF
+            }
         case 24:
             for column in 0 ..< width {
                 destination[column * 4] = source[column * 3]

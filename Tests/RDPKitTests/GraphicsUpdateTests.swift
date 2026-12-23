@@ -422,7 +422,7 @@ private func compressedBitmapHeader(
     let frame = try #require(try compositor.process([.setSurfaceBits(command)]).first)
 
     #expect(frame.regionRects == [RDPFrameRect(left: 1, top: 1, right: 2, bottom: 2)])
-    #expect(frame.decodedBitmapData?[16 ..< 20] == Data([85, 105, 105, 0x7F]))
+    #expect(frame.decodedBitmapData?[16 ..< 20] == Data([85, 105, 105, 0xFF]))
 }
 
 /// NSCodec surface bits store the bottom row first, as FreeRDP's encoder writes them.
@@ -511,7 +511,7 @@ private func compressedBitmapHeader(
     let bitmap = try #require(frame.decodedBitmapData)
 
     #expect(frame.regionRects == [RDPFrameRect(left: 17, top: 9, right: 27, bottom: 21)])
-    #expect(bitmap[(9 * 264 + 16 * 4) ..< (9 * 264 + 17 * 4)] == Data(repeating: 0, count: 4))
+    #expect(bitmap[(9 * 264 + 16 * 4) ..< (9 * 264 + 17 * 4)] == Data([0, 0, 0, 0xFF]))
     #expect(bitmap[(9 * 264 + 17 * 4) ..< (9 * 264 + 18 * 4)] == Data([0x80, 0x80, 0x80, 0xFF]))
 }
 
@@ -618,7 +618,8 @@ private func compressedBitmapHeader(
     let bitmap = try #require(frame.decodedBitmapData)
 
     #expect(frame.regionRects == [RDPFrameRect(left: 1, top: 1, right: 3, bottom: 2)])
-    #expect(bitmap[20 ..< 28] == pixelData[0 ..< 8])
+    // The fourth byte says nothing outside RDPGFX.
+    #expect(bitmap[20 ..< 28] == Data([0x01, 0x02, 0x03, 0xFF, 0x05, 0x06, 0x07, 0xFF]))
 }
 
 @Test func primarySurfaceCompositorEmitsSlowPathBitmapFrame() throws {
@@ -772,8 +773,8 @@ private func compressedBitmapHeader(
 
     let frame = try #require(try compositor.process(update).first)
     #expect(frame.decodedBitmapData == Data([
-        0x55, 0x33, 0x11, 0x40,
-        0x66, 0x44, 0x22, 0x80,
+        0x55, 0x33, 0x11, 0xFF,
+        0x66, 0x44, 0x22, 0xFF,
     ]))
 }
 
