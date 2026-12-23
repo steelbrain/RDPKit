@@ -330,7 +330,9 @@ extension RDPRemoteAppWindowModel {
     #expect(window.smallIcon?.pixels == Data([0, 0, 1, 0xFF]))
     #expect(window.largeIcon?.pixels == Data([0, 0, 2, 0xFF]))
     #expect(window.overlayIcon?.pixels == Data([0, 0, 3, 0xFF]))
-    // ICON_OVERLAY_NULL takes the badge away.
+    _ = try model.apply(windowOrder(1, flags: 0x0040_0000, unicodeString("3 unread")))
+    #expect(model.windows[1]?.overlayDescription == "3 unread")
+    // ICON_OVERLAY_NULL takes the badge away, and what it said.
     _ = try model.apply(windowOrder(1, flags: 0x0020_0000))
     window.overlayIcon = nil
     #expect(model.windows[1] == window)

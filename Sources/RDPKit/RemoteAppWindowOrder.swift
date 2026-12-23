@@ -202,11 +202,12 @@ extension RDPRemoteAppWindow {
             }
             placement.regionShift = shift
         }
-        if fields.contains(.overlayDescription) {
-            overlayDescription = try cursor.readRemoteAppString()
-        }
         if fields.contains(.noOverlayIcon) {
             overlayIcon = nil
+            overlayDescription = ""
+        }
+        if fields.contains(.overlayDescription) {
+            overlayDescription = try cursor.readRemoteAppString()
         }
         if fields.contains(.taskbarButton) {
             // 1 has the client remove the window's tab. Weston sends it for a dialog, and 0 for a
