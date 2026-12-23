@@ -107,8 +107,8 @@ enum RDPTransportError: Error {
 
 /// Whether a connection error is the peer closing the connection: a TCP
 /// close, or one without TLS close_notify, as RDP servers commonly do.
-/// Anything else (a reset, a TLS error, a keepalive timeout, a WebSocket gateway's
-/// error) is a lost connection.
+/// Anything else (a reset, a TLS error, a keepalive timeout, a WebSocket gateway that reports
+/// an error or goes away) is a lost connection.
 func isConnectionClose(_ error: Error) -> Bool {
     switch error {
     case RDPTransportError.closed, NIOSSLError.uncleanShutdown:
@@ -170,6 +170,8 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// The transcript layer server messages are recorded under; nil records nothing.
     var recordedLayer: RDPWireLayer? = .x224
     private let socket: RDPSocketMonitor
+    /// Whether a WebSocket gateway relays the connection, so its end is the gateway's to tell.
+    private let isThroughGateway: Bool
     private var onWireReceive: RDPWireReceiveHandler?
     private var transcript: RDPWireTranscript?
     private var context: ChannelHandlerContext?
@@ -185,8 +187,8 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// Whether the connection ended, or for now stands, partway through a message.
     private(set) var hasPartialMessage = false
     private var isTLSEstablished = false
-    /// Whether the server, or its gateway, said that it closes the connection: with a TLS
-    /// close_notify or a WebSocket close frame.
+    /// Whether the connection is being closed as it should: the server sent a TLS close_notify,
+    /// or its gateway a WebSocket close frame that says so.
     private var isCloseAnnounced = false
     /// The first bytes the server sent, at most `firstReceivedByteLimit`.
     private(set) var firstReceivedBytes = Data()
@@ -200,10 +202,12 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// `socket` is the handler next to the socket on the same channel.
     init(
         socket: RDPSocketMonitor = RDPSocketMonitor(),
+        isThroughGateway: Bool = false,
         onWireReceive: RDPWireReceiveHandler?,
         transcript: RDPWireTranscript?
     ) {
         self.socket = socket
+        self.isThroughGateway = isThroughGateway
         self.onWireReceive = onWireReceive
         self.transcript = transcript
     }
@@ -354,10 +358,13 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         if error is RDPWebSocketCloseError {
             return error
         }
-        if socket.isClosedByServer {
-            return error is IOError ? RDPTransportError.closed : error
+        let end: Error = if socket.isClosedByServer {
+            error is IOError ? RDPTransportError.closed : error
+        } else {
+            socket.failure ?? error
         }
-        return socket.failure ?? error
+        // The other end of the socket is the gateway's, and what became of the server is unknown.
+        return isThroughGateway && isConnectionClose(end) ? RDPWebSocketCloseError.noCloseFrame : end
     }
 
     private func parseReceivedMessages() {
@@ -654,9 +661,10 @@ final class RDPTransport {
                         automaticErrorHandling: true
                     ) { channel, _ in
                         channel.eventLoop.makeCompletedFuture {
-                            let frameHandler = RDPWebSocketFrameHandler(isInsideTLS: outerSSLContext != nil)
+                            let frameHandler = RDPWebSocketFrameHandler()
                             let reader = RDPTransportReader(
                                 socket: socket.value,
+                                isThroughGateway: true,
                                 onWireReceive: onWireReceive,
                                 transcript: transcript
                             )
@@ -1176,14 +1184,21 @@ private final class RDPWebSocketHandshakeHandler: ChannelInboundHandler, Removab
 /// closure (RFC 6455 7.4.1): the server closed its connection, or the gateway did.
 struct RDPWebSocketNormalClosure {}
 
-/// A WebSocket gateway closed the tunnel with a status code other than 1000.
+/// A WebSocket gateway closed the tunnel with a status code other than 1000, or without saying
+/// anything.
 struct RDPWebSocketCloseError: Error, CustomStringConvertible {
-    var code: UInt16
+    /// The gateway closed its socket, or its TLS, with neither a close frame nor the server's
+    /// close_notify before that. Such a close is abnormal (RFC 6455 7.1.5, 1006 in 7.4.1): a
+    /// gateway that crashes or restarts makes it.
+    static let noCloseFrame = Self(code: nil, reason: "")
+
+    /// nil for no close frame.
+    var code: UInt16?
     /// The gateway's text, as it goes into error messages: no control characters, line breaks or
     /// characters that reorder text, and at most 100 characters.
     var reason: String
 
-    init(code: UInt16, reason: String) {
+    init(code: UInt16?, reason: String) {
         self.code = code
         let scalars = reason.unicodeScalars.filter {
             switch $0.properties.generalCategory {
@@ -1195,7 +1210,10 @@ struct RDPWebSocketCloseError: Error, CustomStringConvertible {
     }
 
     var description: String {
-        "the WebSocket gateway closed the connection with code \(code)" + (reason.isEmpty ? "" : ": \(reason)")
+        guard let code else {
+            return "the WebSocket gateway closed the connection without a close frame"
+        }
+        return "the WebSocket gateway closed the connection with code \(code)" + (reason.isEmpty ? "" : ": \(reason)")
     }
 }
 
@@ -1213,9 +1231,6 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     /// Large enough for any RDP or RDPGFX PDU sent inside a single WebSocket binary frame.
     static let maximumFrameSize = 16 * 1_024 * 1_024
 
-    /// Whether the WebSocket connection is inside TLS and, for all this handler heard, the
-    /// gateway ended it with a close_notify: NIOSSL reports an error when it did not.
-    private var isTLSEndClean: Bool
     /// What the gateway's close frame carried; the frames after it are ignored.
     private var closePayload: ByteBuffer?
     /// What the gateway's latest ping carried that no pong has answered. Only that one is
@@ -1223,10 +1238,6 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     private var unansweredPing: ByteBuffer?
     private var sentClose = false
     private var ignoringFragmentedNonBinary = false
-
-    init(isInsideTLS: Bool = false) {
-        isTLSEndClean = isInsideTLS
-    }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard closePayload == nil else {
@@ -1305,24 +1316,21 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
         context.writeAndFlush(wrapOutboundOut(pong), promise: nil)
     }
 
-    /// A gateway's TLS that ends without a close_notify says nothing about the server. The
-    /// channel goes inactive next, and the server's TLS inside the tunnel, which may have ended
-    /// with one, tells how the session did.
+    /// How the gateway's own TLS ends, with a close_notify or without one, says nothing about the
+    /// session. The channel goes inactive next, and the server's TLS inside the tunnel, which may
+    /// have ended with a close_notify, tells how the session did.
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         if case NIOSSLError.uncleanShutdown = error {
-            isTLSEndClean = false
             return
         }
         context.fireErrorCaught(error)
     }
 
-    /// NIOSSL answers a close_notify before it says that TLS is shut down, and an answer that
-    /// finds the socket broken makes the channel inactive at once.
-    func channelInactive(context: ChannelHandlerContext) {
-        if isTLSEndClean {
-            context.fireUserInboundEventTriggered(TLSUserEvent.shutdownCompleted)
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if case TLSUserEvent.shutdownCompleted = event {
+            return
         }
-        context.fireChannelInactive()
+        context.fireUserInboundEventTriggered(event)
     }
 
     func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) {

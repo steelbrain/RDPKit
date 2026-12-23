@@ -69,8 +69,10 @@
   error; or when it answers a WebSocket gateway's ping that came with them.
 - A WebSocket gateway that closes with a status code other than 1000 (normal
   closure), such as 1011 for an error of its own, ends the session as a lost
-  connection, with the code and the gateway's text in `error`. It counted as
-  the server's close, so a live session ended with success.
+  connection, with the code and the gateway's text in `error`. So does one
+  that goes away without a close frame, as when it crashes or restarts, unless
+  the server had ended the session. Both counted as the server's close, so a
+  live session ended with success.
 - What RDPKit sends while a WebSocket gateway takes its time to close the
   connection, such as the acknowledgement of the last frame, no longer ends
   the session with "send failed" as a lost connection: it ends as the server

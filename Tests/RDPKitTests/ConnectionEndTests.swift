@@ -121,9 +121,8 @@ func aDroppedConnectionIsReportedLost(route: TransportRoute, isFoundByAWrite: Bo
 
 /// A server that closed the connection resets it for what the client still sends, so the next
 /// write fails like one on a dropped connection. It is the server's close all the same.
-@Test(arguments: TransportRoute.allCases)
-func sendingAfterTheServerClosedIsStillItsClose(route: TransportRoute) throws {
-    let connection = try EstablishedConnection(route: route)
+@Test func sendingAfterTheServerClosedIsStillItsClose() throws {
+    let connection = try EstablishedConnection(route: .direct)
     defer { connection.shutDown() }
     try connection.whileClientWaits { closeSocket($0, resetting: false) } clientActs: { channel in
         send(channel)
@@ -229,8 +228,6 @@ enum ConnectionClosing: CaseIterable, Sendable {
     case closeFrameAndFIN
     case tlsAndFIN
     case tlsAndReset
-    case onlyGatewayTLSAndFIN
-    case onlyGatewayTLSAndReset
     case onlyCloseFrameAndReset
     case onlyCloseFrameWithoutCodeAndReset
 
@@ -239,10 +236,7 @@ enum ConnectionClosing: CaseIterable, Sendable {
     }
 
     fileprivate func close(_ server: Channel) throws {
-        let onlyGateway: [Self] = [
-            .onlyGatewayTLSAndFIN, .onlyGatewayTLSAndReset, .onlyCloseFrameAndReset, .onlyCloseFrameWithoutCodeAndReset,
-        ]
-        if !onlyGateway.contains(self) {
+        if self != .onlyCloseFrameAndReset, self != .onlyCloseFrameWithoutCodeAndReset {
             try endServerTLS(server)
         }
         if needsGateway {
@@ -261,16 +255,16 @@ enum ConnectionClosing: CaseIterable, Sendable {
         switch self {
         case .closeFrame, .closeFrameAndTLS:
             break
-        case .fin, .closeFrameAndFIN, .tlsAndFIN, .onlyGatewayTLSAndFIN:
+        case .fin, .closeFrameAndFIN, .tlsAndFIN:
             closeSocket(server, resetting: false)
-        case .reset, .tlsAndReset, .onlyGatewayTLSAndReset, .onlyCloseFrameAndReset, .onlyCloseFrameWithoutCodeAndReset:
+        case .reset, .tlsAndReset, .onlyCloseFrameAndReset, .onlyCloseFrameWithoutCodeAndReset:
             closeSocket(server, resetting: true)
         }
     }
 }
 
-/// A server or a gateway that ends its TLS with a close_notify closed the session, and so did a
-/// gateway with a normal close frame, whatever becomes of the connection after it: closed or
+/// A server that ends its TLS with a close_notify closed the session, and so did a gateway with
+/// a normal close frame, whatever becomes of the connection after it: closed or
 /// reset at once, which a write can find first.
 @Test(arguments: TransportRoute.allCases.flatMap { route in
     ConnectionClosing.allCases.filter { route == .webSocket || !$0.needsGateway }.map { (route, $0) }
@@ -290,6 +284,42 @@ func aCloseNotifyOrCloseFrameIsTheServersClose(over: (route: TransportRoute, clo
     let end = connection.end()
     #expect(end.messageCount == 1)
     #expect(isClose(end.error), "\(String(describing: end.error))")
+}
+
+/// How a WebSocket gateway goes away without a word of the server's.
+enum GatewayLoss: CaseIterable, Sendable {
+    case fin
+    /// With a close_notify that ends the gateway's own TLS.
+    case tlsAndFIN
+    case tlsAndReset
+}
+
+/// A gateway says with a close frame that it closes the connection as it should, so one that
+/// goes away without, as when it crashes or restarts, lost it: a live session did not end well.
+@Test(arguments: GatewayLoss.allCases, [0, 1, 2])
+func aGatewayThatGoesAwayWithoutACloseFrameLostTheConnection(loss: GatewayLoss, clientSendCount: Int) throws {
+    let connection = try EstablishedConnection(route: .webSocket)
+    defer { connection.shutDown() }
+    try connection.whileClientWaits { server in
+        server.writeAndFlush(ByteBuffer(bytes: message), promise: nil)
+        if loss != .fin {
+            try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self).close(promise: nil)
+        }
+        closeSocket(server, resetting: loss == .tlsAndReset)
+    } clientActs: { channel in
+        for _ in 0 ..< clientSendCount {
+            send(channel)
+            usleep(50_000)
+        }
+    }
+
+    let end = connection.end()
+    #expect(end.messageCount == 1)
+    let error = try #require(end.error)
+    #expect(!isConnectionClose(error))
+    if loss != .tlsAndReset {
+        #expect(connectionErrorDescription(error) == "the WebSocket gateway closed the connection without a close frame")
+    }
 }
 
 /// Gives what the client sent in a round of reads the time to be answered before the next round.
