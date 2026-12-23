@@ -106,8 +106,9 @@
   could show the part the last one was set to, and a new part showed only with
   the next frame. Nothing shows of a frame without any of the part, such as the
   last from before the desktop grew; the whole frame showed. An app that sets
-  `RDPFrameSampleBufferFactory.sourceRect` for several layers of its own still
-  has to place and clip them instead, as its documentation now says.
+  `RDPFrameSampleBufferFactory.sourceRect` for several layers of its own, or
+  changes it, has to place and clip the layers instead, as its documentation now
+  says: macOS goes on showing a pixel buffer with the part it had first.
 - `RDPRemoteInputView` synchronizes the toggle keys on becoming first responder,
   or on getting a session, only in the key window. In another, such as a panel,
   that let go of a Shift held for the click in it.

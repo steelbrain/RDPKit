@@ -10,14 +10,17 @@ public final class RDPFrameSampleBufferFactory {
 
     /// The part of each frame to show, such as one of its ``RDPGraphicsFrameSnapshot/monitors``;
     /// nil shows the whole frame. Only the part inside the frame is shown, and a rect with none
-    /// of it shows the whole frame. A change takes effect with the next frame's sample buffer,
-    /// whose format it changes.
+    /// of it shows the whole frame.
     ///
-    /// The crop goes to the picture's clean aperture, which macOS keeps with its pixels, so a
-    /// picture shows with one crop only: set another way for each of several layers, the last one
-    /// can show in all, and the same picture handed to a layer again shows with the crop it had.
-    /// There, leave this nil, give the layer the frame that puts the part where it belongs, and
-    /// clip it, as `RDPRemoteDesktopVideoView` in `RDPKitAppKit` does.
+    /// Set it before the first frame, for a layer that shows the same part for good. The crop goes to
+    /// the picture's clean aperture, which macOS keeps with its pixels: a pixel buffer a layer has
+    /// shown goes on showing with the crop it had, and decoders use their buffers again. After a
+    /// change the layer so can keep showing the old part, frame after frame and also once flushed,
+    /// and only a new layer shows the new one (observed on macOS 27.0 with buffers of a pool). For
+    /// the same reason several layers that each show another part of one frame can all show the last
+    /// one set. To change the part, or show several, leave this nil, give the layer the frame that
+    /// puts the part where it belongs, and clip it, as `RDPRemoteDesktopVideoView` in `RDPKitAppKit`
+    /// does.
     public var sourceRect: RDPFrameRect?
 
     /// Whether the sample buffers show the part of each picture that is the frame's, or the

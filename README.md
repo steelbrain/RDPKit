@@ -275,8 +275,11 @@ not start. A server keeps the session of a user who
 disconnects, and `remoteAppLaunchCondition` says whether a new connection that
 joins it starts the program again: `.always` does, `.ifNoWindowIsOpen` only
 when there is nothing to see, and `.never` leaves it to
-`RDPRemoteAppSession.launch`. xrdp starts its RemoteApp side only for a launch,
-so it needs `.always`.
+`RDPRemoteAppSession.launch`. Windows Server 2025 mostly starts no second copy
+of the program and arguments the session was started with, though `.always`
+launches them; it does for `launch`. xrdp starts its RemoteApp side only for a
+launch, so it needs `.always`, and one that allows neither clipboard nor sound
+never starts the program: its desktop shows, with no error.
 
 The pixels come in one of two ways. In Enhanced RemoteApp mode
 (`RDPRemoteAppSession.isEnhanced`) each window has pictures of its own, with
@@ -300,8 +303,9 @@ let screen = RDPRemoteAppScreen(frame: area, pixelsPerPoint: scale)
 The server counts a window's place in pixels, right of and down from the
 primary monitor's top-left corner. AppKit counts points, up from the bottom of
 the screen with the menu bar. `RDPRemoteAppScreen` converts between the two:
-`frame(of:)` is where the `NSWindow` goes, and `place(of:movedTo:)` what
-`RDPRemoteAppSession.moveWindow` takes once the user has moved or resized it.
+`frame(of:)` is where a borderless `NSWindow` goes, and `place(of:movedTo:)`
+what `RDPRemoteAppSession.moveWindow` takes once the user has moved or resized
+it.
 With `visibleFrame` as the desktop, a maximized window stays clear of the menu
 bar and the Dock. xrdp 0.10.1 draws at 100 % whatever it is asked for: use a
 scale of 1 with it. Weston draws at whole multiples only, 150 % as 100 %.
@@ -321,6 +325,14 @@ func update(
     videoView: RDPRemoteDesktopVideoView,
     inputView: RDPRemoteInputView
 ) {
+    // Windows puts a minimized window far off the desktop.
+    guard window.showState != .minimized else {
+        nsWindow.miniaturize(nil)
+        return
+    }
+    if nsWindow.isMiniaturized {
+        nsWindow.deminiaturize(nil)
+    }
     // Larger than the window: a user drags its edges in a strip outside it (`resizeMargins`).
     nsWindow.setFrame(screen.frame(of: window), display: true)
     guard let viewport = RDPRemoteAppWindowViewport(
@@ -335,6 +347,9 @@ func update(
     inputView.pointMapping = viewport
 }
 ```
+
+When the user brings a miniaturized window back or miniaturizes one, tell the
+server: `RDPRemoteAppSession.perform(.restore, onWindow:)` or `.minimize`.
 
 The Dock icon, Cmd-Tab and the window lists are the app's job: to macOS, the
 remote windows are windows of the app. A plain `[.borderless]` `NSWindow`
@@ -567,8 +582,10 @@ Weston sends both with their transparency.
 - Showing one monitor of a multi-monitor desktop: `RDPRemoteDisplayViewport`
   maps input within a `sourceRect` such as an `RDPRemoteMonitor`'s,
   `RDPRemoteDesktopVideoView.sourceRect` shows that part of each frame, also in
-  several views at once, and `RDPFrameSampleBufferFactory.sourceRect` crops the
-  picture for an app's own layer
+  several views at once and changed at any time.
+  `RDPFrameSampleBufferFactory.sourceRect` crops the picture for a layer of the
+  app's own that shows the same part for good: after a change, macOS can go on
+  showing the old one
 
 ### Clipboard And Files
 

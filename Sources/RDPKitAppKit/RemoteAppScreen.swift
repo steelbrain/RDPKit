@@ -6,6 +6,9 @@ import RDPKit
 /// for a remote window goes on it, and where a remote window goes after the user has moved or
 /// resized its `NSWindow`.
 ///
+/// It is for borderless `NSWindow`s, whose views fill them. A titled one would show the remote
+/// window under its title bar, and AppKit keeps it below the menu bar, off its place.
+///
 /// The server counts a window's place in its desktop's pixels, from the primary monitor's top-left
 /// corner and down. AppKit counts points, from the bottom-left corner of the screen with the menu
 /// bar and up.
@@ -14,6 +17,10 @@ import RDPKit
 /// let screen = RDPRemoteAppScreen(frame: nsScreen.visibleFrame, pixelsPerPoint: nsScreen.backingScaleFactor)
 /// nsWindow.setFrame(screen.frame(of: window), display: true)
 /// ```
+///
+/// This screen shows the primary monitor, a session's only one unless it asked for more. With an
+/// `RDPMonitorLayout` of several, each monitor needs a screen of its own, with its
+/// ``monitorOrigin``: without it, windows go as far off their places as the monitors lie apart.
 public struct RDPRemoteAppScreen: Equatable, Sendable {
     /// Where the monitor's desktop shows, in AppKit's coordinates: an `NSScreen`'s `visibleFrame`,
     /// which keeps a maximized window clear of the menu bar and the Dock, or its whole `frame`.
@@ -29,6 +36,7 @@ public struct RDPRemoteAppScreen: Equatable, Sendable {
     /// `left` and `top` it has in the session's `RDPMonitorLayout`.
     public var monitorOrigin: RDPRemoteAppPoint
 
+    /// Leave `monitorOrigin` out for the primary monitor only.
     public init(
         frame: CGRect,
         pixelsPerPoint: CGFloat,
@@ -43,6 +51,9 @@ public struct RDPRemoteAppScreen: Equatable, Sendable {
     /// points AppKit rounds every window's frame to. At 200 % that can be a pixel more than the
     /// window has on a side; `RDPRemoteAppWindowViewport(window:layout:view:screen:)` puts the
     /// picture on the pixels it belongs on.
+    ///
+    /// Not for a window whose `showState` is `.minimized`: miniaturize its `NSWindow` instead. Windows
+    /// puts a minimized window far off the desktop, such as at -63986,-64000.
     public func frame(of window: RDPRemoteAppWindow) -> CGRect {
         let exact = exactFrame(of: window)
         let left = (exact.minX + tolerance).rounded(.down)
