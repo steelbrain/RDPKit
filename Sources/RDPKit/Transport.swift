@@ -181,8 +181,9 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     /// Whether the connection ended, or for now stands, partway through a message.
     private(set) var hasPartialMessage = false
     private var isTLSEstablished = false
-    /// Whether the server ended TLS with a close_notify, its own or its gateway's.
-    private var isTLSClosedByServer = false
+    /// Whether the server, or its gateway, said that it closes the connection: with a TLS
+    /// close_notify or a WebSocket close frame.
+    private var isCloseAnnounced = false
     /// The first bytes the server sent, at most `firstReceivedByteLimit`.
     private(set) var firstReceivedBytes = Data()
     private static let firstReceivedByteLimit = 16
@@ -308,14 +309,14 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        switch event as? TLSUserEvent {
-        case .handshakeCompleted:
+        switch event {
+        case TLSUserEvent.handshakeCompleted:
             isTLSEstablished = true
             handshake?.succeed(())
             handshake = nil
-        case .shutdownCompleted:
-            isTLSClosedByServer = true
-        case nil:
+        case TLSUserEvent.shutdownCompleted, is RDPWebSocketNormalClosure:
+            isCloseAnnounced = true
+        default:
             break
         }
         context.fireUserInboundEventTriggered(event)
@@ -326,7 +327,7 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
         // before it says that TLS is shut down, and an answer that finds the socket broken makes
         // the channel inactive at once.
         if isTLSEstablished {
-            isTLSClosedByServer = true
+            isCloseAnnounced = true
         }
         fail(connectionEnd(RDPTransportError.closed))
         context.fireChannelInactive()
@@ -338,11 +339,11 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     }
 
     /// How the connection ended, given the error the pipeline reports for it. Once the server
-    /// closed it, what follows, such as a reset for data it no longer reads, is part of that
+    /// closes it, what follows, such as a reset for data it no longer reads, is part of that
     /// close; and after a failed write the pipeline reports a close, or a TLS handshake cut
     /// short, where the socket's own error tells what happened.
     private func connectionEnd(_ error: Error) -> Error {
-        if isTLSClosedByServer {
+        if isCloseAnnounced {
             return RDPTransportError.closed
         }
         if socket.isClosedByServer {
@@ -1150,8 +1151,11 @@ private final class RDPWebSocketHandshakeHandler: ChannelInboundHandler, Removab
     }
 }
 
-/// A WebSocket gateway closed the tunnel with a status code other than 1000, normal closure
-/// (RFC 6455 7.4.1).
+/// The event for a WebSocket gateway's close frame without a status code or with 1000, normal
+/// closure (RFC 6455 7.4.1): the server closed its connection, or the gateway did.
+struct RDPWebSocketNormalClosure {}
+
+/// A WebSocket gateway closed the tunnel with a status code other than 1000.
 struct RDPWebSocketCloseError: Error, CustomStringConvertible {
     var code: UInt16
     /// The gateway's text, as it goes into error messages: no control characters, line breaks or
@@ -1176,8 +1180,8 @@ struct RDPWebSocketCloseError: Error, CustomStringConvertible {
 
 /// Bridges a NIO WebSocket frame stream and the raw byte stream RDP (and its inner TLS) expects.
 /// Inbound binary and continuation frames forward their bytes directly; pings are answered with
-/// masked pongs; a close frame closes the channel, as the end of the stream or, with a status
-/// code that says something went wrong, with an `RDPWebSocketCloseError`. Outbound buffers are sent as
+/// masked pongs; a close frame closes the channel, with an `RDPWebSocketNormalClosure` or, when
+/// its status code says that something went wrong, an `RDPWebSocketCloseError`. Outbound buffers are sent as
 /// masked binary frames per RFC 6455.
 final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
     typealias InboundIn = WebSocketFrame
@@ -1254,6 +1258,9 @@ final class RDPWebSocketFrameHandler: ChannelDuplexHandler {
         let status = payload.readSlice(length: 2)
         if let status, let code = status.getInteger(at: status.readerIndex, as: UInt16.self), code != 1000 {
             context.fireErrorCaught(RDPWebSocketCloseError(code: code, reason: String(buffer: payload)))
+        } else {
+            // Before the reply, which can find that the gateway has closed its socket since.
+            context.fireUserInboundEventTriggered(RDPWebSocketNormalClosure())
         }
         let reply = WebSocketFrame(
             fin: true,

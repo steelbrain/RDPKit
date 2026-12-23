@@ -161,8 +161,8 @@ func aFailedWriteLosesNoMessageFromTheSocket(route: TransportRoute, resetting: B
     #expect(connection.end().messageCount == queued + 1)
 }
 
-/// How a connection ends that began to with a close_notify: the server's, then nothing more than
-/// what the names say, or only the gateway's.
+/// How a connection ends that began to with a close_notify or a normal close frame: the server's
+/// close_notify, then nothing more than what the names say, or only what the gateway sends.
 enum ConnectionClosing: CaseIterable, Sendable {
     case fin
     case reset
@@ -173,22 +173,30 @@ enum ConnectionClosing: CaseIterable, Sendable {
     case tlsAndReset
     case onlyGatewayTLSAndFIN
     case onlyGatewayTLSAndReset
+    case onlyCloseFrameAndReset
+    case onlyCloseFrameWithoutCodeAndReset
 
     var needsGateway: Bool {
         self != .fin && self != .reset
     }
 
     fileprivate func close(_ server: Channel) throws {
-        if self != .onlyGatewayTLSAndFIN, self != .onlyGatewayTLSAndReset {
+        let onlyGateway: [Self] = [
+            .onlyGatewayTLSAndFIN, .onlyGatewayTLSAndReset, .onlyCloseFrameAndReset, .onlyCloseFrameWithoutCodeAndReset,
+        ]
+        if !onlyGateway.contains(self) {
             try endServerTLS(server)
         }
         if needsGateway {
             let tunnel = try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self)
-            if [.closeFrame, .closeFrameAndTLS, .closeFrameAndFIN].contains(self) {
-                let normalClosure = ByteBuffer(integer: UInt16(1000))
-                tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .connectionClose, data: normalClosure)), promise: nil)
+            let closeFrames: [Self] = [
+                .closeFrame, .closeFrameAndTLS, .closeFrameAndFIN, .onlyCloseFrameAndReset, .onlyCloseFrameWithoutCodeAndReset,
+            ]
+            if closeFrames.contains(self) {
+                let code = self == .onlyCloseFrameWithoutCodeAndReset ? ByteBuffer() : ByteBuffer(integer: UInt16(1000))
+                tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .connectionClose, data: code)), promise: nil)
             }
-            if self != .closeFrame, self != .closeFrameAndFIN {
+            if !closeFrames.contains(self) || self == .closeFrameAndTLS {
                 tunnel.close(promise: nil)
             }
         }
@@ -197,18 +205,19 @@ enum ConnectionClosing: CaseIterable, Sendable {
             break
         case .fin, .closeFrameAndFIN, .tlsAndFIN, .onlyGatewayTLSAndFIN:
             closeSocket(server, resetting: false)
-        case .reset, .tlsAndReset, .onlyGatewayTLSAndReset:
+        case .reset, .tlsAndReset, .onlyGatewayTLSAndReset, .onlyCloseFrameAndReset, .onlyCloseFrameWithoutCodeAndReset:
             closeSocket(server, resetting: true)
         }
     }
 }
 
-/// A server or a gateway that ends its TLS with a close_notify closed the session, whatever
-/// becomes of the connection after it: closed or reset at once, which a write can find first.
+/// A server or a gateway that ends its TLS with a close_notify closed the session, and so did a
+/// gateway with a normal close frame, whatever becomes of the connection after it: closed or
+/// reset at once, which a write can find first.
 @Test(arguments: TransportRoute.allCases.flatMap { route in
     ConnectionClosing.allCases.filter { route == .webSocket || !$0.needsGateway }.map { (route, $0) }
 }, [true, false])
-func aCloseNotifyIsTheServersClose(over: (route: TransportRoute, closing: ConnectionClosing), clientSends: Bool) throws {
+func aCloseNotifyOrCloseFrameIsTheServersClose(over: (route: TransportRoute, closing: ConnectionClosing), clientSends: Bool) throws {
     let connection = try EstablishedConnection(route: over.route)
     defer { connection.shutDown() }
     try connection.whileClientWaits { server in
