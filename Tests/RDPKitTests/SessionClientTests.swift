@@ -517,8 +517,8 @@ func graphicsPathDescriptionNamesEachVersion10Confirm(version: UInt32, flags: UI
     )
     let sourceRect = RDPGFXRect16(left: 0, top: 0, right: 40_000, bottom: 10)
 
-    for point in [RDPGFXPoint16(x: -1, y: 0), RDPGFXPoint16(x: Int16.max, y: 0)] {
-        #expect(stagedVideoCopy(of: frame, sourceRect: sourceRect, to: point, surfaceID: 2) == nil)
+    for x in [-1, Int(Int16.max)] {
+        #expect(stagedVideoCopy(of: frame, sourceRect: sourceRect, offset: RDPGFXOffset(x: x, y: 0), surfaceID: 2) == nil)
     }
 }
 
@@ -560,88 +560,99 @@ private func stagingSurfaceVideo() -> RDPGraphicsFrameSnapshot {
     )
 }
 
-/// The access units a staged copy's expansion placed, after the `videoCount` it copies.
-private func placedStagedVideo(_ expanded: [RDPPendingGraphicsUpdate], after videoCount: Int) -> [RDPGraphicsFrameSnapshot] {
-    expanded.dropFirst(videoCount).compactMap { update in
-        guard case let .frame(frame) = update else {
-            return nil
-        }
-        return frame
+/// A frame of 64 access units for staging surface 2, each going on from the one before.
+private func stagingSurfaceUpdates(_ video: RDPGraphicsFrameSnapshot = stagingSurfaceVideo()) -> RDPPendingGraphicsUpdates {
+    var updates = RDPPendingGraphicsUpdates()
+    for number in 1 ... 64 {
+        var video = video
+        video.videoUpdate = RDPVideoUpdate(number: number, previousNumber: number == 1 ? nil : number - 1, isKeyframe: number == 1)
+        updates.append(.frame(video))
     }
+    return updates
+}
+
+/// Copies of surface 2 as a session makes them, one after another, whose destinations had no
+/// video before. Returns how many the updates took on.
+@discardableResult
+private func stage(_ copies: [RDPGFXSurfaceToSurfacePDU], in updates: inout RDPPendingGraphicsUpdates) throws -> Int {
+    var lastUpdates: [UInt16: Int] = [:]
+    var count = 0
+    for copy in copies {
+        guard let staged = try updates.stagedCopy(copy, after: lastUpdates[copy.destinationSurfaceID]) else {
+            continue
+        }
+        updates.place(staged)
+        lastUpdates[staged.surfaceID] = staged.lastUpdate
+        count += 1
+    }
+    return count
+}
+
+/// The access units the copies placed.
+private func stagedVideo(_ updates: RDPPendingGraphicsUpdates) -> [RDPGraphicsFrameSnapshot] {
+    updates.inWireOrder.compactMap(\.video).filter { $0.stagingSurfaceID != nil }
 }
 
 /// A staged copy can list thousands of points, for each of a frame's 64 access units of 1,024
-/// regions: what it carries of each one is worked out once, not again for every point.
-@Test func stagedVideoCopiesExpandInTimeLinearInTheirPoints() throws {
-    let copy = RDPGFXSurfaceToSurfacePDU(
-        sourceSurfaceID: 2,
-        destinationSurfaceID: 1,
-        sourceRect: RDPGFXRect16(left: 0, top: 0, right: 1, bottom: 1),
-        destinationPoints: (0 ..< 4_096).map { RDPGFXPoint16(x: Int16($0 % 1_024), y: Int16($0 / 1_024)) }
-    )
-    let updates = Array(repeating: RDPPendingGraphicsUpdate.frame(stagingSurfaceVideo()), count: 64) + [.stagedVideoCopy(copy)]
-    let connection = RDPClientConnection(configuration: RDPConnectionConfiguration(host: "example.test"), callbacks: RDPSessionCallbacks())
-
+/// regions: what it carries of each one is worked out once, not again for every point. The
+/// decoder decodes a unit at one place, so points apart from each other need its source.
+@Test func stagedVideoCopiesAreMadeInTimeLinearInTheirPoints() throws {
+    func copy(_ point: (Int) -> RDPGFXPoint16) -> RDPGFXSurfaceToSurfacePDU {
+        RDPGFXSurfaceToSurfacePDU(
+            sourceSurfaceID: 2,
+            destinationSurfaceID: 1,
+            sourceRect: RDPGFXRect16(left: 0, top: 0, right: 1, bottom: 1),
+            destinationPoints: (0 ..< 65_535).map(point)
+        )
+    }
+    var updates = stagingSurfaceUpdates()
     let started = Date()
-    let expanded = try connection.expandingStagedVideoCopies(updates)
+    let apart = try stage([copy { RDPGFXPoint16(x: Int16($0 % 1_024), y: Int16($0 / 1_024)) }], in: &updates)
+    #expect(apart == 0)
+    let together = try stage([copy { _ in RDPGFXPoint16(x: 5, y: 7) }], in: &updates)
+    #expect(together == 1)
     #expect(Date().timeIntervalSince(started) < 1)
-    // Each access unit goes to the destination once, at the first point, with the region copied.
-    let staged = placedStagedVideo(expanded, after: 64)
+    let staged = stagedVideo(updates)
     #expect(staged.count == 64)
     #expect(staged.allSatisfy {
         $0.surfaceID == 1
-            && $0.destinationRect == RDPFrameRect(left: 0, top: 0, right: 64, bottom: 16)
+            && $0.destinationRect == RDPFrameRect(left: 5, top: 7, right: 69, bottom: 23)
             && $0.regionRects == [RDPFrameRect(left: 0, top: 0, right: 1, bottom: 1)]
     })
 }
 
-/// An access unit goes where a copy's first point puts it. A copy whose first point would take
-/// it out of 16-bit coordinates places none of a frame's 64, without trying its other points:
-/// a copy whose 65,535 points none fits costs one check per unit, not 65,535.
-@Test func stagedVideoCopyWhoseFirstPointDoesNotFitPlacesNoAccessUnit() throws {
-    // A copy of (63, 15)-(64, 16) to a point left of x = 63 or above y = 15 would move the
-    // unit's corner left of or above (0, 0).
+/// A copy of (63, 15)-(64, 16) to a point left of x = 63 or above y = 15 would move the access
+/// unit's corner left of or above (0, 0), where the decoder can decode none.
+@Test(arguments: [RDPGFXPoint16(x: 62, y: 15), RDPGFXPoint16(x: 63, y: 14)])
+func aStagedVideoCopyThatWouldMoveItsUnitsOffTheSurfaceIsNotMade(point: RDPGFXPoint16) throws {
     let sourceRect = RDPGFXRect16(left: 63, top: 15, right: 64, bottom: 16)
-    let noPointFits = RDPGFXSurfaceToSurfacePDU(
-        sourceSurfaceID: 2,
-        destinationSurfaceID: 1,
-        sourceRect: sourceRect,
-        destinationPoints: (0 ..< 65_535).map { RDPGFXPoint16(x: Int16($0 % 32), y: Int16($0 / 32 % 8)) }
-    )
-    let laterPointFits = RDPGFXSurfaceToSurfacePDU(
-        sourceSurfaceID: 2,
-        destinationSurfaceID: 1,
-        sourceRect: sourceRect,
-        destinationPoints: [RDPGFXPoint16(x: 0, y: 0), RDPGFXPoint16(x: 63, y: 15)]
-    )
-    let videos = Array(repeating: RDPPendingGraphicsUpdate.frame(stagingSurfaceVideo()), count: 64)
-    let connection = RDPClientConnection(configuration: RDPConnectionConfiguration(host: "example.test"), callbacks: RDPSessionCallbacks())
-
-    let expanded = try connection.expandingStagedVideoCopies(videos + [.stagedVideoCopy(noPointFits), .stagedVideoCopy(laterPointFits)])
-    #expect(placedStagedVideo(expanded, after: 64).isEmpty)
+    var updates = stagingSurfaceUpdates()
+    for (point, count) in [(point, 0), (RDPGFXPoint16(x: 63, y: 15), 1)] {
+        let copy = RDPGFXSurfaceToSurfacePDU(sourceSurfaceID: 2, destinationSurfaceID: 1, sourceRect: sourceRect, destinationPoints: [point])
+        let staged = try stage([copy], in: &updates)
+        #expect(staged == count)
+    }
 }
 
-/// A frame can hold 4,032 copies of one point each after its 64 access units of 1,024 regions.
-/// A copy whose point does not put a placed unit where it is adds nothing, and is checked
-/// before what it carries of the unit is worked out: once placed, each costs a check per unit.
-@Test func manyOnePointStagedVideoCopiesExpandInTimeLinearInTheirCount() throws {
+/// A frame can hold thousands of copies after its 64 access units of 1,024 regions. One whose
+/// point does not put a placed unit where it is needs its source on the decoder, and is
+/// checked before what it carries of the unit is worked out.
+@Test func manyOnePointStagedVideoCopiesAreMadeInTimeLinearInTheirCount() throws {
     let copies = (0 ..< 4_032).map { index in
-        RDPPendingGraphicsUpdate.stagedVideoCopy(RDPGFXSurfaceToSurfacePDU(
+        RDPGFXSurfaceToSurfacePDU(
             sourceSurfaceID: 2,
             destinationSurfaceID: 1,
             sourceRect: RDPGFXRect16(left: 0, top: 0, right: 64, bottom: 16),
             destinationPoints: [RDPGFXPoint16(x: Int16(index % 64), y: Int16(index / 64))]
-        ))
+        )
     }
-    let videos = Array(repeating: RDPPendingGraphicsUpdate.frame(stagingSurfaceVideo()), count: 64)
-    let connection = RDPClientConnection(configuration: RDPConnectionConfiguration(host: "example.test"), callbacks: RDPSessionCallbacks())
-
+    var updates = stagingSurfaceUpdates()
     let started = Date()
-    let expanded = try connection.expandingStagedVideoCopies(videos + copies)
+    let count = try stage(copies, in: &updates)
     #expect(Date().timeIntervalSince(started) < 2)
-    // The first copy places every unit where it was, with all its regions; the others are
-    // at other offsets.
-    let staged = placedStagedVideo(expanded, after: 64)
+    // The first copy places every unit where it was, with all its regions.
+    #expect(count == 1)
+    let staged = stagedVideo(updates)
     #expect(staged.count == 64)
     #expect(staged.allSatisfy {
         $0.destinationRect == RDPFrameRect(left: 0, top: 0, right: 64, bottom: 16)
@@ -652,66 +663,61 @@ private func placedStagedVideo(_ expanded: [RDPPendingGraphicsUpdate], after vid
 /// A frame's staged copies carry at most 4,096 access units in all, as many as updates a frame
 /// may hold: 64 copies of 64 units each, whether each copy adds its regions to the units the
 /// first one placed or places them on a surface of its own. Past that, thousands of copies
-/// held the session thread for minutes and their regions took gigabytes. The count goes on
-/// over the frame's expansions, at a DeleteSurface and at its end. The units here have one
-/// region each, as the count does not depend on regions, to keep the test fast.
-@Test func stagedVideoCopiesCarryAtMostAFramesUpdateCountOfAccessUnits() throws {
+/// held the session thread for minutes and their regions took gigabytes. The units here have
+/// one region each, as the count does not depend on regions, to keep the test fast.
+@Test(arguments: [false, true])
+func stagedVideoCopiesCarryAtMostAFramesUpdateCountOfAccessUnits(toSurfaces: Bool) throws {
     var video = stagingSurfaceVideo()
     video.regionRects = [RDPFrameRect(left: 0, top: 0, right: 1, bottom: 1)]
-    let videos = Array(repeating: RDPPendingGraphicsUpdate.frame(video), count: 64)
-    func copies(_ count: Int, toSurfaces: Bool) -> [RDPPendingGraphicsUpdate] {
-        (0 ..< count).map { index in
-            .stagedVideoCopy(RDPGFXSurfaceToSurfacePDU(
-                sourceSurfaceID: 2,
-                destinationSurfaceID: toSurfaces ? UInt16(3 + index) : 1,
-                sourceRect: RDPGFXRect16(left: 0, top: 0, right: 64, bottom: 16),
-                destinationPoints: [RDPGFXPoint16(x: 0, y: 0)]
-            ))
-        }
+    let copies = (0 ..< 65).map { index in
+        RDPGFXSurfaceToSurfacePDU(
+            sourceSurfaceID: 2,
+            destinationSurfaceID: toSurfaces ? UInt16(3 + index) : 1,
+            sourceRect: RDPGFXRect16(left: 0, top: 0, right: 64, bottom: 16),
+            destinationPoints: [RDPGFXPoint16(x: 0, y: 0)]
+        )
     }
-    func connection() -> RDPClientConnection {
-        RDPClientConnection(configuration: RDPConnectionConfiguration(host: "example.test"), callbacks: RDPSessionCallbacks())
-    }
-    let message = "server sent staged video copies of more than 4096 access units without ending the frame"
+    var updates = stagingSurfaceUpdates(video)
+    let count = try stage(copies.dropLast(), in: &updates)
+    #expect(count == 64)
+    #expect(stagedVideo(updates).count == (toSurfaces ? 64 * 64 : 64))
 
-    for toSurfaces in [false, true] {
-        let atTheBound = try connection().expandingStagedVideoCopies(videos + copies(64, toSurfaces: toSurfaces))
-        #expect(placedStagedVideo(atTheBound, after: 64).count == (toSurfaces ? 64 * 64 : 64))
-
-        let error = #expect(throws: RDPConnectionError.self) {
-            try connection().expandingStagedVideoCopies(videos + copies(4_032, toSurfaces: toSurfaces))
-        }
-        #expect(error?.description == message)
-    }
-
-    let settling = connection()
-    _ = try settling.expandingStagedVideoCopies(videos + copies(64, toSurfaces: false))
+    // A deletion in between counts none of them anew.
+    updates.settle(beforeDeleting: 9, held: []) { $0 }
     let error = #expect(throws: RDPConnectionError.self) {
-        try settling.expandingStagedVideoCopies(videos + copies(1, toSurfaces: true))
+        try stage([copies[64]], in: &updates)
     }
-    #expect(error?.description == message)
+    #expect(error?.description == "server sent staged video copies of more than 4096 access units without ending the frame")
 }
 
-/// A cancelled session stops expanding a frame's staged copies, which can take a debug build
-/// seconds, at the next copy.
-@Test func cancelledSessionStopsExpandingStagedVideoCopies() {
-    let copy = RDPGFXSurfaceToSurfacePDU(
-        sourceSurfaceID: 2,
-        destinationSurfaceID: 1,
-        sourceRect: RDPGFXRect16(left: 0, top: 0, right: 64, bottom: 16),
-        destinationPoints: [RDPGFXPoint16(x: 0, y: 0)]
-    )
-    let cancellation = RDPConnectionCancellation()
-    cancellation.cancel()
-    let connection = RDPClientConnection(
-        configuration: RDPConnectionConfiguration(host: "example.test"),
-        callbacks: RDPSessionCallbacks(cancellation: cancellation)
-    )
-
-    let error = #expect(throws: RDPConnectionError.self) {
-        try connection.expandingStagedVideoCopies([.frame(stagingSurfaceVideo()), .stagedVideoCopy(copy)])
+/// What a surface's video covers in a frame grows with its updates and the copies that bring it.
+@Test func aSurfacesPendingVideoCoversWhatItsCopiesBring() throws {
+    func video(_ number: Int, top: UInt16) -> RDPPendingGraphicsUpdate {
+        var video = stagingSurfaceVideo()
+        video.regionRects = [RDPFrameRect(left: 0, top: top, right: 64, bottom: top + 8)]
+        video.videoUpdate = RDPVideoUpdate(number: number, previousNumber: number == 1 ? nil : number - 1, isKeyframe: number == 1)
+        return .frame(video)
     }
-    #expect(error?.failure == .cancelled)
+    func half(left: UInt16) -> RDPGFXSurfaceToSurfacePDU {
+        RDPGFXSurfaceToSurfacePDU(
+            sourceSurfaceID: 2,
+            destinationSurfaceID: 1,
+            sourceRect: RDPGFXRect16(left: left, top: 0, right: left + 32, bottom: 16),
+            destinationPoints: [RDPGFXPoint16(x: Int16(left), y: 0)]
+        )
+    }
+    var updates = RDPPendingGraphicsUpdates()
+    #expect(updates.videoRegions(ofSurface: 2).isEmpty)
+    updates.append(video(1, top: 0))
+    #expect(updates.videoRegions(ofSurface: 2) == [RDPGFXRect16(left: 0, top: 0, right: 64, bottom: 8)])
+
+    try stage([half(left: 0)], in: &updates)
+    #expect(updates.videoRegions(ofSurface: 1) == [RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 8)])
+    try stage([half(left: 32)], in: &updates)
+    #expect(updates.videoRegions(ofSurface: 1).count == 2)
+
+    updates.append(video(2, top: 8))
+    #expect(updates.videoRegions(ofSurface: 2).count == 2)
 }
 
 /// gnome-remote-desktop copies each damage rectangle of its staging surface with a
@@ -734,7 +740,7 @@ private func placedStagedVideo(_ expanded: [RDPPendingGraphicsUpdate], after vid
     let staged = try #require(stagedVideoCopy(
         of: frame,
         sourceRect: RDPGFXRect16(left: 40, top: 20, right: 56, bottom: 36),
-        to: RDPGFXPoint16(x: 50, y: 30),
+        offset: RDPGFXOffset(x: 10, y: 10),
         surfaceID: 0
     ))
     #expect(staged.surfaceID == 0)
@@ -745,7 +751,7 @@ private func placedStagedVideo(_ expanded: [RDPPendingGraphicsUpdate], after vid
     #expect(stagedVideoCopy(
         of: frame,
         sourceRect: RDPGFXRect16(left: 8, top: 20, right: 24, bottom: 36),
-        to: RDPGFXPoint16(x: 8, y: 20),
+        offset: RDPGFXOffset(x: 0, y: 0),
         surfaceID: 0
     ) == nil)
 }

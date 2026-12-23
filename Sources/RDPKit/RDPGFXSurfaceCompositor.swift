@@ -57,40 +57,61 @@ final class RDPGFXSurfaceCompositor {
         /// Whether the decoder holds this surface: it gets the updates of a mapped surface,
         /// and of an unmapped one its copies wrote to.
         var isOnDecoder = false
-        /// Whether the decoder has this surface's video stream from a keyframe on.
-        var decoderHasVideoStream = false
-        /// Whether it has once it gets the current frame's updates so far.
-        var decoderGetsVideoStream = false
+        /// The last video update the server sent for this surface.
+        var lastVideoUpdate: Int?
+        /// The last update of the stream the decoder has for this surface, or gets with `heldVideo`
+        /// and the current frame's: a copy can bring it another surface's.
+        var decoderUpdate: Int?
         /// Video from before the decoder held this surface, from a keyframe on to the last, and the
         /// bytes it takes.
         private(set) var heldVideo: [RDPGraphicsFrameSnapshot] = []
         private(set) var heldVideoByteCount = 0
-        /// Whether some of what only video drew here is in neither `heldVideo` nor the decoder.
-        private(set) var lacksVideo = false
+        /// Areas whose pixels are video here that neither the decoder nor `heldVideo` has.
+        private(set) var missingRects: [RDPGFXRect16] = []
+
+        /// Notes that `frame`, video, arrived. The decoder decodes it on this surface if it shows, as
+        /// a failure there is known, and else if it can. Returns false for video the decoder would
+        /// get and cannot decode, which leaves the pixels as they were, on both sides.
+        mutating func receiveVideo(_ frame: inout RDPGraphicsFrameSnapshot, number: Int) -> Bool {
+            let isMapped = outputMapping != nil || windowMapping != nil
+            var update = RDPVideoUpdate(number: number, previousNumber: lastVideoUpdate)
+            update.isKeyframe = !isMapped && frame.startsWithParameterSet && frame.isVideoResyncFrame
+            update.isDecodable = isMapped || update.continuesStream(after: decoderUpdate)
+            frame.videoUpdate = update
+            lastVideoUpdate = number
+            if update.isDecodable {
+                decoderUpdate = number
+            } else if isOnDecoder {
+                markMissing(frame.videoSurfaceRegions.map(RDPGFXRect16.init))
+                return false
+            }
+            noteVideo(frame)
+            if !update.isDecodable {
+                // Nothing before it is held either.
+                missingRects = decodedRects
+            }
+            return true
+        }
 
         /// Holds `frame` for when the decoder gets this surface, unless there is no keyframe before
-        /// it, the surface's video would take more than `byteLimit`, or the decoder has it already.
+        /// it or the surface's video would take more than `byteLimit`.
         mutating func holdVideo(_ frame: RDPGraphicsFrameSnapshot, byteLimit: Int) {
-            guard !isOnDecoder else {
-                lacksVideo = true
-                return
-            }
-            let isKeyframe = frame.startsWithParameterSet && frame.isVideoResyncFrame
+            let isKeyframe = frame.videoUpdate?.isKeyframe == true
             if isKeyframe, isAllVideo(in: frame) {
                 dropHeldVideo()
-                lacksVideo = false
-            }
-            guard isKeyframe || !heldVideo.isEmpty else {
-                lacksVideo = true
-                return
             }
             let byteCount = RDPPendingGraphicsUpdate.frame(frame).byteCount
-            if heldVideo.count >= RDPGFXSurfaceCompositor.maximumHeldVideoCount || heldVideoByteCount + byteCount > byteLimit {
+            if heldVideo.isEmpty && !isKeyframe
+                || heldVideo.count >= RDPGFXSurfaceCompositor.maximumHeldVideoCount
+                || heldVideoByteCount + byteCount > byteLimit
+            {
                 dropHeldVideo()
-                lacksVideo = true
+                missingRects = decodedRects
+                decoderUpdate = nil
                 guard isKeyframe, byteCount <= byteLimit else {
                     return
                 }
+                clearMissing(frame.videoSurfaceRegions.map(RDPGFXRect16.init))
             }
             // The bytes are part of the server's message, which can hold much else.
             var frame = frame
@@ -98,6 +119,7 @@ final class RDPGFXSurfaceCompositor {
             frame.auxiliaryEncodedVideoData = frame.auxiliaryEncodedVideoData?.withUnsafeBytes { Data($0) }
             heldVideo.append(frame)
             heldVideoByteCount += byteCount
+            decoderUpdate = frame.videoUpdate?.number
         }
 
         mutating func dropHeldVideo() {
@@ -113,26 +135,29 @@ final class RDPGFXSurfaceCompositor {
         /// Whether the surface shows without some of its video, which nothing but a keyframe
         /// brings back; says so once.
         mutating func takeLacksVideo() -> Bool {
-            guard lacksVideo, isShown, !decodedRects.isEmpty else {
+            guard !missingRects.isEmpty, isShown else {
                 return false
             }
-            lacksVideo = false
+            missingRects = []
             return true
+        }
+
+        private mutating func markMissing(_ rects: [RDPGFXRect16]) {
+            clearMissing(rects)
+            missingRects = (missingRects + rects).collapsed(beyond: Self.maximumDirtyRectCount)
+        }
+
+        private mutating func clearMissing(_ rects: @autoclosure () -> [RDPGFXRect16]) {
+            if !missingRects.isEmpty {
+                missingRects = missingRects.subtracting(rects()).collapsed(beyond: Self.maximumDirtyRectCount)
+            }
         }
 
         /// Notes that `frame`, video, wrote its regions last.
         mutating func noteVideo(_ frame: RDPGraphicsFrameSnapshot) {
-            for region in frame.videoSurfaceRegions {
-                markWrittenByVideo(RDPGFXRect16(region))
-            }
-        }
-
-        /// Notes that the decoder takes `frame`, video.
-        mutating func takeVideo(_ frame: RDPGraphicsFrameSnapshot) {
-            decoderHasVideoStream = true
-            if lacksVideo, frame.startsWithParameterSet, isAllVideo(in: frame), frame.isVideoResyncFrame {
-                lacksVideo = false
-            }
+            let regions = frame.videoSurfaceRegions.map(RDPGFXRect16.init)
+            regions.forEach { markWrittenByVideo($0) }
+            clearMissing(regions)
         }
 
         var bytesPerRow: Int {
@@ -360,13 +385,16 @@ final class RDPGFXSurfaceCompositor {
 
         /// What a copy of `rect` carries, relative to `rect`: the parts only the decoder holds,
         /// and, when the decoder holds this surface and so makes the copy itself, the parts
-        /// its copy lacks.
-        func copiedState(of rect: RDPGFXRect16) -> RDPGFXCopiedState {
-            let decoded = decodedRects.clipped(to: rect).offsetBy(dx: -Int(rect.left), dy: -Int(rect.top))
-            guard isOnDecoder, !decoded.isEmpty else {
-                return (decoded, decodedRectsAreExact, nil)
+        /// its copy lacks. `isStaged` says that the copy's destination gets this surface's video.
+        func copiedState(of rect: RDPGFXRect16, isStaged: Bool = false) -> RDPGFXCopiedState {
+            var state = RDPGFXCopiedState(decoded: decodedRects.clipped(to: rect), decodedIsExact: decodedRectsAreExact)
+            if isOnDecoder {
+                state.missing = missingRects.clipped(to: rect)
+                state.decoderLacks = state.decoded.isEmpty ? nil : dirtyRects.clipped(to: rect)
+            } else if !isStaged {
+                state.missing = state.decoded
             }
-            return (decoded, decodedRectsAreExact, dirtyRects.clipped(to: rect).offsetBy(dx: -Int(rect.left), dy: -Int(rect.top)))
+            return state.offsetBy(dx: -Int(rect.left), dy: -Int(rect.top))
         }
 
         /// Records an area this surface's pixels changed in, listing each pixel once: the
@@ -393,6 +421,7 @@ final class RDPGFXSurfaceCompositor {
             }
             setDecodedRects(decodedRects.subtracting(rect), adding: [], addedIsExact: true)
             dirtyRects = marked.collapsed(beyond: Self.maximumDirtyRectCount, excluding: exactDecodedRects)
+            clearMissing([rect])
         }
 
         /// Records an area video wrote last. Only the decoder holds those pixels, so this
@@ -402,20 +431,16 @@ final class RDPGFXSurfaceCompositor {
             dirtyRects = dirtyRects.subtracting(rect).collapsed(beyond: Self.maximumDirtyRectCount, excluding: exactDecodedRects)
         }
 
-        /// Records a copy into `rect`, whose `decoded` parts came from areas only the decoder
-        /// holds. When the decoder makes the copy too, it lacks only `decoderLacks` of `rect`;
-        /// otherwise it lacks everything but `decoded`, which neither side holds then.
-        /// `decodedIsExact` is false when `decoded` came from a collapsed list.
-        mutating func markCopied(
-            into rect: RDPGFXRect16,
-            decoded: [RDPGFXRect16],
-            decodedIsExact: Bool,
-            decoderLacks: [RDPGFXRect16]?
-        ) {
-            setDecodedRects(decodedRects.subtracting(rect), adding: decoded, addedIsExact: decodedIsExact)
-            dirtyRects = (dirtyRects.subtracting(rect) + (decoderLacks ?? [rect].subtracting(decoded)))
+        /// Records a copy into `rect` of what `state` says, in this surface's coordinates.
+        mutating func markCopied(into rect: RDPGFXRect16, _ state: RDPGFXCopiedState) {
+            setDecodedRects(decodedRects.subtracting(rect), adding: state.decoded, addedIsExact: state.decodedIsExact)
+            dirtyRects = (dirtyRects.subtracting(rect) + (state.decoderLacks ?? [rect].subtracting(state.decoded)))
                 .collapsed(beyond: Self.maximumDirtyRectCount, excluding: exactDecodedRects)
-            if decoderLacks != nil {
+            clearMissing([rect])
+            if !state.missing.isEmpty {
+                markMissing(state.missing)
+            }
+            if state.decoderLacks != nil {
                 isOnDecoder = true
             }
             // The decoder's copy takes the alpha it holds, which can be stale at the source.
@@ -448,11 +473,7 @@ final class RDPGFXSurfaceCompositor {
         var data: Data
         /// Whether the source had alpha; the entry is opaque otherwise.
         var hasAlpha = false
-        /// Like a surface's, in entry coordinates.
-        var decodedRects: [RDPGFXRect16] = []
-        var decodedRectsAreExact = true
-        /// When the decoder stored this entry too, the parts its copy lacks.
-        var decoderLacks: [RDPGFXRect16]?
+        var state: RDPGFXCopiedState
 
         var rect: RDPFrameRect {
             RDPFrameRect(left: 0, top: 0, right: UInt16(width), bottom: UInt16(height))
@@ -466,6 +487,7 @@ final class RDPGFXSurfaceCompositor {
     /// What each ClearCodec glyph holds beside its pixels, which the ClearCodec decoder keeps:
     /// as for a cache entry, in glyph coordinates.
     private var glyphs: [UInt16: RDPGFXCopiedState] = [:]
+    private var videoUpdateCount = 0
     private var cachedByteCount = 0
     private var evictedDecoderCacheSlots: [UInt16] = []
     private var graphicsOutputRect: RDPFrameRect?
@@ -526,9 +548,14 @@ final class RDPGFXSurfaceCompositor {
     }
 
     /// Applies one RDPGFX PDU. Returns the update the decoder must make itself when the PDU
-    /// copies pixels only the decoder holds; its frame ID is the caller's to set.
+    /// copies pixels only the decoder holds; its frame ID is the caller's to set. The video that a
+    /// staged copy takes along goes to its destination by itself.
     @discardableResult
-    func process(_ message: RDPGFXHeader, clearCodec: RDPClearCodecDecoder) throws -> RDPGraphicsFrameSnapshot? {
+    func process(
+        _ message: RDPGFXHeader,
+        clearCodec: RDPClearCodecDecoder,
+        isStagedCopy: Bool = false
+    ) throws -> RDPGraphicsFrameSnapshot? {
         switch message.commandID {
         case RDPGFXCommandID.resetGraphics:
             resetGraphics(try RDPGFXResetGraphicsPDU.parse(from: message))
@@ -551,7 +578,7 @@ final class RDPGFXSurfaceCompositor {
         case RDPGFXCommandID.solidFill:
             try solidFill(RDPGFXSolidFillPDU.parse(from: message))
         case RDPGFXCommandID.surfaceToSurface:
-            return try surfaceToSurface(RDPGFXSurfaceToSurfacePDU.parse(from: message))
+            return try surfaceToSurface(RDPGFXSurfaceToSurfacePDU.parse(from: message), isStaged: isStagedCopy)
                 .map { decoderCopyFrame($0, codecName: message.typeName) }
         case RDPGFXCommandID.surfaceToCache:
             return try surfaceToCache(RDPGFXSurfaceToCachePDU.parse(from: message))
@@ -573,10 +600,15 @@ final class RDPGFXSurfaceCompositor {
         makeFrames(frameID: frameID).first
     }
 
-    /// Notes that `frame`, a video update, wrote its regions last. The compositor does not
-    /// decode video, so only the decoder holds those pixels.
-    func noteVideo(_ frame: RDPGraphicsFrameSnapshot) {
-        surfaces[frame.surfaceID]?.noteVideo(frame)
+    /// Notes that `frame`, a video update, arrived, and gives it its `videoUpdate`. The compositor
+    /// does not decode video, so only the decoder holds the pixels it writes. Returns false for
+    /// one that nothing can come of.
+    func receiveVideo(_ frame: inout RDPGraphicsFrameSnapshot) -> Bool {
+        guard let index = surfaces.index(forKey: frame.surfaceID) else {
+            return false
+        }
+        videoUpdateCount += 1
+        return surfaces.values[index].receiveVideo(&frame, number: videoUpdateCount)
     }
 
     /// Snapshots every mapped surface with dirty rectangles. Unmapped surfaces, and surfaces
@@ -723,60 +755,59 @@ final class RDPGFXSurfaceCompositor {
         surfaces[surfaceID]?.isOnDecoder == true
     }
 
-    /// Whether the decoder takes `frame`, a video update, and notes that it did. An unmapped
-    /// surface's video goes to it from a keyframe on: before one it has nothing to decode against.
-    func decoderTakesVideo(_ frame: RDPGraphicsFrameSnapshot) -> Bool {
-        guard let index = surfaces.index(forKey: frame.surfaceID),
-              surfaces.values[index].isOnDecoder,
-              Self.decoderCanDecode(frame, on: surfaces.values[index])
-        else {
-            return false
-        }
-        surfaces.values[index].takeVideo(frame)
-        return true
+    /// The last update of the stream the decoder has for a surface, or gets with the current frame.
+    func decoderUpdate(surfaceID: UInt16) -> Int? {
+        surfaces[surfaceID]?.decoderUpdate
     }
 
-    /// Holds `frame`, a video update the decoder does not take, for when it gets the surface.
-    func holdVideo(_ frame: RDPGraphicsFrameSnapshot) {
-        guard let index = surfaces.index(forKey: frame.surfaceID) else {
-            return
+    /// Whether the decoder gets `frame`, a video update, now. If it only lacks the surface, the
+    /// update is held for when it gets that.
+    func decoderTakesVideo(_ frame: RDPGraphicsFrameSnapshot) -> Bool {
+        guard let index = surfaces.index(forKey: frame.surfaceID), frame.videoUpdate?.isDecodable == true else {
+            return false
+        }
+        guard !surfaces.values[index].isOnDecoder else {
+            return true
         }
         let otherByteCount = surfaces.values.reduce(0) { $0 + $1.heldVideoByteCount } - surfaces.values[index].heldVideoByteCount
         surfaces.values[index].holdVideo(frame, byteLimit: Self.maximumHeldVideoByteCount - otherByteCount)
+        return false
+    }
+
+    /// Whether only the decoder can hold some of a surface's pixels in `rect`, beside those in
+    /// `regions`. gnome-remote-desktop copies each region of a frame's video, up to hundreds.
+    func hasVideo(in rect: RDPGFXRect16, of surfaceID: UInt16, beside regions: [RDPGFXRect16]) -> Bool {
+        guard let index = surfaces.index(forKey: surfaceID), !regions.contains(where: { $0.contains(rect) }) else {
+            return false
+        }
+        let video = surfaces.values[index].decodedRects.clipped(to: rect)
+        // A frame can hold thousands of copies, each over as many regions; past this they are
+        // taken to be all the video.
+        return video.count * regions.count <= 1 << 14
+            && video.subtracting(regions, limit: Surface.maximumDirtyRectCount)?.isEmpty != true
+    }
+
+    /// Whether the decoder can decode another surface's video on this one: not when the server
+    /// sends video for it too, as that goes on from its own.
+    func canStageVideo(on surfaceID: UInt16) -> Bool {
+        surfaces[surfaceID].map { $0.lastVideoUpdate == nil } == true
+    }
+
+    /// Notes that the decoder gets another surface's video on this one, up to an update.
+    func noteStagedVideo(on surfaceID: UInt16, upTo update: Int) {
+        surfaces[surfaceID]?.decoderUpdate = update
     }
 
     /// Has the decoder hold a surface whose video in `rect` the server copies, if it can decode
-    /// that video: what was held, or `pendingVideo`, the current frame's so far. In
-    /// `stagedRegions` the copy's destination gets the video by itself, so what is copied there
-    /// needs no such copy.
-    func giveDecoderVideo(
-        copiedFrom surfaceID: UInt16,
-        in rect: RDPGFXRect16,
-        stagedRegions: [RDPGFXRect16],
-        pendingVideo: @autoclosure () -> [RDPGraphicsFrameSnapshot]
-    ) {
-        // gnome-remote-desktop copies each region of a frame's video, up to hundreds of them.
+    /// any there.
+    func giveDecoderVideo(of surfaceID: UInt16, in rect: RDPGFXRect16) {
         guard let index = surfaces.index(forKey: surfaceID),
-              !surfaces.values[index].isOnDecoder,
-              !stagedRegions.contains(where: { $0.contains(rect) })
+              surfaces.values[index].decoderUpdate != nil,
+              surfaces.values[index].decodedRects.contains(where: { $0.intersects(rect) })
         else {
-            return
-        }
-        let copied = surfaces.values[index].decodedRects.clipped(to: rect)
-        // A frame can hold thousands of copies, each over as many regions; past this they are
-        // taken to bring all the video.
-        guard !copied.isEmpty,
-              copied.count * stagedRegions.count <= 1 << 14,
-              copied.subtracting(stagedRegions, limit: Surface.maximumDirtyRectCount)?.isEmpty != true
-        else {
-            return
-        }
-        let pendingVideo = surfaces.values[index].heldVideo.isEmpty ? pendingVideo() : []
-        guard !surfaces.values[index].heldVideo.isEmpty || pendingVideo.contains(where: \.startsWithParameterSet) else {
             return
         }
         surfaces.values[index].isOnDecoder = true
-        surfaces.values[index].decoderGetsVideoStream = pendingVideo.contains { $0.startsWithParameterSet && $0.isVideoResyncFrame }
     }
 
     /// Returns and forgets the video held for a surface the decoder holds now, for it to decode
@@ -791,12 +822,11 @@ final class RDPGFXSurfaceCompositor {
         defer {
             surfaces.values[index].dropHeldVideo()
         }
-        surfaces.values[index].decoderHasVideoStream = true
         return surfaces.values[index].heldVideo
     }
 
-    /// The surfaces that show without video they got earlier, each named once: it came while
-    /// they showed nowhere, and was too much to hold.
+    /// The surfaces that show without video they got earlier, each named once: while they showed
+    /// nowhere, it was too much to hold, or the decoder lacked what it goes on from.
     func takeSurfacesLackingVideo() -> [UInt16] {
         surfaces.keys.sorted().filter { surfaceID in
             guard let index = surfaces.index(forKey: surfaceID) else {
@@ -806,28 +836,9 @@ final class RDPGFXSurfaceCompositor {
         }
     }
 
-    /// Whether the decoder will drop `frame`, a video update that just arrived: it holds the
-    /// unmapped surface without its video stream, and the update is no keyframe to start
-    /// one with. Nothing changes then, here or on the decoder.
-    func decoderDropsVideo(_ frame: RDPGraphicsFrameSnapshot) -> Bool {
-        guard let index = surfaces.index(forKey: frame.surfaceID),
-              surfaces.values[index].isOnDecoder,
-              !surfaces.values[index].decoderGetsVideoStream
-        else {
-            return false
-        }
-        surfaces.values[index].decoderGetsVideoStream = Self.decoderCanDecode(frame, on: surfaces.values[index])
-        return !surfaces.values[index].decoderGetsVideoStream
-    }
-
-    private static func decoderCanDecode(_ frame: RDPGraphicsFrameSnapshot, on surface: Surface) -> Bool {
-        surface.outputMapping != nil || surface.windowMapping != nil || surface.decoderHasVideoStream
-            || !surface.heldVideo.isEmpty || frame.isVideoResyncFrame
-    }
-
     /// Cache slots the decoder stored into, which it drops when the cache is.
     var decoderCacheSlots: [UInt16] {
-        cacheSlots.filter { $0.value.decoderLacks != nil }.keys.sorted()
+        cacheSlots.filter { $0.value.state.decoderLacks != nil }.keys.sorted()
     }
 
     /// Returns and forgets the decoder's cache slots the server evicted or refilled
@@ -1097,13 +1108,7 @@ final class RDPGFXSurfaceCompositor {
         try modifySurface(pdu.surfaceID) { surface in
             try surface.write(bitmap.bgraData, bytesPerRow: bitmap.bytesPerRow, width: bitmap.width, height: bitmap.height, x: x, y: y)
             if case let .hit(index)? = bitmap.glyph {
-                let glyph = glyphs[index]
-                surface.markCopied(
-                    into: written,
-                    decoded: glyph?.decoded.offsetBy(dx: x, dy: y) ?? [],
-                    decodedIsExact: glyph?.decodedIsExact ?? true,
-                    decoderLacks: glyph?.decoderLacks?.offsetBy(dx: x, dy: y)
-                )
+                surface.markCopied(into: written, (glyphs[index] ?? RDPGFXCopiedState()).offsetBy(dx: x, dy: y))
             } else {
                 bitmap.coveredRects.offsetBy(dx: x, dy: y).forEach { surface.markDirty($0) }
             }
@@ -1264,7 +1269,7 @@ final class RDPGFXSurfaceCompositor {
         }
     }
 
-    private func surfaceToSurface(_ pdu: RDPGFXSurfaceToSurfacePDU) throws -> RDPGraphicsSurfaceCopy? {
+    private func surfaceToSurface(_ pdu: RDPGFXSurfaceToSurfacePDU, isStaged: Bool) throws -> RDPGraphicsSurfaceCopy? {
         guard surfaces[pdu.destinationSurfaceID] != nil,
               let source = surfaces[pdu.sourceSurfaceID]
         else {
@@ -1272,7 +1277,7 @@ final class RDPGFXSurfaceCompositor {
         }
         // `pixels` is a snapshot of the source, so copies within one surface may overlap.
         let pixels = try source.pixels(in: pdu.sourceRect)
-        let (decoded, decodedIsExact, decoderLacks) = source.copiedState(of: pdu.sourceRect)
+        let state = source.copiedState(of: pdu.sourceRect, isStaged: isStaged)
         let rects = try copy(
             pixels,
             width: Int(pdu.sourceRect.width),
@@ -1280,11 +1285,9 @@ final class RDPGFXSurfaceCompositor {
             hasAlpha: source.hasAlpha,
             to: pdu.destinationPoints,
             surfaceID: pdu.destinationSurfaceID,
-            decoded: decoded,
-            decodedIsExact: decodedIsExact,
-            decoderLacks: decoderLacks
+            state: state
         )
-        guard decoderLacks != nil else {
+        guard state.decoderLacks != nil else {
             return nil
         }
         return RDPGraphicsSurfaceCopy(
@@ -1305,7 +1308,7 @@ final class RDPGFXSurfaceCompositor {
             // copy empties it rather than leave the old ones for a later CacheToSurface.
             if let entry = cacheSlots.removeValue(forKey: pdu.cacheSlot) {
                 cachedByteCount -= entry.data.count
-                if entry.decoderLacks != nil {
+                if entry.state.decoderLacks != nil {
                     evictedDecoderCacheSlots.append(pdu.cacheSlot)
                 }
             }
@@ -1325,8 +1328,8 @@ final class RDPGFXSurfaceCompositor {
         else {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
-        let (decoded, decodedIsExact, decoderLacks) = source.copiedState(of: pdu.sourceRect)
-        if replaced?.decoderLacks != nil, decoderLacks == nil {
+        let state = source.copiedState(of: pdu.sourceRect)
+        if replaced?.state.decoderLacks != nil, state.decoderLacks == nil {
             evictedDecoderCacheSlots.append(pdu.cacheSlot)
         }
         let entry = CacheEntry(
@@ -1334,13 +1337,11 @@ final class RDPGFXSurfaceCompositor {
             height: Int(pdu.sourceRect.height),
             data: pixels,
             hasAlpha: source.hasAlpha,
-            decodedRects: decoded,
-            decodedRectsAreExact: decodedIsExact,
-            decoderLacks: decoderLacks
+            state: state
         )
         cacheSlots[pdu.cacheSlot] = entry
         cachedByteCount += pixels.count - replacedByteCount
-        guard decoderLacks != nil else {
+        guard state.decoderLacks != nil else {
             return nil
         }
         return RDPGraphicsSurfaceCopy(
@@ -1363,11 +1364,9 @@ final class RDPGFXSurfaceCompositor {
             hasAlpha: entry.hasAlpha,
             to: pdu.destinationPoints,
             surfaceID: pdu.surfaceID,
-            decoded: entry.decodedRects,
-            decodedIsExact: entry.decodedRectsAreExact,
-            decoderLacks: entry.decoderLacks
+            state: entry.state
         )
-        guard entry.decoderLacks != nil else {
+        guard entry.state.decoderLacks != nil else {
             return nil
         }
         return RDPGraphicsSurfaceCopy(
@@ -1384,16 +1383,16 @@ final class RDPGFXSurfaceCompositor {
             throw RDPDecodeError.invalidRDPGFXPDU
         }
         cachedByteCount -= entry.data.count
-        if entry.decoderLacks != nil {
+        if entry.state.decoderLacks != nil {
             evictedDecoderCacheSlots.append(pdu.cacheSlot)
         }
     }
 
     /// Copies a packed `width` x `height` BGRA bitmap to each destination point of a surface
-    /// and returns the rectangles written. `decoded` and `decoderLacks` are in bitmap
-    /// coordinates, as `Surface.markCopied` takes them. A point outside the surface rejects
-    /// the whole copy before anything is written, as the decoder never gets it. A copy brings
-    /// its alpha to a surface that takes alpha, `hasAlpha` false for an opaque bitmap.
+    /// and returns the rectangles written. `state` is in bitmap coordinates. A point outside the
+    /// surface rejects the whole copy before anything is written, as the decoder never gets it.
+    /// A copy brings its alpha to a surface that takes alpha, `hasAlpha` false for an opaque
+    /// bitmap.
     private func copy(
         _ pixels: Data,
         width: Int,
@@ -1401,9 +1400,7 @@ final class RDPGFXSurfaceCompositor {
         hasAlpha: Bool,
         to points: [RDPGFXPoint16],
         surfaceID: UInt16,
-        decoded: [RDPGFXRect16],
-        decodedIsExact: Bool,
-        decoderLacks: [RDPGFXRect16]?
+        state: RDPGFXCopiedState
     ) throws -> [RDPGFXRect16] {
         try modifySurface(surfaceID) { surface in
             try surface.checkPixelsWritten(points.count * width * height)
@@ -1423,22 +1420,33 @@ final class RDPGFXSurfaceCompositor {
                 let x = Int(rect.left)
                 let y = Int(rect.top)
                 try surface.write(pixels, bytesPerRow: width * 4, width: width, height: height, x: x, y: y, alpha: alpha)
-                surface.markCopied(
-                    into: rect,
-                    decoded: decoded.offsetBy(dx: x, dy: y),
-                    decodedIsExact: decodedIsExact,
-                    decoderLacks: decoderLacks?.offsetBy(dx: x, dy: y)
-                )
+                surface.markCopied(into: rect, state.offsetBy(dx: x, dy: y))
             }
             return rects
         }
     }
 }
 
-/// What a copy carries out of its source, relative to the copied rectangle: the parts only
-/// the decoder holds, whether that list is exact, and, when the decoder makes the copy too, the
-/// parts its copy lacks.
-private typealias RDPGFXCopiedState = (decoded: [RDPGFXRect16], decodedIsExact: Bool, decoderLacks: [RDPGFXRect16]?)
+/// What a copy carries out of its source.
+private struct RDPGFXCopiedState {
+    /// The parts only the decoder holds.
+    var decoded: [RDPGFXRect16] = []
+    /// Whether that list is exact, not from a collapsed one.
+    var decodedIsExact = true
+    /// When the decoder makes the copy too, the parts its copy lacks. Otherwise it lacks all.
+    var decoderLacks: [RDPGFXRect16]?
+    /// The parts that are video neither side has.
+    var missing: [RDPGFXRect16] = []
+
+    func offsetBy(dx: Int, dy: Int) -> RDPGFXCopiedState {
+        RDPGFXCopiedState(
+            decoded: decoded.offsetBy(dx: dx, dy: dy),
+            decodedIsExact: decodedIsExact,
+            decoderLacks: decoderLacks?.offsetBy(dx: dx, dy: dy),
+            missing: missing.offsetBy(dx: dx, dy: dy)
+        )
+    }
+}
 
 extension RDPGFXRect16 {
     init(_ rect: RDPFrameRect) {

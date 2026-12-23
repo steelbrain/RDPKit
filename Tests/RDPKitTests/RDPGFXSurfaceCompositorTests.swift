@@ -608,12 +608,10 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
         for surfaceID: UInt16 in [1, 2] {
             try compositor.apply(createSurface(surfaceID, width: 4, height: 4))
         }
-        if otherByteCount > 0 {
-            compositor.holdVideo(h264Video(surfaceID: 2, nalUnitTypes: [7, 8, 5], byteCount: otherByteCount))
-        }
-        for unit in units {
-            compositor.noteVideo(unit)
-            compositor.holdVideo(unit)
+        let other = otherByteCount > 0 ? [h264Video(surfaceID: 2, nalUnitTypes: [7, 8, 5], byteCount: otherByteCount)] : []
+        for var unit in other + units {
+            #expect(compositor.receiveVideo(&unit))
+            #expect(!compositor.decoderTakesVideo(unit))
         }
         #expect(compositor.takeHeldVideo(surfaceID: 1).isEmpty)
         #expect(compositor.takeSurfacesLackingVideo().isEmpty)
@@ -627,12 +625,17 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
     // It brings back only a part of what the video before it drew.
     var partialKeyframe = keyframe
     partialKeyframe.regionRects = [RDPFrameRect(left: 0, top: 0, right: 2, bottom: 2)]
+    func stream(_ laterCount: Int, _ rest: RDPGraphicsFrameSnapshot...) -> [RDPGraphicsFrameSnapshot] {
+        [keyframe] + Array(repeating: later, count: laterCount) + rest
+    }
 
     for (units, count) in [
-        ([keyframe] + Array(repeating: later, count: limit - 1), limit),
-        ([keyframe] + Array(repeating: later, count: 3 * limit) + [keyframe, later], 2),
+        (stream(limit - 1), limit),
+        (stream(3 * limit, keyframe, later), 2),
         ([later, keyframe], 1),
-        ([keyframe, later, partialKeyframe], 3),
+        (stream(1, partialKeyframe), 3),
+        // What comes after it can draw the rest, as the keyframe itself is the whole picture.
+        (stream(limit - 1, partialKeyframe, later), 2),
         ([], 0),
     ] {
         let result = try held(units)
@@ -640,8 +643,8 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
         #expect(result.lacking == [[], []])
     }
     for (units, count) in [
-        ([keyframe] + Array(repeating: later, count: limit), 0),
-        ([keyframe] + Array(repeating: later, count: limit - 1) + [partialKeyframe, later], 2),
+        (stream(limit), 0),
+        (stream(limit - 1, partialKeyframe), 1),
         ([later], 0),
     ] {
         let result = try held(units)
@@ -658,28 +661,63 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
 }
 
 /// Video the decoder cannot decode on a surface it holds, shown nowhere, is missed there until a
-/// keyframe draws all of it.
+/// keyframe or anything else draws over it.
 @Test func compositorKnowsTheVideoItsDecoderCouldNotDecode() throws {
     let keyframe = h264Video(surfaceID: 1, nalUnitTypes: [7, 8, 5])
     var partialKeyframe = keyframe
     partialKeyframe.regionRects = [RDPFrameRect(left: 0, top: 0, right: 2, bottom: 2)]
-    for (next, lacking) in [(nil, [1]), (partialKeyframe, [1]), (keyframe, [])] as [(RDPGraphicsFrameSnapshot?, [UInt16])] {
+    let part = RDPGFXRect16(left: 0, top: 0, right: 4, bottom: 3)
+    for (next, fills, lacking) in [
+        ([], [], [1]),
+        ([partialKeyframe], [], [1]),
+        ([keyframe], [], []),
+        ([], [part], [1]),
+        ([], [part, RDPGFXRect16(left: 0, top: 3, right: 4, bottom: 4)], []),
+        ([partialKeyframe], [RDPGFXRect16(left: 2, top: 0, right: 4, bottom: 4), RDPGFXRect16(left: 0, top: 2, right: 2, bottom: 4)], []),
+    ] as [([RDPGraphicsFrameSnapshot], [RDPGFXRect16], [UInt16])] {
         let compositor = RDPGFXSurfaceCompositor(outputWidth: 4, outputHeight: 4)
         try compositor.apply(createSurface(1, width: 4, height: 4))
         try compositor.apply(mapToOutput(1))
         try compositor.apply(mapToWindow(surface: 1, window: 5, width: 0, height: 0))
-        for unit in [h264Video(surfaceID: 1, nalUnitTypes: [1])] + (next.map { [$0] } ?? []) {
-            compositor.noteVideo(unit)
-            let isTaken = compositor.decoderTakesVideo(unit)
-            #expect(isTaken == unit.isVideoResyncFrame)
-            if !isTaken {
-                compositor.holdVideo(unit)
-            }
+        var lost = h264Video(surfaceID: 1, nalUnitTypes: [1])
+        #expect(!compositor.receiveVideo(&lost))
+        for var unit in next {
+            #expect(compositor.receiveVideo(&unit))
+            #expect(compositor.decoderTakesVideo(unit))
+        }
+        for rect in fills {
+            try compositor.apply(fill(1, [0, 0, 0xFF, 0xFF], rect))
         }
         #expect(compositor.takeSurfacesLackingVideo() == [])
         try compositor.apply(mapToOutput(1))
         #expect(compositor.takeSurfacesLackingVideo() == lacking)
+        #expect(compositor.takeSurfacesLackingVideo() == [])
     }
+}
+
+/// Copies of missing video are missing where they go, on a surface, by way of the cache, and out of
+/// one the decoder holds.
+@Test(arguments: ["a surface", "the cache"], [false, true])
+func compositorKnowsWhereMissingVideoIsCopied(through way: String, isOnDecoder: Bool) throws {
+    let compositor = RDPGFXSurfaceCompositor(outputWidth: 4, outputHeight: 4)
+    for surfaceID: UInt16 in [1, 2] {
+        try compositor.apply(createSurface(surfaceID, width: 4, height: 4))
+    }
+    if isOnDecoder {
+        try compositor.apply(mapToOutput(1))
+        try compositor.apply(mapToWindow(surface: 1, window: 5, width: 0, height: 0))
+    }
+    var lost = h264Video(surfaceID: 1, nalUnitTypes: [1])
+    #expect(compositor.receiveVideo(&lost) == !isOnDecoder)
+    let part = RDPGFXRect16(left: 0, top: 0, right: 2, bottom: 2)
+    if way == "the cache" {
+        try compositor.apply(cache(1, slot: 1, part))
+        try compositor.apply(restore(slot: 1, to: 2, at: [(1, 1)]))
+    } else {
+        try compositor.apply(copySurface(1, to: 2, part, at: [(1, 1)]))
+    }
+    try compositor.apply(mapToOutput(2))
+    #expect(compositor.takeSurfacesLackingVideo() == [2])
 }
 
 @Test func compositorCollapsesHeldBackDirtyRectsIntoBoundingBox() throws {
@@ -2447,7 +2485,6 @@ func compositorHandsAlphaOverAWindowsVideoToTheDecoder(inWindow: Bool) throws {
 
     let decoderCopy = try #require(try compositor.process(copy, clearCodec: clearCodec))
     #expect(RDPPendingGraphicsUpdate.frame(decoderCopy).byteCount == 4_096 * (8 + 16))
-    #expect(RDPPendingGraphicsUpdate.stagedVideoCopy(try RDPGFXSurfaceToSurfacePDU.parse(from: copy)).byteCount == 4_096 * 4)
 }
 
 /// A copy holds six times its bytes on the wire, and up to 65,535 points, so a server that never

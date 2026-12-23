@@ -266,7 +266,7 @@ func keyframeRequestsStartAfreshOnceTheirAnswerShows(idStep: UInt16) {
 }
 
 /// The server opening a Display Control channel, on dynamic channel `channelID`, and its caps.
-private func displayControlPackets(channelID: UInt8 = 2) throws -> (channel: Data, caps: Data) {
+func displayControlPackets(channelID: UInt8 = 2) throws -> (channel: Data, caps: Data) {
     func drdynvc(_ payload: Data) -> Data {
         mcsSendDataIndication(
             channelID: KRdpCapture.drdynvcChannelID,
@@ -348,6 +348,34 @@ func videoThatIsNotShownAsksForAKeyframe(displayControlOpensLate: Bool) throws {
 
     #expect(run.clientPackets.contains { $0.range(of: layoutData) != nil })
     #expect(run.report.rdpKeyframeRequestCount == 1)
+}
+
+/// Video without the keyframe it goes on from is asked for once it would show: in its surface's
+/// window, whichever of it and the copy that gives the decoder the surface comes first, or where it
+/// is copied, which the decoder is not told to do.
+@Test(arguments: ["before a copy onto it", "after a copy onto it", "before a copy of it"])
+func videoWithoutAKeyframeAsksForOneOnceItShows(order: String) throws {
+    let corner = RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 8)
+    let video = video(1, try greys(100, 120)[1])
+    let copy = copySurface(2, to: 1, corner, at: [(0, 0)])
+    let frames: [[Data]] = switch order {
+    case "before a copy onto it": [[video, copy], [mapToWindow(surface: 1, window: 5, width: 64, height: 64)]]
+    case "after a copy onto it": [[copy, video], [mapToWindow(surface: 1, window: 5, width: 64, height: 64)]]
+    default: [[video, copySurface(1, to: 2, corner, at: [(0, 0)])]]
+    }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(2, width: 64, height: 64),
+            mapToOutput(2),
+            RDPKitTests.video(2, try greys(50)[0]),
+            createSurface(1, width: 64, height: 64),
+        ],
+    ] + frames)
+
+    #expect(session.failures == [])
+    #expect(session.asksForKeyframe)
+    #expect(session.snapshots.contains { $0.contentKind == .surfaceCopy } == (order != "before a copy of it"))
 }
 
 /// So does one that shows so soon after another request that its own is not due yet, though the

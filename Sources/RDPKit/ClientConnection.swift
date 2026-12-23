@@ -100,8 +100,6 @@ final class RDPClientConnection {
     var clearCodec = RDPClearCodecDecoder()
     var graphicsFrameTracker = RDPGFXLogicalFrameTracker()
     var pendingGraphicsUpdates = RDPPendingGraphicsUpdates()
-    /// The access units the current frame's staged video copies have carried so far.
-    var stagedVideoExpansionCount = 0
     /// Surfaces deleted, and the decoder's cache slots evicted, after the last delivered
     /// snapshot; the next one names them, each once.
     var deletedGraphicsSurfaceIDs: Set<UInt16> = []

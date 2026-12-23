@@ -313,6 +313,26 @@ public struct RDPGraphicsWindowMapping: Encodable, Equatable, Sendable {
     }
 }
 
+/// A video update's place in the stream of the surface the server sent it for. The decoder has a
+/// stream for each surface it holds, and can go on with one from another surface: a copy takes a
+/// staging surface's updates to its destination.
+struct RDPVideoUpdate: Equatable, Sendable {
+    /// Counts the updates for all surfaces.
+    var number: Int
+    /// The update before it for the same surface, whose picture it refers to unless it is a keyframe.
+    var previousNumber: Int?
+    /// Whether it starts a stream; left false for a surface that shows, whose video the decoder gets
+    /// whatever it is.
+    var isKeyframe = false
+    /// Whether the decoder can decode it on the surface of its snapshot, after what it got there before.
+    var isDecodable = true
+
+    /// Whether a stream whose last update is `number` goes on with this one.
+    func continuesStream(after number: Int?) -> Bool {
+        isKeyframe || previousNumber != nil && previousNumber == number
+    }
+}
+
 public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     public var frameID: UInt32?
     public var surfaceID: UInt16
@@ -377,6 +397,8 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// The whole surface in its own coordinates, however little of it this update or its mapping
     /// covers; nil when the session did not make the snapshot.
     var wholeSurfaceRect: RDPFrameRect?
+    /// Where this is among the video updates of the RDPGFX session, nil for anything else.
+    var videoUpdate: RDPVideoUpdate?
     /// The surface this video was sent for, when copies brought it here from one the decoder
     /// does not hold.
     var stagingSurfaceID: UInt16?

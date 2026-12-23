@@ -76,6 +76,8 @@ struct ShownSession {
     var pictures: [ShownPicture] = []
     /// Why updates did not decode.
     var failures: [String] = []
+    /// Whether the session asked for a keyframe, or found no layout to ask with.
+    var asksForKeyframe = false
 }
 
 /// Runs a session whose server sends `frames`, RDPGFX frames 1 and on of these PDUs each, and
@@ -105,13 +107,17 @@ func show(_ frames: [[Data]], outsideFrames: Set<Int> = [], readsPixels: Bool = 
             : KRdpCapture.startFrame(id: id) + messages + KRdpCapture.endFrame(id: id))
     }
     let frameCount = frames.count - outsideFrames.count
-    let run = try KRdpCapture.run(prefix: 39, appending: packets, frameCaptureLimit: frameCount, onGraphicsFrame: { frame in
+    let displayControl = try displayControlPackets()
+    let run = try KRdpCapture.run(prefix: 39, appending: [displayControl.channel, displayControl.caps] + packets, frameCaptureLimit: frameCount, onGraphicsFrame: { frame in
         shown.withLock { $0.snapshots.append(frame) }
         try queue.submitAndWait(frame, receivedAt: Date(), shouldContinue: { true }).requirePresented()
     })
     #expect(run.report.status == "success")
     #expect(run.report.rdpGraphicsFrameAcknowledgeCount == frameCount)
-    return shown.value
+    var session = shown.value
+    session.asksForKeyframe = run.report.rdpKeyframeRequestCount != nil
+        || run.report.warnings.contains { $0.code == "keyframe-request-skipped" }
+    return session
 }
 
 /// PDUs of any length on the graphics channel, in as many packets as they need.
@@ -150,6 +156,12 @@ func graphicsPackets(_ messages: Data) -> [Data] {
 extension RDPGFXSurfaceCompositor {
     func apply(_ message: Data) throws {
         try process(graphicsHeader(message), clearCodec: RDPClearCodecDecoder())
+    }
+
+    /// Video as a session notes it when it arrives.
+    func noteVideo(_ frame: RDPGraphicsFrameSnapshot) {
+        var frame = frame
+        #expect(receiveVideo(&frame))
     }
 }
 
