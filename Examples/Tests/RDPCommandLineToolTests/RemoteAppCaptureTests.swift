@@ -42,7 +42,7 @@ private func shownWindow(_ id: UInt32, x: Int32 = 0, y: Int32 = 0, width: UInt32
     window.showState = .normal
     window.origin = RDPRemoteAppPoint(x: x, y: y)
     window.size = RDPRemoteAppSize(width: width, height: height)
-    window.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: Int32(width), bottom: Int32(height))]
+    window.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: Int32(clamping: width), bottom: Int32(clamping: height))]
     return window
 }
 
@@ -106,8 +106,8 @@ private func uncorrectedContext() -> CIContext {
     CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
 }
 
-/// A window half off the desktop, with a visible region of two parts, keeps its size and is clear
-/// where it does not show.
+/// A window half off the desktop, with a visible region of two parts: the picture is its part on
+/// the desktop, clear where it does not show.
 @Test func remoteAppCaptureCutsAWindowOutOfTheDesktop() throws {
     let desktop = try #require(try RDPCommandLineImage.image(of: presentation(width: 12, height: 8), in: uncorrectedContext()))
     var window = shownWindow(7, x: -2, y: 3)
@@ -119,10 +119,19 @@ private func uncorrectedContext() -> CIContext {
     let image = try #require(RemoteAppCapture.image(of: window, cutFrom: desktop, monitors: []))
     let clear: [UInt8] = [0, 0, 0, 0]
     #expect(try pixels(of: image) == [
-        [clear, clear, [0, 30, 0, 255], [10, 30, 0, 255]],
-        [clear, clear, [0, 40, 0, 255], [10, 40, 0, 255]],
-        [clear, clear, clear, [10, 50, 0, 255]],
-        [clear, clear, clear, [10, 60, 0, 255]],
+        [[0, 30, 0, 255], [10, 30, 0, 255]],
+        [[0, 40, 0, 255], [10, 40, 0, 255]],
+        [clear, [10, 50, 0, 255]],
+        [clear, [10, 60, 0, 255]],
+    ])
+
+    // Past the bottom and the right as well, at whatever size the server names.
+    var huge = shownWindow(8, x: 10, y: 6, width: .max, height: .max)
+    huge.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: .max, bottom: .max)]
+    let corner = try #require(RemoteAppCapture.image(of: huge, cutFrom: desktop, monitors: []))
+    #expect(try pixels(of: corner) == [
+        [[100, 60, 0, 255], [110, 60, 0, 255]],
+        [[100, 70, 0, 255], [110, 70, 0, 255]],
     ])
 
     window.origin.x = 12
@@ -148,12 +157,46 @@ private func uncorrectedContext() -> CIContext {
     try capture.record(presentation(width: 4, height: 4, windowID: 1, blue: 200))
     try capture.record(presentation(width: 4, height: 4, windowID: 9, blue: 100))
 
-    let captures = capture.captures(in: uncorrectedContext())
+    let captures = capture.captures(in: uncorrectedContext()).pictures
     #expect(captures.map(\.window.id) == [1, 2])
     #expect(captures.map(\.source) == [.ownPicture, .desktopPicture])
     #expect(try pixels(of: captures[0].image)[0][0] == [0, 0, 200, 255])
     #expect(try pixels(of: captures[1].image)[0][0] == [10, 10, 0, 255])
     #expect(capture.desktopImage(in: uncorrectedContext())?.width == 12)
+}
+
+/// Where windows have pictures of their own the desktop's holds none of them, so a window whose
+/// picture has not come has none: neither its part of the desktop nor what a window before it with
+/// the same ID left.
+@Test func remoteAppCaptureNamesTheWindowsWithoutAPicture() throws {
+    let capture = RemoteAppCapture()
+    try capture.record(presentation(width: 12, height: 8))
+    capture.record(.windowCreated(shownWindow(1)))
+    try capture.record(presentation(width: 4, height: 4, windowID: 1, blue: 200))
+    #expect(capture.captures(in: uncorrectedContext()).windowsWithoutOne.isEmpty)
+
+    capture.record(isEnhanced: true)
+    capture.record(.windowDeleted(id: 1))
+    capture.record(.windowCreated(shownWindow(1)))
+    capture.record(.windowCreated(shownWindow(2)))
+    try capture.record(presentation(width: 4, height: 4, windowID: 2, blue: 100))
+    let captures = capture.captures(in: uncorrectedContext())
+    #expect(captures.pictures.map(\.window.id) == [2])
+    #expect(captures.windowsWithoutOne.map(\.id) == [1])
+}
+
+/// A window the server cloaks is one the user does not see.
+@Test func remoteAppCaptureLeavesCloakedWindowsOut() {
+    let capture = RemoteAppCapture()
+    var cloaked = shownWindow(1)
+    cloaked.isCloaked = true
+    capture.record(.windowCreated(cloaked))
+    #expect(capture.shownWindows.isEmpty)
+    #expect(capture.captures(in: uncorrectedContext()).windowsWithoutOne.isEmpty)
+
+    cloaked.isCloaked = false
+    capture.record(.windowUpdated(cloaked))
+    #expect(capture.shownWindows.map(\.id) == [1])
 }
 
 @Test func remoteAppCaptureClosesADialogBeforeItsOwner() {
@@ -191,11 +234,11 @@ private func uncorrectedContext() -> CIContext {
 /// What the server names a window goes neither into a path nor unescaped to the terminal.
 @Test func remoteAppCaptureQuotesWhatTheServerSays() {
     var window = shownWindow(0x1F, x: -5, y: 7)
-    window.title = "../\u{1B}[2J\"x\"\n"
+    window.title = "../\u{1B}[2J\"x\"\n\u{9B}2J\u{9D}\u{202E}fdp.\u{2066}\u{2028}\\é"
 
     #expect(window.pictureFileName == "window-1f.png")
     #expect(RDPRemoteAppEvent.windowCreated(window).summary
-        == #"window created: 0x1f "../\u{1B}[2J\"x\"\n" normal at -5,7 size 4x4 style 0x0/0x0"#)
+        == #"window created: 0x1f "../\u{1B}[2J\"x\"\u{A}\u{9B}2J\u{9D}\u{202E}fdp.\u{2066}\u{2028}\\é" normal at -5,7 size 4x4 style 0x0/0x0"#)
     #expect(RDPRemoteAppEvent.launchCompleted(RDPRemoteAppLaunchResult(program: "a", code: .fileNotFound, systemError: 2)).summary
         == #"launch of "a": RAIL_EXEC_E_FILE_NOT_FOUND, system error 2"#)
     #expect(RDPRemoteAppEvent.windowOrderChanged([2, 1]).summary == "windows from front to back: 0x2 0x1")

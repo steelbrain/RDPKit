@@ -66,20 +66,6 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
         return contentRect(ofDesktopRect: desktopRect)
     }
 
-    /// The part of the desktop's picture the window is in, for a view that crops the picture to it;
-    /// nil when no pixel of the window lies on the desktop.
-    public var sourceRect: RDPFrameRect? {
-        shownDesktopRect.map {
-            RDPFrameRect(left: UInt16($0.minX), top: UInt16($0.minY), right: UInt16($0.maxX), bottom: UInt16($0.maxY))
-        }
-    }
-
-    /// Where the view draws ``sourceRect``: ``contentRect``, or less of it for a window partly off
-    /// the desktop. Empty when the window lies off it.
-    public var sourceContentRect: CGRect {
-        shownDesktopRect.map(contentRect(ofDesktopRect:)) ?? .zero
-    }
-
     /// The parts of ``contentRect`` where the desktop's picture shows the window. In the rest it
     /// shows what covers the window on the server, or the window lies off the desktop.
     public var visibleContentRects: [CGRect] {

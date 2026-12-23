@@ -26,6 +26,8 @@ final class RemoteAppCapture: @unchecked Sendable {
     private var windowPictures: [UInt64: RDPDecodedFramePresentation] = [:]
     private var desktopPicture: RDPDecodedFramePresentation?
     private var remoteAppSession: RDPRemoteAppSession?
+    /// Whether each window has pictures of its own, and the desktop's shows none of them.
+    private var isEnhanced = false
     private var endReport: RDPConnectionReport?
 
     /// The windows the server shows, in the order of their IDs.
@@ -43,7 +45,12 @@ final class RemoteAppCapture: @unchecked Sendable {
     }
 
     func ready(_ session: RDPRemoteAppSession) {
+        record(isEnhanced: session.isEnhanced)
         update { remoteAppSession = session }
+    }
+
+    func record(isEnhanced: Bool) {
+        update { self.isEnhanced = isEnhanced }
     }
 
     func ended(_ report: RDPConnectionReport) {
@@ -108,30 +115,27 @@ final class RemoteAppCapture: @unchecked Sendable {
         return windows.filter { owners.contains($0.id) == false }
     }
 
-    /// The picture of each window shown that has one: its own, or its part of the desktop's.
-    func captures(in context: CIContext) -> [RemoteAppWindowCapture] {
-        // The desktop's picture holds no windows when each has its own.
+    /// The picture of each window shown that has one, its own or its part of the desktop's, and the
+    /// windows shown that have none.
+    func captures(in context: CIContext) -> (pictures: [RemoteAppWindowCapture], windowsWithoutOne: [RDPRemoteAppWindow]) {
         let (windows, pictures, desktop) = condition.withLock {
-            (
-                Self.shownWindows(in: windowsByID),
-                windowPictures,
-                remoteAppSession?.isEnhanced == true ? nil : desktopPicture
-            )
+            (Self.shownWindows(in: windowsByID), windowPictures, isEnhanced ? nil : desktopPicture)
         }
         let desktopImage = desktop.flatMap { RDPCommandLineImage.image(of: $0, in: context) }
-        return windows.compactMap { window in
-            if let picture = pictures[UInt64(window.id)] {
-                return RDPCommandLineImage.image(of: picture, in: context).map {
-                    RemoteAppWindowCapture(window: window, source: .ownPicture, image: $0)
-                }
-            }
-            guard let desktop, let desktopImage else {
-                return nil
-            }
-            return Self.image(of: window, cutFrom: desktopImage, monitors: desktop.frame.monitors).map {
-                RemoteAppWindowCapture(window: window, source: .desktopPicture, image: $0)
+        var captures: [RemoteAppWindowCapture] = []
+        var windowsWithoutOne: [RDPRemoteAppWindow] = []
+        for window in windows {
+            if let picture = pictures[UInt64(window.id)], let image = RDPCommandLineImage.image(of: picture, in: context) {
+                captures.append(RemoteAppWindowCapture(window: window, source: .ownPicture, image: image))
+            } else if let desktop, let desktopImage,
+                      let image = Self.image(of: window, cutFrom: desktopImage, monitors: desktop.frame.monitors)
+            {
+                captures.append(RemoteAppWindowCapture(window: window, source: .desktopPicture, image: image))
+            } else {
+                windowsWithoutOne.append(window)
             }
         }
+        return (captures, windowsWithoutOne)
     }
 
     /// The desktop's picture, which shows what a server without windows waits for, such as a logon.
@@ -139,8 +143,8 @@ final class RemoteAppCapture: @unchecked Sendable {
         condition.withLock { desktopPicture }.flatMap { RDPCommandLineImage.image(of: $0, in: context) }
     }
 
-    /// `window`'s part of the desktop's picture at the window's size, transparent where it does not
-    /// show; nil when none of it does.
+    /// The part of the desktop's picture `window` covers, transparent where the window does not show;
+    /// nil when none of it does. It is no larger than the desktop, whatever size the server names.
     static func image(
         of window: RDPRemoteAppWindow,
         cutFrom desktop: CGImage,
@@ -154,18 +158,17 @@ final class RemoteAppCapture: @unchecked Sendable {
             bounds: CGRect(origin: .zero, size: size),
             coordinateOrigin: .bottomLeft
         )
-        guard let sourceRect = viewport.sourceRect,
+        let place = CGRect(
+            origin: CGPoint(x: Int(viewport.windowOrigin.x), y: Int(viewport.windowOrigin.y)),
+            size: size
+        )
+        let part = place.intersection(CGRect(x: 0, y: 0, width: desktop.width, height: desktop.height))
+        guard part.width > 0, part.height > 0,
               viewport.visibleContentRects.isEmpty == false,
-              let part = desktop.cropping(to: CGRect(
-                  x: Int(sourceRect.left),
-                  y: Int(sourceRect.top),
-                  width: Int(sourceRect.width),
-                  height: Int(sourceRect.height)
-              )),
               let context = CGContext(
                   data: nil,
-                  width: Int(window.size.width),
-                  height: Int(window.size.height),
+                  width: Int(part.width),
+                  height: Int(part.height),
                   bitsPerComponent: 8,
                   bytesPerRow: 0,
                   space: desktop.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB(),
@@ -174,8 +177,10 @@ final class RemoteAppCapture: @unchecked Sendable {
         else {
             return nil
         }
+        // The viewport counts from the window's bottom-left corner, the bitmap from the part's.
+        context.translateBy(x: place.minX - part.minX, y: part.maxY - place.maxY)
         context.clip(to: viewport.visibleContentRects)
-        context.draw(part, in: viewport.sourceContentRect)
+        context.draw(desktop, in: viewport.desktopContentRect)
         return context.makeImage()
     }
 
@@ -197,11 +202,10 @@ final class RemoteAppCapture: @unchecked Sendable {
 }
 
 extension RDPRemoteAppWindow {
-    /// One line for the tool's output. The server's text is quoted, with its control characters
-    /// escaped.
+    /// One line for the tool's output, with the server's text in ``quoted(_:)``.
     var summary: String {
         let owner = ownerID.map { " owner \(hexID($0))" } ?? ""
-        return "\(hexID(id)) \(String(reflecting: title)) \(showState) at \(origin.x),\(origin.y) "
+        return "\(hexID(id)) \(quoted(title)) \(showState) at \(origin.x),\(origin.y) "
             + "size \(size.width)x\(size.height) style \(hexID(style))/\(hexID(extendedStyle))\(owner)"
     }
 
@@ -216,7 +220,7 @@ extension RDPRemoteAppEvent {
     var summary: String {
         switch self {
         case let .launchCompleted(result):
-            "launch of \(String(reflecting: result.program)): \(result.code), system error \(result.systemError)"
+            "launch of \(quoted(result.program)): \(result.code), system error \(result.systemError)"
         case let .windowCreated(window):
             "window created: \(window.summary)"
         case let .windowUpdated(window):
@@ -224,13 +228,13 @@ extension RDPRemoteAppEvent {
         case let .windowDeleted(id):
             "window deleted: \(hexID(id))"
         case let .notificationIconCreated(icon):
-            "notification icon created: \(hexID(icon.id.windowID))/\(icon.id.iconID) \(String(reflecting: icon.toolTip))"
+            "notification icon created: \(hexID(icon.id.windowID))/\(icon.id.iconID) \(quoted(icon.toolTip))"
         case let .notificationIconUpdated(icon):
-            "notification icon updated: \(hexID(icon.id.windowID))/\(icon.id.iconID) \(String(reflecting: icon.toolTip))"
+            "notification icon updated: \(hexID(icon.id.windowID))/\(icon.id.iconID) \(quoted(icon.toolTip))"
         case let .notificationIconDeleted(id):
             "notification icon deleted: \(hexID(id.windowID))/\(id.iconID)"
         case let .notificationShown(notification):
-            "notification: \(String(reflecting: notification.title)) \(String(reflecting: notification.text))"
+            "notification: \(quoted(notification.title)) \(quoted(notification.text))"
         case let .windowOrderChanged(ids):
             "windows from front to back: \(ids.map(hexID).joined(separator: " "))"
         case let .activeWindowChanged(id):
@@ -240,6 +244,21 @@ extension RDPRemoteAppEvent {
             String(describing: self)
         }
     }
+}
+
+/// The server's `text` in quotes, with whatever could change how a terminal shows the line escaped:
+/// control characters, among them the one-character CSI and OSC, and invisible ones, such as
+/// those that reverse the direction of text.
+func quoted(_ text: String) -> String {
+    let escaped = text.unicodeScalars.map { scalar in
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator:
+            "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+        default:
+            scalar == "\"" || scalar == "\\" ? "\\" + String(scalar) : String(scalar)
+        }
+    }
+    return "\"" + escaped.joined() + "\""
 }
 
 private func hexID(_ value: UInt32) -> String {

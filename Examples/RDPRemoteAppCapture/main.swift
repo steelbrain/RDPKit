@@ -6,14 +6,14 @@ import RDPKit
 private enum RemoteAppCaptureError: Error, CustomStringConvertible {
     case connectionFailed(String)
     case noWindow(String)
-    case noPicture
+    case noPicture(windowCount: Int)
 
     var description: String {
         switch self {
         case let .connectionFailed(message), let .noWindow(message):
             message
-        case .noPicture:
-            "the server showed a window but sent no picture of it"
+        case let .noPicture(windowCount):
+            "no picture of \(windowCount == 1 ? "a window" : "\(windowCount) windows") the server shows"
         }
     }
 }
@@ -122,18 +122,22 @@ private enum RemoteAppCaptureTool {
         }
         _ = capture.wait(seconds: TimeInterval(options.settleSeconds)) { _ in false }
         let captures = capture.captures(in: context)
-        for captured in captures {
+        for captured in captures.pictures {
             let url = directory.appendingPathComponent(captured.window.pictureFileName)
             try RDPCommandLineImage.writePNG(captured.image, to: url)
             print("wrote \(url.path) (\(captured.image.width)x\(captured.image.height), \(captured.source.rawValue)): \(captured.window.summary)")
         }
-        guard captures.isEmpty == false else {
-            throw RemoteAppCaptureError.noPicture
+        for window in captures.windowsWithoutOne {
+            print("no picture: \(window.summary)")
+        }
+        guard captures.windowsWithoutOne.isEmpty else {
+            throw RemoteAppCaptureError.noPicture(windowCount: captures.windowsWithoutOne.count)
         }
     }
 
-    /// Closes the program's windows as their close buttons do, again each second until none is left:
-    /// a window with a dialog open closes only after the dialog did.
+    /// Closes the session's windows as their close buttons do, again each second until none is left:
+    /// a window with a dialog open closes only after the dialog did. The server does not say which
+    /// program a window is of, so those of a session joined close too.
     private static func closeWindows(of capture: RemoteAppCapture) {
         guard let session = capture.session, capture.shownWindows.isEmpty == false else {
             return
@@ -163,8 +167,12 @@ private enum RemoteAppCaptureTool {
 
         Starts a program as a RemoteApp and prints what the server says of its windows.
         --settle-seconds after the first window shows, writes each window's picture as
-        window-<id>.png, closes the windows and ends the session. Where the server sends only
-        the desktop's picture, a window's picture shows what covers the window there.
+        window-<id>.png, closes the windows and ends the session. Exits with 1 when a window
+        has no picture. Where the server sends only the desktop's picture, a window's picture
+        is the part of it on the desktop, and shows what covers the window there.
+
+        It closes every window the session has. When the user's session was still open on the
+        server, those are also the ones of programs already running in it.
         """)
     }
 }
