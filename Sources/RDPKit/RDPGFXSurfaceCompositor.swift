@@ -679,7 +679,7 @@ final class RDPGFXSurfaceCompositor {
 
     /// A redraw of each surface the decoder holds that was mapped elsewhere since the last call,
     /// however often, as its pixels may not change with the mapping: a new target size for its
-    /// window is one. And of each that `redrawForgottenPicture` found. The caller maps them.
+    /// window is one. And of each that `redrawForgottenPictures` found. The caller maps them.
     func takeRedrawFrames(frameID: UInt32?) -> [RDPGraphicsFrameSnapshot] {
         defer {
             redrawnSurfaceIDs = []
@@ -694,10 +694,12 @@ final class RDPGFXSurfaceCompositor {
         }
     }
 
-    /// Notes that the app was told the window is gone.
-    func forgetPicture(ofWindow windowID: UInt64) {
-        if let index = surfaces.values.firstIndex(where: { $0.windowMapping?.windowID == windowID }) {
-            surfaces.values[index].isPictureForgotten = true
+    /// Notes that the app was told these windows are gone.
+    func forgetPictures(ofWindows windowIDs: Set<UInt64>) {
+        for index in surfaces.values.indices {
+            if let windowID = surfaces.values[index].windowMapping?.windowID, windowIDs.contains(windowID) {
+                surfaces.values[index].isPictureForgotten = true
+            }
         }
     }
 
@@ -707,16 +709,14 @@ final class RDPGFXSurfaceCompositor {
         surfaces[surfaceID]?.isPictureForgotten = !isShown
     }
 
-    /// Has `takeRedrawFrames` name a window's surface if its picture is forgotten; returns
-    /// whether it is.
-    func redrawForgottenPicture(ofWindow windowID: UInt64) -> Bool {
-        guard let (surfaceID, surface) = surfaces.first(where: { $0.value.windowMapping?.windowID == windowID }),
-              surface.isPictureForgotten
-        else {
-            return false
+    /// Has `takeRedrawFrames` name the surfaces of these windows whose picture is forgotten; returns
+    /// whether there are any.
+    func redrawForgottenPictures(ofWindows windowIDs: Set<UInt64>) -> Bool {
+        let forgotten = surfaces.filter { _, surface in
+            surface.isPictureForgotten && surface.windowMapping.map { windowIDs.contains($0.windowID) } == true
         }
-        redrawnSurfaceIDs.insert(surfaceID)
-        return true
+        redrawnSurfaceIDs.formUnion(forgotten.keys)
+        return !forgotten.isEmpty
     }
 
     private func makeFrame(frameID: UInt32?, surface: Surface) -> RDPGraphicsFrameSnapshot? {

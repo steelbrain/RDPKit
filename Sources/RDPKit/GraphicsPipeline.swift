@@ -55,6 +55,9 @@ extension RDPClientConnection {
             recordGraphicsUpdatePacket(packet)
         }
 
+        // Shows the surfaces mapped between frames once, for all of them: a server can map
+        // thousands in one message, and showing any goes over every surface there is.
+        var isMappedOutsideFrame = false
         for (index, message) in messages.enumerated() where !sessionEnded {
             // A cancelled session stops between PDUs, not only at the next receive: a debug
             // build can take seconds over one message.
@@ -67,11 +70,16 @@ extension RDPClientConnection {
             guard let compositor = graphicsCompositor else {
                 continue
             }
+            if isMappedOutsideFrame, message.commandID == RDPGFXCommandID.startFrame {
+                isMappedOutsideFrame = false
+                try showRedrawnSurfaces()
+            }
             var endedFrameID: UInt32?
-            var isMappedOutsideFrame = false
             do {
                 endedFrameID = try processGraphicsMessage(message, compositor: compositor)
-                isMappedOutsideFrame = message.mapsSurface && graphicsFrameTracker.activeFrameID == nil
+                if message.mapsSurface, graphicsFrameTracker.activeFrameID == nil {
+                    isMappedOutsideFrame = true
+                }
             } catch {
                 // A decode cancelling stopped is no decode error.
                 try callbacks.throwIfCancelledWithoutPolling()
@@ -86,9 +94,10 @@ extension RDPClientConnection {
             }
             if let endedFrameID {
                 try finishGraphicsFrame(endedFrameID)
-            } else if isMappedOutsideFrame {
-                try showRedrawnSurfaces()
             }
+        }
+        if isMappedOutsideFrame, !sessionEnded {
+            try showRedrawnSurfaces()
         }
     }
 
@@ -431,8 +440,9 @@ extension RDPClientConnection {
     /// Server 2025 can list and draw the windows, delete them as it changes desktops, and list
     /// them again seconds later on the same surfaces, which it draws no more (observed live).
     /// Within an RDPGFX frame, the frame's end shows them, with all it draws.
-    func showForgottenPicture(ofWindow windowID: UInt32) throws {
-        guard graphicsCompositor?.redrawForgottenPicture(ofWindow: UInt64(windowID)) == true,
+    func showForgottenPictures(ofWindows windowIDs: Set<UInt64>) throws {
+        guard !windowIDs.isEmpty,
+              graphicsCompositor?.redrawForgottenPictures(ofWindows: windowIDs) == true,
               graphicsFrameTracker.activeFrameID == nil
         else {
             return

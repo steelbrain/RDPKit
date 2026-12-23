@@ -238,6 +238,7 @@ extension RDPClientConnection {
         case let .cloak(windowID, isCloaked):
             try deliverRemoteApp(remoteApp?.model.setCloaked(isCloaked, window: windowID))
         case let .zOrderMarker(windowID):
+            graphicsCompositor?.forgetPictures(ofWindows: [UInt64(windowID)])
             try deliverRemoteApp(remoteApp?.model.setMarkerWindow(windowID))
         case let .applicationID(windowID, applicationID, processID, processImageName):
             try deliverRemoteApp(remoteApp?.model.setApplication(
@@ -503,6 +504,10 @@ extension RDPClientConnection {
         }
         // Where the server says a window went is to come after the move that sent it there.
         try deliverPendingRemoteAppMoves()
+        // The windows there are anew once the update is done, and all it deleted before that. What
+        // becomes of their pictures is seen to then, as it goes over all the surfaces there are.
+        var createdWindowIDs: Set<UInt64> = []
+        var deletedWindowIDs: Set<UInt64> = []
         do {
             var cursor = ByteCursor(data)
             if isSlowPath {
@@ -528,6 +533,17 @@ extension RDPClientConnection {
                     // Ahead of any move by which the app answers this order.
                     remoteApp?.session?.repeatMove(move)
                 }
+                for event in events ?? [] {
+                    switch event {
+                    case let .windowCreated(window):
+                        createdWindowIDs.insert(UInt64(window.id))
+                    case let .windowDeleted(id):
+                        createdWindowIDs.remove(UInt64(id))
+                        deletedWindowIDs.insert(UInt64(id))
+                    default:
+                        break
+                    }
+                }
                 try deliverRemoteApp(events)
                 if move != nil {
                     try deliverPendingRemoteAppMoves()
@@ -536,6 +552,10 @@ extension RDPClientConnection {
         } catch let error as RDPDecodeError {
             recordRemoteAppWarning("dropped the rest of an Orders update: \(error)")
         }
+        if !deletedWindowIDs.isEmpty {
+            graphicsCompositor?.forgetPictures(ofWindows: deletedWindowIDs)
+        }
+        try showForgottenPictures(ofWindows: createdWindowIDs)
     }
 
     private func deliverRemoteApp(_ events: [RDPRemoteAppEvent]?) throws {
@@ -546,10 +566,6 @@ extension RDPClientConnection {
         for event in events ?? [] {
             callbacks.onRemoteAppEvent?(event)
             switch event {
-            case let .windowCreated(window):
-                try showForgottenPicture(ofWindow: window.id)
-            case let .windowDeleted(id):
-                graphicsCompositor?.forgetPicture(ofWindow: UInt64(id))
             case let .desktopMonitoringChanged(isMonitored):
                 remoteApp?.refusalStart = nil
                 if !isMonitored {

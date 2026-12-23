@@ -185,7 +185,7 @@ private func mapToWindow(surface: UInt16, window: UInt64) -> Data {
     try harness.list(6, 7, 5)
     #expect(harness.takeLog() == [
         "deleted 5", "deleted 6", "deleted 7",
-        "created 6", "picture 6", "created 7", "created 5", "picture 5",
+        "created 6", "created 7", "created 5", "picture 5", "picture 6",
     ])
     #expect(harness.pixel(ofWindow: 5) == green)
     #expect(try #require(harness.pixel(ofWindow: 6)).prefix(3).allSatisfy { abs(Int($0) - 100) <= 4 })
@@ -196,7 +196,7 @@ private func mapToWindow(surface: UInt16, window: UInt64) -> Data {
     // Once more, and for one window alone.
     try harness.deleteAll()
     try harness.list(5, 6)
-    #expect(harness.takeLog().suffix(4) == ["created 5", "picture 5", "created 6", "picture 6"])
+    #expect(harness.takeLog().suffix(4) == ["created 5", "created 6", "picture 5", "picture 6"])
     try harness.delete(6)
     try harness.list(6)
     #expect(harness.takeLog() == ["deleted 6", "created 6", "picture 6"])
@@ -205,6 +205,33 @@ private func mapToWindow(surface: UInt16, window: UInt64) -> Data {
     try harness.frame(RDPKitTests.video(2, video[1]))
     #expect(harness.takeLog() == ["picture 6"])
     #expect(try #require(harness.pixel(ofWindow: 6)).prefix(3).allSatisfy { abs(Int($0) - 200) <= 4 })
+}
+
+/// Surfaces mapped by one message between frames show together, once it is done, as each time goes
+/// over all the surfaces there are. Before a frame that follows in the message they show by
+/// themselves.
+@Test func surfacesMappedByOneMessageBetweenFramesShowAtOnce() throws {
+    let harness = try PictureHarness()
+    try harness.list(5, 6, 7)
+    try harness.graphics(createSurface(1, width: 64, height: 64), createSurface(2, width: 64, height: 64))
+    try harness.frame(fill(1, green), fill(2, green))
+    _ = harness.takeLog()
+
+    try harness.graphics(
+        mapToWindow(surface: 1, window: 7),
+        mapToWindow(surface: 1, window: 5),
+        mapToWindow(surface: 2, window: 6)
+    )
+    #expect(harness.takeLog().sorted() == ["picture 5", "picture 6"])
+
+    try harness.graphics(
+        mapToWindow(surface: 1, window: 7),
+        KRdpCapture.startFrame(id: 9),
+        fill(2, green),
+        KRdpCapture.endFrame(id: 9)
+    )
+    #expect(harness.takeLog() == ["picture 7", "picture 6"])
+    #expect(harness.frameIDs.suffix(2) == [nil, 9])
 }
 
 /// However a new window's order, mapping and drawing come, the app gets one picture of it.
@@ -392,5 +419,5 @@ func aWindowListedAgainWithinAFrameShowsAtItsEnd(drawn: String) throws {
     #expect(throws: RDPConnectionError.self) {
         try harness.list(5, 6)
     }
-    #expect(harness.takeLog() == ["created 5", "picture 5", "created 6"])
+    #expect(harness.takeLog() == ["created 5", "created 6"])
 }
