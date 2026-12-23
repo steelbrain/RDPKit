@@ -146,8 +146,13 @@ public final class RDPRemoteAppWindowsController {
     /// How long the picture of a window the server has not listed is kept: one can come before its
     /// window, but Windows sends pictures as large as the desktop of windows it never lists.
     static let timeForWindow: Duration = .seconds(2)
-    /// The windows such pictures are of.
-    private var awaitedWindowIDs: Set<UInt64> = []
+    /// The windows such pictures are of, and what drops the picture of each.
+    private var awaitedWindows: [UInt64: RDPRemoteAppTimer] = [:]
+    /// How much the pictures of windows the server has not listed can take: as much as all that the
+    /// graphics channel's surfaces can, so only a server that means harm gets there.
+    static let unlistedPictureByteLimit = 1 << 30
+    /// The windows such pictures are of, the one whose picture came last at the end.
+    private var unlistedWindowIDs: [UInt64] = []
     /// Whether the server has listed all the windows it had as the session began. Until then more of
     /// them can come, however long that takes.
     private var hasListedWindows = false
@@ -272,8 +277,9 @@ public final class RDPRemoteAppWindowsController {
         let oldLayout = completeLayout
         let id = presentation.frame.windowMapping?.windowID
         latestFrames[id] = presentation
-        if let id {
+        if let id, !isListed(id) {
             keepOnlyIfListed(id)
+            limitUnlistedPictures(latest: id)
         }
         for presenter in presenters.values {
             presenter.present(presentation)
@@ -288,17 +294,31 @@ public final class RDPRemoteAppWindowsController {
     }
 
     private func keepOnlyIfListed(_ id: UInt64) {
-        guard hasListedWindows, !isListed(id), awaitedWindowIDs.insert(id).inserted else {
+        guard hasListedWindows, awaitedWindows[id] == nil else {
             return
         }
-        mac.after(Self.timeForWindow) { [weak self] in
+        awaitedWindows[id] = mac.after(Self.timeForWindow) { [weak self] in
             guard let self else {
                 return
             }
-            awaitedWindowIDs.remove(id)
+            awaitedWindows[id] = nil
             if !isListed(id) {
                 latestFrames[id] = nil
             }
+        }
+    }
+
+    private func limitUnlistedPictures(latest id: UInt64) {
+        unlistedWindowIDs.removeAll { $0 == id || latestFrames[$0] == nil || isListed($0) }
+        unlistedWindowIDs.append(id)
+        func byteCount(_ id: UInt64) -> Int {
+            latestFrames[id].map { CVPixelBufferGetDataSize($0.imageBuffer) } ?? 0
+        }
+        var total = unlistedWindowIDs.reduce(0) { $0 + byteCount($1) }
+        while total > Self.unlistedPictureByteLimit, unlistedWindowIDs.count > 1 {
+            let oldest = unlistedWindowIDs.removeFirst()
+            total -= byteCount(oldest)
+            latestFrames[oldest] = nil
         }
     }
 
@@ -315,6 +335,8 @@ public final class RDPRemoteAppWindowsController {
         inputSession = nil
         layout = nil
         latestFrames = [:]
+        awaitedWindows.values.forEach { $0.cancel() }
+        awaitedWindows = [:]
         hasListedWindows = false
         arrangement = RDPRemoteAppWindowArrangement(untitledWindowTitle: untitledWindowTitle)
         hasShownWindow = false

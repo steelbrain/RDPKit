@@ -160,7 +160,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
     }
 
     /// Takes over what the server says of the window, or a new layout. Returns whether the window can
-    /// show pictures from now on, and is to be handed the latest ones.
+    /// show pictures from now on, or others than before, and is to be handed the latest ones.
     func update(
         _ remoteWindow: RDPRemoteAppWindow,
         as presentation: RDPRemoteAppWindowPresentation,
@@ -200,6 +200,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
             return false
         }
         let isFirst = inputView.pointMapping == nil
+        let oldPictureID = videoView.remoteAppWindowID
         videoView.showRemoteAppWindow(viewport, isEnhanced: isEnhanced, cornerRadius: presentation.cornerRadius)
         inputView.pointMapping = viewport
         if !hasPicture {
@@ -210,7 +211,8 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         if isFirst {
             waitForPicture()
         }
-        return isFirst
+        // Whether the window has pictures of its own is known only once the session is attached.
+        return isFirst || videoView.remoteAppWindowID != oldPictureID
     }
 
     /// Shows a picture of the window, among those of the desktop and of all windows.

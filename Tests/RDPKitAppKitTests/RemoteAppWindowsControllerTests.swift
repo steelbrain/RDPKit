@@ -137,6 +137,61 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
     #expect(Set(windows.latestFrames.keys) == [nil, 1, 4])
 }
 
+/// Until the server has listed its windows any picture can be of one to come, which is no reason to
+/// run out of memory for a server that never does.
+@MainActor
+@Test func picturesOfUnlistedWindowsTakeLimitedMemory() throws {
+    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad", on: RemoteAppMacStandIn())
+    defer { windows.reset() }
+    windows.handle(.synchronizationBegan)
+    windows.handle(.windowCreated(remoteWindow(1, "Listed \(UUID())")))
+    // A little more than a fifth of the limit each, though all are the same one.
+    var picture = try picture(width: 8_192, height: 6_600)
+    // The listed window's, and those of five others; a new one makes window 2 the last but one.
+    let ids: [UInt64] = [1, 2, 3, 4, 5, 2, 6]
+    for id in ids {
+        picture.frame.windowMapping = RDPGraphicsWindowMapping(windowID: id, width: 8_192, height: 6_600)
+        windows.present(picture)
+    }
+    #expect(Set(windows.latestFrames.keys) == [1, 2, 4, 5, 6])
+}
+
+/// The time a picture is kept for its window is over with the session.
+@MainActor
+@Test func aSessionKeepsPicturesThatTheOneBeforeItWouldDrop() throws {
+    let mac = RemoteAppMacStandIn()
+    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad", on: mac)
+    defer { windows.reset() }
+    windows.handle(.synchronizationCompleted)
+    windows.present(try picture(windowID: 7))
+    mac.pass(.seconds(1))
+    windows.reset()
+
+    windows.handle(.synchronizationBegan)
+    windows.present(try picture(windowID: 7))
+    mac.pass(.seconds(1))
+    #expect(windows.latestFrames.keys.contains(7))
+}
+
+/// Before `attach(_:)` nothing says that the windows have pictures of their own.
+@MainActor
+@Test func aPictureThatCameBeforeTheSessionShowsWithIt() throws {
+    let mac = RemoteAppMacStandIn()
+    let windows = RDPRemoteAppWindowsController(untitledWindowTitle: "Notepad", on: mac)
+    defer { windows.reset() }
+    windows.updateLayout(RDPServerLayout(
+        monitors: [],
+        graphicsResetCount: 1,
+        graphicsOutputRect: RDPFrameRect(left: 0, top: 0, right: 1_024, bottom: 768)
+    ))
+    windows.handle(.windowCreated(remoteWindow(1, "Early \(UUID())")))
+    windows.presenters[1]?.window.alphaValue = 0
+    windows.present(try picture(windowID: 1))
+    #expect(windows.presenters[1]?.hasPicture == false)
+    windows.attach(RemoteAppServerStandIn())
+    #expect(windows.presenters[1]?.hasPicture == true)
+}
+
 @MainActor
 @Test func inputSettingsReachTheWindowsBeforeAndAfterThem() throws {
     _ = NSApplication.shared
