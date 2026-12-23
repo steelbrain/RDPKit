@@ -422,11 +422,7 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     let other = RDPRemoteApp(program: "||Other")
     // The other one started before or after the refusal.
     for isOtherFirst in [true, false] {
-        // However long the server took to answer the first of the two.
-        let harness = try RemoteAppHarness(
-            configure: { $0.timeoutSeconds = 0 },
-            onReady: { session in _ = try? session.launch(other) }
-        )
+        let harness = try RemoteAppHarness(onReady: { session in _ = try? session.launch(other) })
         try harness.receive(handshake)
         #expect(try harness.sentOrderTypes() == startOrderTypes + [0x01, 0x01])
         try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
@@ -447,6 +443,22 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     try harness.receiveLaunchResult(3)
     let error = #expect(throws: RDPConnectionError.self) { try harness.receiveLaunchResult(5, program: "||Other") }
     #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .notInAllowlist)))
+}
+
+/// A server that took its time to answer the first of two launches has as long for the second.
+@Test func lateRefusalWaitsForTheAnswerToTheOtherLaunch() throws {
+    let other = RDPRemoteApp(program: "||Other")
+    let harness = try RemoteAppHarness(
+        configure: { $0.timeoutSeconds = 1 },
+        onReady: { session in _ = try? session.launch(other) }
+    )
+    try harness.receive(handshake)
+    try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
+    Thread.sleep(forTimeInterval: 1.01)
+    try harness.receiveLaunchResult(3)
+    #expect(harness.wait != nil)
+    try harness.receiveLaunchResult(0, program: "||Other")
+    #expect(harness.wait == nil)
 }
 
 @Test func refusedProgramEndsASessionWhoseOtherLaunchIsNeverAnswered() throws {
