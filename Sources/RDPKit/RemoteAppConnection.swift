@@ -76,7 +76,8 @@ struct RDPRemoteAppConnectionState {
     /// Whether the server is xrdp, which counts places from the desktop's top left rather than from
     /// the primary monitor's: ``RDPClientConnection/updateRemoteAppPrimaryPlace()``.
     var countsFromDesktopCorner = false
-    /// Whether the server has had a window or notification icon to see in this connection.
+    /// Whether the server has had a window or notification icon to see on the desktop it is at. One
+    /// that has gone since still counts: the user closed it, and is not to get it back.
     var hasShownSomething = false
     /// When the server first refused the launch for the desktop it was at, on this desktop.
     var refusalStart: NIODeadline?
@@ -498,8 +499,14 @@ extension RDPClientConnection {
         for event in events ?? [] {
             callbacks.onRemoteAppEvent?(event)
             switch event {
-            case .desktopMonitoringChanged:
+            case let .desktopMonitoringChanged(isMonitored):
                 remoteApp?.refusalStart = nil
+                if !isMonitored {
+                    // The server lists all its windows again once it is back at this desktop. Just
+                    // before it leaves, Windows Server 2025 can show a window of its shell for a
+                    // moment, untitled and 1265x4 at the top edge (observed live).
+                    remoteApp?.hasShownSomething = false
+                }
                 try launchIfDue()
                 if case .failed = remoteApp?.launch {
                     remoteApp?.deadline = .now() + .seconds(Int64(configuration.timeoutSeconds))

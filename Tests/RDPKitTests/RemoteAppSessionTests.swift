@@ -422,7 +422,11 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     let other = RDPRemoteApp(program: "||Other")
     // The other one started before or after the refusal.
     for isOtherFirst in [true, false] {
-        let harness = try RemoteAppHarness(onReady: { session in _ = try? session.launch(other) })
+        // However long the server took to answer the first of the two.
+        let harness = try RemoteAppHarness(
+            configure: { $0.timeoutSeconds = 0 },
+            onReady: { session in _ = try? session.launch(other) }
+        )
         try harness.receive(handshake)
         #expect(try harness.sentOrderTypes() == startOrderTypes + [0x01, 0x01])
         try harness.receiveOrders(synchronizationBegan, synchronizationCompleted)
@@ -544,6 +548,8 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
     try early.receiveOrders(desktopNotMonitored)
     try early.receive(handshake)
     try early.receiveOrders(desktopMonitored)
+    try early.receiveOrders(synchronizationBegan, shownWindow, synchronizationCompleted)
+    #expect(early.wait == nil)
     #expect(try early.sentOrderTypes() == startOrderTypes)
 
     // Synchronized without a window, and then at the secure desktop: what was there says nothing
@@ -558,6 +564,26 @@ private func reconnectingHarness(configure: (inout RDPConnectionConfiguration) -
     // The server starts over, and has not said yet which windows there are.
     try empty.receiveOrders(synchronizationBegan)
     #expect(try #require(empty.wait) > .seconds(5))
+}
+
+/// As Windows Server 2025 did in a session without a program: its shell showed a window for a moment
+/// before the server left the desktop, and did not have it when the server was back.
+@Test func windowGoneWithTheDesktopIsNoneToJoin() throws {
+    let harness = try RemoteAppHarness(configure: { $0.remoteAppLaunchCondition = .ifNoWindowIsOpen })
+    try harness.receive(handshake)
+    try harness.receiveOrders([synchronizationBegan] + windowsServerWindows + [synchronizationCompleted])
+    try harness.receiveOrders(
+        "2e 14 00 10 04 00 11 74 01 01 00 05 f1 04 00 00 04 00 00 00",
+        "2e 0c 00 10 00 00 01 74 01 01 00 00",
+        desktopNotMonitored
+    )
+    #expect(harness.wait == nil)
+    try harness.receiveOrders(desktopMonitored)
+    try harness.receiveOrders([synchronizationBegan] + windowsServerWindows + [synchronizationCompleted])
+    #expect(try harness.sentOrderTypes() == startOrderTypes)
+    #expect(try #require(harness.wait) < .seconds(3))
+    try harness.passDeadline()
+    #expect(try harness.sentOrderTypes() == [0x01])
 }
 
 @Test func reconnectRefusedForItsDesktopWaitsForItsWindowsAgain() throws {
@@ -825,7 +851,8 @@ func xrdpsPlacesFollowItsMonitors(source: String) throws {
             var payload = Data()
             payload.appendLittleEndianUInt32(layout.desktopWidth)
             payload.appendLittleEndianUInt32(layout.desktopHeight)
-            payload += monitorDefinitions(layout)
+            // One monitor need not be listed.
+            payload += layout.monitors.count == 1 ? Data(count: 4) : monitorDefinitions(layout)
             payload += Data(count: 332 - payload.count)
             let message = graphicsMessage(commandID: RDPGFXCommandID.resetGraphics, payload: payload)
             try connection.handleGraphicsMessage(hexData("e0 04") + message, packet: Data())
@@ -864,7 +891,7 @@ func xrdpsPlacesFollowItsMonitors(source: String) throws {
         try harness.discardOutput()
     }
 
-    // To one monitor, which nothing has to list.
+    // To one monitor.
     try layOut(.singlePrimary(width: 1_280, height: 800))
     #expect(harness.takeEvents().places == [.init(x: 1_010, y: 810), .init(x: 800, y: 0)])
     try layOut(.singlePrimary(width: 1_440, height: 900))
