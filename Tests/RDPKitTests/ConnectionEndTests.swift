@@ -348,6 +348,53 @@ func aWebSocketCloseFrameWithAnErrorCodeIsReportedLost(
     }
 }
 
+/// What the server or its gateway says to end the connection, each before it closes its socket.
+enum CloseAnnouncement: CaseIterable, Sendable {
+    case closeNotify
+    case closeFrame
+    case errorCloseFrame
+}
+
+/// A send that fails while a gateway takes its time to close the connection leaves it to the next
+/// receive to report how the session ended, as one does after the close.
+@Test(arguments: CloseAnnouncement.allCases)
+func aSendThatFailsAsTheConnectionClosesLeavesTheReasonToTheReceive(announcement: CloseAnnouncement) throws {
+    let connection = try EstablishedConnection(route: .webSocket)
+    defer { connection.shutDown() }
+    let server = connection.server
+    let release = DispatchSemaphore(value: 0)
+    server.eventLoop.execute {
+        do {
+            let tunnel = try server.pipeline.syncOperations.context(handlerType: TestServerWebSocketTunnelBridge.self)
+            switch announcement {
+            case .closeNotify:
+                try endServerTLS(server)
+            case .closeFrame, .errorCloseFrame:
+                let code = ByteBuffer(integer: UInt16(announcement == .closeFrame ? 1000 : 1011))
+                tunnel.writeAndFlush(NIOAny(WebSocketFrame(fin: true, opcode: .connectionClose, data: code)), promise: nil)
+            }
+        } catch {
+            Issue.record(error)
+        }
+        // Before the server answers the client's own close.
+        release.wait()
+    }
+    defer { release.signal() }
+    let channel = connection.transport.channel
+    let deadline = Date(timeIntervalSinceNow: 10)
+    while try !channel.eventLoop.submit({
+        try channel.pipeline.syncOperations.handler(type: RDPTransportReader.self).isEnding
+    }).wait(), Date() < deadline {
+        usleep(1000)
+    }
+
+    try connection.transport.send(message)
+
+    let error = connection.end().error
+    #expect(isClose(error) == (announcement != .errorCloseFrame), "\(String(describing: error))")
+    #expect(error is RDPWebSocketCloseError == (announcement == .errorCloseFrame))
+}
+
 /// A server that closes halfway through a message did not end the session normally.
 @Test func liveSessionClosedHalfwayThroughAMessageFails() throws {
     let run = try KRdpCapture.run(frameCaptureLimit: nil, onTrailingClientPacket: { channel, packet in

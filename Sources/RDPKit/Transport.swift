@@ -178,6 +178,10 @@ final class RDPTransportReader: ChannelDuplexHandler, RemovableChannelHandler {
     private var waiter: EventLoopPromise<Data>?
     private var handshake: EventLoopPromise<Void>?
     private(set) var failure: Error?
+    /// Whether the connection ended or is about to: a gateway can take a while to close it.
+    var isEnding: Bool {
+        failure != nil || isCloseAnnounced
+    }
     /// Whether the connection ended, or for now stands, partway through a message.
     private(set) var hasPartialMessage = false
     private var isTLSEstablished = false
@@ -861,10 +865,10 @@ final class RDPTransport {
             if let rejection = serverRejection() {
                 throw rejection
             }
-            // The server closed the connection: receiving reports how, after the
-            // messages it sent first, such as a Set Error Info and its Disconnect
+            // The connection closed, or is closing: receiving reports how, after the
+            // messages the server sent first, such as a Set Error Info and its Disconnect
             // Provider Ultimatum (gnome-remote-desktop ends sessions with those).
-            guard channel.isActive else {
+            guard channel.isActive, !isEnding else {
                 return
             }
             throw RDPConnectionError.send(connectionErrorDescription(error))
@@ -878,6 +882,11 @@ final class RDPTransport {
         let reader = reader
         let failure = (try? channel.eventLoop.submit { reader.value.failure }.wait()) ?? nil
         return failure is RDPCredSSPError || failure is RDPConnectionError ? failure : nil
+    }
+
+    private var isEnding: Bool {
+        let reader = reader
+        return (try? channel.eventLoop.submit { reader.value.isEnding }.wait()) ?? true
     }
 
     /// Switches how inbound bytes are split; bytes already buffered are
