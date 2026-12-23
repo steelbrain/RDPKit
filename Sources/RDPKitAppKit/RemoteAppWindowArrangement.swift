@@ -45,8 +45,12 @@ struct RDPRemoteAppWindowArrangement {
 
     /// The windows the server was told to minimize a moment ago.
     private var minimizeRequests: Set<UInt32> = []
-    /// The windows it hid for that, which are minimized to the user.
+    /// The windows it hid that are minimized to the user.
     private var hiddenAsMinimized: Set<UInt32> = []
+    /// The windows it hid a moment ago, which may yet turn out to be minimized.
+    private var leaving: Set<UInt32> = []
+    /// The windows the user has seen, on the screen or in the Dock.
+    private var seen: Set<UInt32> = []
     /// `RDPRemoteAppSession.roundsCorners`.
     var roundsCorners = false
 
@@ -63,6 +67,8 @@ struct RDPRemoteAppWindowArrangement {
             windows[id] = nil
             minimizeRequests.remove(id)
             hiddenAsMinimized.remove(id)
+            leaving.remove(id)
+            seen.remove(id)
         case let .windowOrderChanged(order):
             self.order = order
             isOrderOutdated = false
@@ -87,7 +93,7 @@ struct RDPRemoteAppWindowArrangement {
     }
 
     private func isShown(_ window: RDPRemoteAppWindow) -> Bool {
-        (window.showState != .hidden || hiddenAsMinimized.contains(window.id))
+        (window.showState != .hidden || hiddenAsMinimized.contains(window.id) || leaving.contains(window.id))
             && !window.isCloaked && window.size.width > 0 && window.size.height > 0
     }
 
@@ -103,21 +109,55 @@ struct RDPRemoteAppWindowArrangement {
         minimizeRequests.remove(id)
     }
 
-    /// xrdp 0.10.1 answers a request to minimize a window by saying that it is hidden, 12 ms later,
-    /// and one to restore it by saying that it is there again. So does Windows Server 2025 for a
-    /// program that goes to the notification area when it is minimized (both observed live). Taken at
-    /// their word they would leave the user nothing to bring the window back by, as notification icons
-    /// are not shown, and the program running unseen.
+    /// The window is on the screen or in the Dock.
+    mutating func windowCameIn(_ id: UInt32) {
+        seen.insert(id)
+    }
+
+    /// How long a window the server hides stays for the server to say that it is minimized. One that
+    /// closes is deleted by then, and gone at once.
+    static let timeToLeave: Duration = .milliseconds(250)
+
+    /// Whether the window goes `timeToLeave` from now, `windowLeft(_:)`.
+    func isLeaving(_ id: UInt32) -> Bool {
+        leaving.contains(id)
+    }
+
+    mutating func windowLeft(_ id: UInt32) {
+        leaving.remove(id)
+    }
+
+    /// Some windows are hidden as they are minimized. Gone from the Mac they would leave the user
+    /// nothing to bring them back by, as notification icons are not shown, and the program running
+    /// unseen.
+    ///
+    /// - xrdp 0.10.1 answers a request to minimize a window by saying that it is hidden, 12 ms later,
+    ///   and one to restore it by saying that it is there again (observed live).
+    /// - A program on Windows can go to the notification area when it is minimized, also by the button
+    ///   in its own title bar. Windows Server 2025 says that its window is hidden, and puts it where
+    ///   it has the minimized ones, before that or up to 80 ms after it (observed live). A window that
+    ///   goes there as it is closed keeps its place.
     private mutating func followMinimizing(to window: RDPRemoteAppWindow) {
-        guard let before = windows[window.id], before.showState != window.showState else {
+        let id = window.id
+        let before = windows[id]?.showState
+        let wasRequested = before != window.showState && minimizeRequests.remove(id) != nil
+        guard window.showState == .hidden else {
+            hiddenAsMinimized.remove(id)
+            leaving.remove(id)
             return
         }
-        let wasRequested = minimizeRequests.remove(window.id) != nil
-        if window.showState != .hidden {
-            hiddenAsMinimized.remove(window.id)
-        } else if wasRequested, before.showState != .minimized {
-            hiddenAsMinimized.insert(window.id)
+        if wasRequested && before != .minimized || seen.contains(id) && isAtMinimizedPlace(window) {
+            hiddenAsMinimized.insert(id)
+            leaving.remove(id)
+        } else if before == .normal || before == .maximized, seen.contains(id), window.style & WindowStyle.minimizable != 0, parentID(of: window) == nil {
+            leaving.insert(id)
         }
+    }
+
+    /// Whether the window is where Windows puts the minimized ones, but for a border: at
+    /// -32,000, -32,000 times the desktop's scale. No monitor is that far out.
+    private func isAtMinimizedPlace(_ window: RDPRemoteAppWindow) -> Bool {
+        window.origin.x < -30_000 && window.origin.y < -30_000
     }
 
     private func presentation(of window: RDPRemoteAppWindow) -> RDPRemoteAppWindowPresentation {
@@ -591,6 +631,7 @@ private enum WindowStyle {
     static let disabled: UInt32 = 0x0800_0000
     static let systemMenu: UInt32 = 0x0008_0000
     static let resizable: UInt32 = 0x0004_0000
+    static let minimizable: UInt32 = 0x0002_0000
     static let toolWindow: UInt32 = 0x0000_0080
     static let noActivate: UInt32 = 0x0800_0000
 }

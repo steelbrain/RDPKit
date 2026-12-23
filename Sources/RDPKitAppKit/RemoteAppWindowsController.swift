@@ -247,6 +247,11 @@ public final class RDPRemoteAppWindowsController {
             latestFrames = latestFrames.filter { id, _ in id.map(isListed) ?? true }
         case .windowOrderChanged, .activeWindowChanged:
             needsOrdering = true
+        case let .windowUpdated(window) where arrangement.isLeaving(window.id):
+            mac.after(RDPRemoteAppWindowArrangement.timeToLeave) { [weak self] in
+                self?.arrangement.windowLeft(window.id)
+                self?.refresh()
+            }
         default:
             break
         }
@@ -535,6 +540,7 @@ public final class RDPRemoteAppWindowsController {
             let parent = isParentOnScreen(of: id) ? parentWindow(of: id) : nil
             if !presenter.isIn {
                 presenter.show(in: parent)
+                arrangement.windowCameIn(id)
                 needsOrdering = true
             } else if let parent, presenter.isOnScreen, presenter.window.parent == nil {
                 parent.addChildWindow(presenter.window, ordered: .above)

@@ -304,7 +304,8 @@ Minimize and Zoom in the app's menus go to the server, so a program can still
 ask about unsaved changes, and focus, order, minimizing and moving follow
 whichever side changed them. A window that hides as it is minimized, as all of
 xrdp's do and those of programs that go to Windows' notification area, stays in
-the Dock, as notification icons are not shown.
+the Dock, as notification icons are not shown. One that hides as it is closed
+goes, though its program runs on.
 
 The app's delegate has two answers to give. The Dock icon brings back minimized
 windows, and an app that quits with its last window must not while a session
@@ -417,7 +418,9 @@ controller goes by.
   hears of these calls too, so tell the server only what the user did
   (`perform(.restore, onWindow:)` or `.minimize`). A window that turns `.hidden`
   in answer to `.minimize` is minimized to the user, and `.restore` brings it
-  back: all of xrdp's are so.
+  back: all of xrdp's are so. On Windows so is a hidden one at the place of the
+  minimized ones, -32,000, -32,000 times the desktop's scale, whoever minimized
+  it. The place can come up to 80 ms after `.hidden`.
 - **Focus and order.** Input goes to the server's desktop, where another window may
   lie in front. When the user turns to a window, call `setActive(true, window:)`,
   and order the app's windows as `activeWindowChanged` and `windowOrderChanged` say.
