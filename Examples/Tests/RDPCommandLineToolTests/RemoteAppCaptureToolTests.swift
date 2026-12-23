@@ -261,13 +261,17 @@ private func pictureNames(of body: (URL) async throws -> Void) async throws -> [
     #expect(server.errors == [#"the server refused the launch of "app": RAIL_EXEC_E_FILE_NOT_FOUND, system error 2"#])
 }
 
-/// Windows refuses launches while it gets ready for them.
+/// Windows refuses launches while it gets ready for them. The refusal of one says nothing of the
+/// next, whose window takes a moment.
 @Test func remoteAppCaptureToolLaunchesAgainWhenTheServerWasNotReady() async throws {
     let server = RemoteAppServer { server in
         if server.launches.count < 3 {
             server.say(.launchCompleted(RDPRemoteAppLaunchResult(program: "app", code: .hookNotLoaded)))
         } else {
-            server.open(window(1))
+            Thread.detachNewThread {
+                Thread.sleep(forTimeInterval: 0.3)
+                server.open(window(1))
+            }
         }
     }
     _ = try await pictureNames { directory in
@@ -395,6 +399,30 @@ private final class Errors: @unchecked Sendable {
     #expect(names == ["window-1.png"])
     #expect(server.conditions == [.never])
     #expect(server.closings == [1])
+}
+
+/// The windows known before a launch the server refused stay known, though it lists none of them
+/// before the next: Windows can have left its desktop in between.
+@Test func remoteAppCaptureToolRemembersTheWindowsOfAnEarlierList() async throws {
+    let earlier = window(1, title: "report.txt")
+    let server = RemoteAppServer(onConnected: { $0.list([earlier]) }, onLaunch: { server in
+        if server.launches.count == 1 {
+            server.say(.launchCompleted(RDPRemoteAppLaunchResult(program: "app", code: .sessionLocked)))
+            server.say(.windowDeleted(id: 1), .desktopMonitoringChanged(isMonitored: false))
+            server.list([])
+        } else {
+            server.open(earlier)
+            server.open(window(0x10))
+        }
+    })
+    let names = try await pictureNames { directory in
+        #expect(await server.run(savingTo: directory) == 0)
+    }
+
+    #expect(server.launches.count == 2)
+    #expect(names == ["window-10.png"])
+    #expect(server.closings == [0x10])
+    #expect(server.lines.last == "closed the program's windows; 1 there before stay open")
 }
 
 /// xrdp starts its side of RemoteApp only for a launch, so a program without windows goes first and
