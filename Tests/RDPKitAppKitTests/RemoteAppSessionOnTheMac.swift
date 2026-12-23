@@ -16,6 +16,7 @@ let hasScreen = CGMainDisplayID() != kCGNullDirectDisplay
 final class RemoteAppMacStandIn: RDPRemoteAppMac {
     var isActive = true
     var isHidden = false
+    var screens = NSScreen.screens
     private(set) var keyWindow: NSWindow?
     private(set) var currentEvent: NSEvent?
     /// The windows on their way into the Dock or out of it.

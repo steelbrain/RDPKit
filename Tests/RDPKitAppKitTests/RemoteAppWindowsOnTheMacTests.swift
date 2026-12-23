@@ -1148,8 +1148,10 @@ struct RemoteAppWindowsOnTheMac {
 
 /// A frame clock's test counts the screen changes posted, by this one too: they run in turn.
 extension FramePresentationClockPublishingTests {
-    /// The screen the windows show on, before it changed its size.
+    /// The screen the windows show on, before it changed its size, or another one.
     private final class SmallerScreen: NSScreen {
+        var number = CGMainDisplayID()
+
         override var visibleFrame: NSRect {
             NSRect(x: 0, y: 0, width: 1_000, height: 700)
         }
@@ -1159,7 +1161,7 @@ extension FramePresentationClockPublishingTests {
         }
 
         override var deviceDescription: [NSDeviceDescriptionKey: Any] {
-            [NSDeviceDescriptionKey("NSScreenNumber"): NSNumber(value: CGMainDisplayID())]
+            [NSDeviceDescriptionKey("NSScreenNumber"): NSNumber(value: number)]
         }
     }
 
@@ -1181,6 +1183,30 @@ extension FramePresentationClockPublishingTests {
         #expect(desktop != first)
         screenChanges()
         #expect(asked.count == 1)
+    }
+
+    /// An external display goes away as it sleeps, and is a screen again when it wakes.
+    @Test(.enabled(if: hasScreen)) func theWindowsGoBackToTheirScreenOnceItIsBack() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let external = SmallerScreen()
+        external.number = CGMainDisplayID() &+ 1
+        var asked: [RDPDisplayRequest] = []
+        session.windows.onDisplayChange = { asked.append($0) }
+        func screensChange(to screens: [NSScreen]) {
+            session.mac.screens = screens
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        }
+        let screens = NSScreen.screens
+        let desktop = session.windows.show(on: external)
+        screensChange(to: screens + [external])
+        #expect(asked.isEmpty)
+        screensChange(to: screens)
+        let main = try #require(session.windows.desktop)
+        #expect(main != desktop)
+        screensChange(to: screens + [external])
+        #expect(asked == [main, desktop])
+        #expect(session.windows.desktop == desktop)
     }
 }
 #endif

@@ -10,6 +10,8 @@ protocol RDPRemoteAppMac: AnyObject {
     var isActive: Bool { get }
     var isHidden: Bool { get }
     var keyWindow: NSWindow? { get }
+    /// `NSScreen.screens`, the main one first.
+    var screens: [NSScreen] { get }
     /// The event AppKit is at, such as the click that gives a window the keyboard.
     var currentEvent: NSEvent? { get }
     func makeKey(_ window: NSWindow)
@@ -39,6 +41,10 @@ final class RDPRemoteAppAppKit: RDPRemoteAppMac {
 
     var keyWindow: NSWindow? {
         NSApplication.shared.keyWindow
+    }
+
+    var screens: [NSScreen] {
+        NSScreen.screens
     }
 
     var currentEvent: NSEvent? {

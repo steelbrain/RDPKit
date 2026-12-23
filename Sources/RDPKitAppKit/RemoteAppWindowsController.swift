@@ -63,7 +63,7 @@ public final class RDPRemoteAppWindowsController {
     /// `show(on:isAtScreenScale:)` returned, or `onDisplayChange` was called with since.
     public private(set) var desktop: RDPDisplayRequest?
     /// Called when the screen has changed its size or scale, or went away and the windows moved to
-    /// the main one, with the desktop to ask the server for now, through
+    /// the main one, or came back and they with it, with the desktop to ask the server for now, through
     /// `RDPDisplayControlSession.send(_:)`: a window off the server's desktop takes no clicks. That
     /// session can come later than the change: once `onDisplayControlReady` hands it out, compare
     /// `desktop` with what the connection has asked for.
@@ -73,7 +73,8 @@ public final class RDPRemoteAppWindowsController {
 
     /// The app's own window with the desktop's picture and the connection's status, if it has one.
     /// This orders it out while the program's windows show and brings it back in `Phase.desktop`, with
-    /// the keyboard if the session had it. Set it to nil before closing it for good.
+    /// the keyboard if the session had it. Set it to nil before closing it for good. In full screen it
+    /// would leave an empty space behind: insert `.fullScreenNone` in its `collectionBehavior`.
     public weak var sessionWindow: NSWindow?
     /// Whether `sessionWindow` shows beside the program's windows too, as when the user asks for its
     /// controls.
@@ -158,6 +159,7 @@ public final class RDPRemoteAppWindowsController {
     private var hasListedWindows = false
     /// The screen the server's desktop is laid over.
     private var screen = RDPRemoteAppScreen(frame: .zero, pixelsPerPoint: 1)
+    /// The one the app chose. The windows are on the main one while that is gone.
     private var screenNumber: NSNumber?
     private var isAtScreenScale = true
     /// Whether a window came in or the server said its order since `order()`.
@@ -224,6 +226,7 @@ public final class RDPRemoteAppWindowsController {
     @discardableResult
     public func show(on screen: NSScreen, isAtScreenScale: Bool = true) -> RDPDisplayRequest {
         self.isAtScreenScale = isAtScreenScale
+        screenNumber = screen.number
         return layOut(on: screen)
     }
 
@@ -730,7 +733,6 @@ public final class RDPRemoteAppWindowsController {
     // MARK: - Places
 
     private func layOut(on nsScreen: NSScreen) -> RDPDisplayRequest {
-        screenNumber = nsScreen.number
         screen = place(of: nsScreen)
         let desktop = RDPDisplayRequest(pointSize: screen.frame.size, backingScaleFactor: screen.pixelsPerPoint)
         self.desktop = desktop
@@ -745,10 +747,10 @@ public final class RDPRemoteAppWindowsController {
         )
     }
 
-    /// After a change of the Mac's screens: stays on the same one, or goes to the main one once that
-    /// is gone.
+    /// After a change of the Mac's screens: stays on the app's one, or goes to the main one until that
+    /// is back, as an external display is that slept.
     private func followScreen() {
-        let screens = NSScreen.screens
+        let screens = mac.screens
         guard screenNumber != nil,
               let next = screens.first(where: { $0.number == screenNumber }) ?? screens.first,
               place(of: next) != screen
@@ -762,7 +764,7 @@ public final class RDPRemoteAppWindowsController {
     /// moves along with its window, is not the user's to place.
     private func windowMoved(_ id: UInt32, to frame: CGRect) {
         // macOS moves the windows of a screen that goes away: `screen` follows, and they with it.
-        let isOnScreen = NSScreen.screens.contains { place(of: $0) == screen }
+        let isOnScreen = mac.screens.contains { place(of: $0) == screen }
         guard !isArranging, isOnScreen, let server, let window = arrangement.windows[id],
               arrangement.presentations[id]?.isPopup == false
         else {
