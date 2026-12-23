@@ -331,6 +331,13 @@ was connected, not to Microsoft's own client either, which shows it black. The
 controller shows its title on a plain background, over `missingPictureText`,
 which can say how to get one: minimize the window and bring it back.
 
+Windows Server 2025 also sends what lies outside a window's round corners as
+opaque black, and no shadow. The controller clips the corners off, with a radius
+of 8 points, or 4 for tool windows and menus, and none for a maximized window. A
+corner a program keeps square loses a few pixels by that. The windows have the
+Mac's shadow, but for those whose pictures have transparency, as all of Weston's
+do: they bring their own corners and shadow.
+
 #### Windows Of The App's Own
 
 An app that makes the windows itself, or on another platform, starts from the
@@ -371,6 +378,13 @@ controller goes by.
   what is behind it and still takes the mouse. AppKit lists it only with
   `addWindowsItem(_:title:filename:)`. A menu's stays unable to become key, and its
   input view sets `tracksPointerWithoutKeyWindow`.
+- **Corners and shadow.** When `RDPRemoteAppSession.roundsCorners` says so, give
+  `showRemoteAppWindow` a `cornerRadius`, or each window has black corners: 8
+  points, 4 with the extended style WS_EX_TOOLWINDOW, and 0 for a maximized window
+  or a popup window without a frame. It leaves a picture with transparency
+  (`windowMapping.hasAlpha`) alone; turn `hasShadow` off for that one, as it brings
+  its own. For the others call `invalidateShadow()` when the size or the corners
+  change: AppKit keeps the shadow of a window that is not opaque.
 - **Minimizing.** Windows puts a minimized window far off the desktop: miniaturize
   its `NSWindow` in place. Go by changes of `showState` and not by
   `isMiniaturized`, which changes only once the animation is over: Windows can say
@@ -402,9 +416,7 @@ RemoteApp was checked live against Windows Server 2025, against the version of
 Weston in WSL (WSLg), which both send pictures for each window, and against
 xrdp 0.10.1, which sends parts of the desktop's picture. Windows starts only
 programs an administrator has allowed, in `TSAppAllowList` or all of them with
-`fDisabledAllowList`. It sends the pixels outside a window's rounded corners as
-opaque black and no shadow, so an app that wants them round clips them itself;
-Weston sends both with their transparency.
+`fDisabledAllowList`.
 
 ## Features
 

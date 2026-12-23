@@ -206,12 +206,16 @@
   app's window with the desktop's picture while windows show and brings it back at a
   logon screen, a lock or an administrator prompt, follows a change of the screen,
   works without RDPGFX, and tells when the last window has been gone for a while.
+  It clips off the black that Windows Server 2025 sends outside a window's round
+  corners, and gives windows the Mac's shadow, but for those whose pictures have
+  transparency and bring their own.
 - `RDPKitAppKit` shows and controls one RemoteApp window in a view.
   `RDPRemoteAppWindowViewport`, in RDPKit for every platform, maps points to the
   desktop's coordinates for `RDPRemoteInputView.pointMapping` and says where to
   draw the desktop's picture for the window's part of it, and
   `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that part or the
-  window's own pictures. `RDPRemoteAppScreen` turns a window's place on the
+  window's own pictures, with a `cornerRadius` for a server that sends black
+  outside round corners (`RDPRemoteAppSession.roundsCorners`). `RDPRemoteAppScreen` turns a window's place on the
   server into its `NSWindow`'s frame in points and back for
   `RDPRemoteAppSession.moveWindow`, at any scale and with several monitors. The
   frame covers `RDPRemoteAppWindow.frameWithResizeMargins`, the strips outside
