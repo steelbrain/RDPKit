@@ -246,7 +246,7 @@ extension RDPClientConnection {
                 deletedGraphicsSurfaceIDs.insert(surfaceID)
             case let .evictedCacheSlot(slot):
                 evictedGraphicsCacheSlots.insert(slot)
-            case .frame, .resolved, .dropped:
+            case .frame, .resolved:
                 break
             }
         }
@@ -281,7 +281,7 @@ extension RDPClientConnection {
                 deletedGraphicsSurfaceIDs.insert(surfaceID)
             case let .evictedCacheSlot(slot)?:
                 evictedGraphicsCacheSlots.insert(slot)
-            case .frame?, .dropped?, nil:
+            case .frame?, nil:
                 break
             }
         }

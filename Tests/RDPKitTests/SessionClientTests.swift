@@ -690,6 +690,66 @@ func stagedVideoCopiesCarryAtMostAFramesUpdateCountOfAccessUnits(toSurfaces: Boo
     #expect(error?.description == "server sent staged video copies of more than 4096 access units without ending the frame")
 }
 
+private func pendingCopy(of sourceID: UInt16, to surfaceID: UInt16) -> RDPPendingGraphicsUpdate {
+    let rect = RDPFrameRect(left: 0, top: 0, right: 8, bottom: 8)
+    var frame = RDPGraphicsFrameSnapshot(
+        frameID: 1,
+        surfaceID: surfaceID,
+        codecID: 0,
+        codecName: "surface-copy",
+        pixelFormat: RDPGFXPixelFormat.xrgb8888,
+        destinationRect: rect,
+        regionRects: [],
+        encodedVideoData: Data(),
+        contentKind: .surfaceCopy
+    )
+    frame.surfaceCopy = RDPGraphicsSurfaceCopy(
+        source: .surface(sourceID),
+        destination: .surface(surfaceID),
+        blocks: [.init(source: rect, destination: rect)]
+    )
+    return .frame(frame)
+}
+
+/// A frame can copy to a surface, delete it and make it again thousands of times. What each
+/// deletion drops is gone, or it would take gigabytes that no limit counts, and a deletion takes
+/// no longer for what the ones before it dropped.
+@Test func updatesDroppedByDeletionsAreNotKept() {
+    var updates = RDPPendingGraphicsUpdates()
+    let started = threadCPUTime()
+    for _ in 0 ..< 4_000 {
+        for _ in 0 ..< 10 {
+            updates.append(pendingCopy(of: 2, to: 1))
+        }
+        updates.settle(beforeDeleting: 1, held: []) { $0 }
+        updates.append(.deletedSurface(1))
+    }
+    #expect(threadCPUTime() - started < .seconds(3))
+    #expect(updates.count == 4_000)
+    #expect(updates.inWireOrder.count == updates.count)
+}
+
+/// What writes a deleted surface stays for the copies out of it that are left, and no others.
+@Test(arguments: [false, true])
+func updatesOfADeletedSurfaceStayForItsReaders(readerIsDropped: Bool) {
+    var updates = RDPPendingGraphicsUpdates()
+    updates.append(pendingCopy(of: 1, to: 2))
+    updates.append(pendingCopy(of: 2, to: 3))
+    updates.append(pendingCopy(of: 1, to: 2))
+    if readerIsDropped {
+        updates.settle(beforeDeleting: 3, held: []) { $0 }
+        #expect(updates.count == 2)
+    }
+    updates.settle(beforeDeleting: 2, held: []) { $0 }
+    #expect(updates.inWireOrder.map(\.writtenSurfaceID) == (readerIsDropped ? [] : [2, 3]))
+    #expect(updates.count == updates.inWireOrder.count)
+
+    // A surface made under the same ID has only its own.
+    updates.append(pendingCopy(of: 1, to: 2))
+    updates.settle(beforeDeleting: 2, held: []) { $0 }
+    #expect(updates.inWireOrder.map(\.writtenSurfaceID) == (readerIsDropped ? [] : [2, 3]))
+}
+
 /// What a surface's video covers in a frame grows with its updates and the copies that bring it.
 @Test func aSurfacesPendingVideoCoversWhatItsCopiesBring() throws {
     func video(_ number: Int, top: UInt16) -> RDPPendingGraphicsUpdate {

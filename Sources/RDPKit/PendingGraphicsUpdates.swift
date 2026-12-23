@@ -8,14 +8,12 @@ enum RDPPendingGraphicsUpdate {
     case deletedSurface(UInt16)
     /// One of the decoder's cache entries, evicted or refilled without it.
     case evictedCacheSlot(UInt16)
-    /// One for a surface deleted later in the frame that nothing reads.
-    case dropped
 
     var video: RDPGraphicsFrameSnapshot? {
         switch self {
         case let .frame(frame), let .resolved(frame):
             frame.contentKind == .video ? frame : nil
-        case .deletedSurface, .evictedCacheSlot, .dropped:
+        case .deletedSurface, .evictedCacheSlot:
             nil
         }
     }
@@ -33,7 +31,7 @@ enum RDPPendingGraphicsUpdate {
             let copyBlockCount = frame.surfaceCopy?.blocks.count ?? 0
             let copyBlockBytes = copyBlockCount * MemoryLayout<RDPGraphicsSurfaceCopy.Block>.stride
             return bitmapBytes + videoBytes + auxiliaryVideoBytes + regionBytes + copyBlockBytes
-        case .deletedSurface, .evictedCacheSlot, .dropped:
+        case .deletedSurface, .evictedCacheSlot:
             return 0
         }
     }
@@ -57,7 +55,7 @@ enum RDPPendingGraphicsUpdate {
                 return nil
             }
             return surfaceID
-        case .deletedSurface, .evictedCacheSlot, .dropped:
+        case .deletedSurface, .evictedCacheSlot:
             return nil
         }
     }
@@ -70,7 +68,7 @@ enum RDPPendingGraphicsUpdate {
                 return nil
             }
             return surfaceID
-        case .deletedSurface, .evictedCacheSlot, .dropped:
+        case .deletedSurface, .evictedCacheSlot:
             return nil
         }
     }
@@ -87,10 +85,15 @@ struct RDPPendingGraphicsUpdates {
         var stagedIndices: [Int: Int] = [:]
     }
 
-    private(set) var inWireOrder: [RDPPendingGraphicsUpdate] = []
+    /// By their places in wire order. What a deletion drops is gone at once: a frame can draw a
+    /// surface, delete it and make it again any number of times.
+    private var updates: [Int: RDPPendingGraphicsUpdate] = [:]
+    private var nextIndex = 0
+    /// The places of each surface's updates, and of the copies out of it to elsewhere.
+    private var writes: [UInt16: [Int]] = [:]
+    private var reads: [UInt16: Set<Int>] = [:]
     /// Video held from earlier frames for surfaces deleted in this one, which comes before the rest.
     private(set) var settledHeldVideo: [RDPPendingGraphicsUpdate] = []
-    private(set) var count = 0
     /// The video updates the server sent.
     private(set) var videoCount = 0
     private(set) var byteCount = 0
@@ -104,24 +107,35 @@ struct RDPPendingGraphicsUpdates {
     /// The access units the staged copies have carried so far.
     private var stagedUnitCount = 0
 
+    var inWireOrder: [RDPPendingGraphicsUpdate] {
+        (0 ..< nextIndex).compactMap { updates[$0] }
+    }
+
+    var count: Int {
+        updates.count
+    }
+
     mutating func append(_ update: RDPPendingGraphicsUpdate) {
         if let video = update.video, update.isVideo(surfaceID: video.surfaceID) {
-            videoIndices[video.surfaceID, default: []].append(inWireOrder.count)
+            videoIndices[video.surfaceID, default: []].append(nextIndex)
             videoRegions[video.surfaceID] = nil
         }
-        if let surfaceID = update.writtenSurfaceID {
-            stagings[surfaceID] = nil
+        let writtenSurfaceID = update.writtenSurfaceID
+        if let writtenSurfaceID {
+            stagings[writtenSurfaceID] = nil
+            writes[writtenSurfaceID, default: []].append(nextIndex)
         }
-        // What a later copy added to the staged video before this one, this one would read too.
-        if let surfaceID = update.readSurfaceID {
+        if let surfaceID = update.readSurfaceID, surfaceID != writtenSurfaceID {
+            // What a later copy added to the staged video before this one, this one would read too.
             stagings[surfaceID] = nil
+            reads[surfaceID, default: []].insert(nextIndex)
         }
         add(update, 1)
-        inWireOrder.append(update)
+        updates[nextIndex] = update
+        nextIndex += 1
     }
 
     private mutating func add(_ update: RDPPendingGraphicsUpdate, _ sign: Int) {
-        count += sign
         // Staged video shares its bytes with the server's.
         guard update.video?.stagingSurfaceID == nil else {
             return
@@ -139,7 +153,7 @@ struct RDPPendingGraphicsUpdates {
         if let regions = videoRegions[surfaceID] {
             return regions
         }
-        let regions = (videoIndices[surfaceID] ?? []).flatMap { inWireOrder[$0].video?.videoSurfaceRegions ?? [] }.map(RDPGFXRect16.init)
+        let regions = (videoIndices[surfaceID] ?? []).flatMap { updates[$0]?.video?.videoSurfaceRegions ?? [] }.map(RDPGFXRect16.init)
         videoRegions[surfaceID] = regions
         return regions
     }
@@ -171,7 +185,7 @@ struct RDPPendingGraphicsUpdates {
         var staged = RDPStagedVideoCopy(surfaceID: copy.destinationSurfaceID, sourceID: copy.sourceSurfaceID, offset: offset)
         var lastUpdate = update
         for index in indices {
-            guard case let .frame(video) = inWireOrder[index], let place = video.videoUpdate else {
+            guard case let .frame(video)? = updates[index], let place = video.videoUpdate else {
                 return nil
             }
             // Not even a keyframe decodes twice, at another offset or over what was drawn since.
@@ -206,20 +220,20 @@ struct RDPPendingGraphicsUpdates {
             staging = Staging(sourceID: copy.sourceID, offset: copy.offset)
         }
         for unit in copy.units {
-            let stagedIndex = unit.stagedIndex ?? inWireOrder.count
+            let stagedIndex = unit.stagedIndex ?? nextIndex
             var frame = unit.frame
             frame.isPartOfVideo = !unit.isWhole
             if unit.stagedIndex == nil {
                 append(.frame(frame))
                 staging.stagedIndices[unit.index] = stagedIndex
-            } else if case var .frame(first) = inWireOrder[stagedIndex] {
+            } else if case var .frame(first)? = updates[stagedIndex] {
                 first.regionRects = (first.regionRects + frame.regionRects)
                     .boundedVideoRegions(within: first.destinationRect)
                 first.auxiliaryRegionRects = (first.auxiliaryRegionRects + frame.auxiliaryRegionRects)
                     .boundedVideoRegions(within: first.destinationRect)
                 first.isPartOfVideo = first.isPartOfVideo && frame.isPartOfVideo
                 frame = first
-                inWireOrder[stagedIndex] = .frame(first)
+                updates[stagedIndex] = .frame(first)
                 videoRegions[copy.surfaceID] = nil
             }
             partIndices[stagedIndex] = frame.isPartOfVideo ? unit.index : nil
@@ -231,11 +245,11 @@ struct RDPPendingGraphicsUpdates {
     /// that is gone with its surface, it stays noted as a part, which is only slower to show.
     mutating func notePartsOfStagedVideo() {
         for (stagedIndex, index) in partIndices.sorted(by: { $0.key < $1.key }) {
-            guard case var .frame(staged) = inWireOrder[stagedIndex], case let .frame(video) = inWireOrder[index] else {
+            guard case var .frame(staged)? = updates[stagedIndex], case let .frame(video)? = updates[index] else {
                 continue
             }
             staged.isPartOfVideo = video.isPartOfVideo || isPart(staged, of: video)
-            inWireOrder[stagedIndex] = .frame(staged)
+            updates[stagedIndex] = .frame(staged)
         }
     }
 
@@ -248,21 +262,20 @@ struct RDPPendingGraphicsUpdates {
         held: [RDPPendingGraphicsUpdate],
         resolve: (RDPPendingGraphicsUpdate) -> RDPPendingGraphicsUpdate?
     ) {
-        var isReadLater = false
-        for index in inWireOrder.indices.reversed() {
-            let update = inWireOrder[index]
-            if update.writtenSurfaceID == surfaceID {
-                let settled = isReadLater ? resolve(update) : nil
-                add(update, -1)
-                if let settled {
-                    add(settled, 1)
-                }
-                inWireOrder[index] = settled ?? .dropped
-            } else if update.readSurfaceID == surfaceID {
-                isReadLater = true
+        let lastRead = reads.removeValue(forKey: surfaceID)?.max()
+        for index in writes.removeValue(forKey: surfaceID) ?? [] {
+            guard let update = updates.removeValue(forKey: index) else {
+                continue
+            }
+            add(update, -1)
+            if let lastRead, index < lastRead, let settled = resolve(update) {
+                add(settled, 1)
+                updates[index] = settled
+            } else if let sourceID = update.readSurfaceID {
+                reads[sourceID]?.remove(index)
             }
         }
-        if isReadLater {
+        if lastRead != nil {
             settledHeldVideo += held.compactMap(resolve)
         }
         videoIndices[surfaceID] = nil
