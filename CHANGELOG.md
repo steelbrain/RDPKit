@@ -202,9 +202,12 @@
   desktop's coordinates for `RDPRemoteInputView.pointMapping` and says where to
   draw the desktop's picture for the window's part of it, and
   `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that part or the
-  window's own pictures. With `includesResizeMargins` the viewport covers
-  `RDPRemoteAppWindow.frameWithResizeMargins`, the strips outside the window in
-  which Windows has the user drag its edges. Without `showRemoteAppWindow` the
+  window's own pictures. `RDPRemoteAppScreen` turns a window's place on the
+  server into its `NSWindow`'s frame in points and back for
+  `RDPRemoteAppSession.moveWindow`, at any scale and with several monitors. The
+  frame covers `RDPRemoteAppWindow.frameWithResizeMargins`, the strips outside
+  the window in which Windows has the user drag its edges, and the viewport puts
+  the window in it on the screen's own pixels. Without `showRemoteAppWindow` the
   view shows the desktop's pictures only. What it sets can be set alone too:
   `remoteAppWindowID`, `drawsBackground` for the black behind the video, and
   `RDPRemoteDesktopVideoLayout.visibleRects` to show only parts of it.
@@ -220,6 +223,9 @@
 - `Examples/RDPRemoteAppCapture` starts a program as a RemoteApp, prints what
   the server says of its windows, saves each window's picture and closes the
   windows of the session.
+- `RDPPreflight`, `RDPFirstFrameCapture`, `RDPFrameBenchmark` and
+  `RDPRemoteAppCapture` take `--scale <percent>`, how large the server is asked
+  to draw, 100 by default.
 
 ## 0.10.0
 

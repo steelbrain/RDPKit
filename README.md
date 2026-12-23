@@ -281,30 +281,52 @@ The pixels come in one of two ways. In Enhanced RemoteApp mode
 (`RDPRemoteAppSession.isEnhanced`) each window has pictures of its own, with
 their transparency: `windowMapping` on the frame names the window. Otherwise
 the windows are parts of the desktop's picture. On macOS, `RDPKitAppKit`'s
-views show and control one window either way. Give each window an `NSWindow`
-with a video view, a presenter and an input view, hand every presenter every
-frame, and place the window with each event about it, each new layout and
-each new size of the views. Make none for a window that is hidden, cloaked or
+views show and control one window either way.
+
+Connect with the screen's size in pixels and its scale. Without `scaleFactors`
+a server draws at 100 %, which on a Retina screen is half the normal size:
+
+```swift
+let area = nsScreen.visibleFrame
+let scale = nsScreen.backingScaleFactor
+let display = RDPDisplayRequest(pointSize: area.size, backingScaleFactor: scale)
+configuration.desktopWidth = UInt16(display.width)
+configuration.desktopHeight = UInt16(display.height)
+configuration.scaleFactors = display.scaleFactors
+let screen = RDPRemoteAppScreen(frame: area, pixelsPerPoint: scale)
+```
+
+The server counts a window's place in pixels, right of and down from the
+primary monitor's top-left corner. AppKit counts points, up from the bottom of
+the screen with the menu bar. `RDPRemoteAppScreen` converts between the two:
+`frame(of:)` is where the `NSWindow` goes, and `place(of:movedTo:)` what
+`RDPRemoteAppSession.moveWindow` takes once the user has moved or resized it.
+With `visibleFrame` as the desktop, a maximized window stays clear of the menu
+bar and the Dock. xrdp 0.10.1 draws at 100 % whatever it is asked for: use a
+scale of 1 with it. Weston draws at whole multiples only, 150 % as 100 %.
+
+Give each window an `NSWindow` with a video view, a presenter and an input
+view, hand every presenter every frame, and place the window with each event
+about it and each new layout. Make none for a window that is hidden, cloaked or
 without a width or height: Windows announces two helper windows as shown at
 0x0 before any program runs.
 
 ```swift
-// `nsWindow` has isOpaque off, a clear background color, and ignoresMouseEvents
-// set to false, so that it takes the mouse where it is clear.
 func update(
     _ window: RDPRemoteAppWindow,
     isEnhanced: Bool,
     layout: RDPServerLayout,
+    nsWindow: NSWindow,
     videoView: RDPRemoteDesktopVideoView,
     inputView: RDPRemoteInputView
 ) {
-    // `nsWindow` covers `window.frameWithResizeMargins`: a user drags the window's edges in a
-    // strip outside it.
+    // Larger than the window: a user drags its edges in a strip outside it (`resizeMargins`).
+    nsWindow.setFrame(screen.frame(of: window), display: true)
     guard let viewport = RDPRemoteAppWindowViewport(
         window: window,
         layout: layout,
         view: videoView,
-        includesResizeMargins: true
+        screen: screen
     ) else {
         return
     }
@@ -312,6 +334,46 @@ func update(
     inputView.pointMapping = viewport
 }
 ```
+
+The Dock icon, Cmd-Tab and the window lists are the app's job: to macOS, the
+remote windows are windows of the app. A plain `[.borderless]` `NSWindow`
+cannot become key, so it gets no keys, cannot be minimized, and is missing from
+the Window menu. The views need this of it:
+
+```swift
+final class RemoteWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+let nsWindow = RemoteWindow(
+    contentRect: screen.frame(of: window),
+    styleMask: [.borderless, .miniaturizable],
+    backing: .buffered,
+    defer: false
+)
+nsWindow.isReleasedWhenClosed = false
+// What the remote window leaves clear shows what is behind it, and still takes the mouse.
+nsWindow.isOpaque = false
+nsWindow.backgroundColor = .clear
+nsWindow.ignoresMouseEvents = false
+// The views fill the content view, the input view in front and first responder.
+for view in [videoView, presenter.clockView, inputView] as [NSView] {
+    view.frame = nsWindow.contentView!.bounds
+    view.autoresizingMask = [.width, .height]
+    nsWindow.contentView!.addSubview(view)
+}
+nsWindow.makeFirstResponder(inputView)
+if window.hasTaskbarButton {
+    NSApp.addWindowsItem(nsWindow, title: window.title, filename: false)
+}
+```
+
+`hasTaskbarButton` says which windows to list, under their `title`;
+`changeWindowsItem(_:title:filename:)` follows a new one. `ownerID` names the
+window a dialog or menu belongs to, and `smallIcon` and `largeIcon` are the
+window's icons. Leave a menu's window unable to become key, and set its input
+view's `tracksPointerWithoutKeyWindow`.
 
 The layout comes from `RDPLiveSession`, along with the decoded frames. A server
 sends a frame only when something changes, so keep the latest of the desktop
@@ -338,6 +400,22 @@ Input goes to the server's desktop, where another window may lie in front.
 When the user turns to a window, call `setActive(true, window:)` on the
 `RDPRemoteAppSession`, and order the app's windows as `activeWindowChanged` and
 `windowOrderChanged` say.
+
+On a screen of another scale a window keeps its size, resampled by macOS. To
+have it sharp there, ask the server for that scale through Display Control
+(`RDPDisplayControlSession.send(_:)`): with an `RDPDisplayRequest` once all
+windows are on that screen, or an `RDPMonitorLayout` that has a monitor for each
+screen, each at its own scale, which a connection can also start with
+(`monitorLayout`). Each of these monitors has an `RDPRemoteAppScreen`, whose
+`monitorOrigin` is the monitor's `left` and `top`; ask the one most of the
+window is on. On a screen without a monitor a window is off the server's
+desktop, where it cannot be clicked.
+
+Going from 200 % to 100 %, Windows Server 2025 draws a program again if it
+follows its monitor's scale, as Notepad does. It shrinks one that reads the
+scale only as it starts, and goes on reporting the window's old place and size,
+so clicks miss it until the scale is back or the program is started again.
+Several monitors at different scales were not tried live.
 
 While `desktopMonitoringChanged(isMonitored: false)` was the last word, such as
 at a logon screen or a User Account Control prompt, there are no windows, and
@@ -474,7 +552,8 @@ Weston sends both with their transparency.
   macOS on a whole screen pixel and recovers a failed display layer, and
   `RDPFramePresenter`, which paces them to the display's refresh without
   waking an idle main thread
-- Showing and controlling one RemoteApp window: `RDPRemoteAppWindowViewport`
+- Showing and controlling one RemoteApp window: `RDPRemoteAppScreen` says where
+  its `NSWindow` goes at the screen's scale, `RDPRemoteAppWindowViewport`
   maps input to the desktop's coordinates, in the strips around the window that
   resize it too, and places the desktop's picture for the window's part of it,
   `RDPRemoteDesktopVideoView.showRemoteAppWindow` shows that or the window's own
@@ -619,6 +698,9 @@ saves a frame.
 
 `RDPRemoteAppCapture` starts a program as a RemoteApp, prints what the server
 says of its windows, saves a picture of each as a PNG, and closes them.
+
+All of these but `RDPAVDProbe` ask the server to draw at 100 %, or at a Retina
+screen's scale with `--scale 200`.
 
 The included app lets you save connections, store credentials and issued RDP
 client licenses in Keychain, review certificate warnings, control a remote
