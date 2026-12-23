@@ -154,6 +154,15 @@ private func inputView(_ title: String) throws -> RDPRemoteInputView {
         windows.present(picture)
     }
     #expect(Set(windows.latestFrames.keys) == [1, 2, 4, 5, 6])
+
+    // Small ones are limited in number.
+    picture = try RDPKitAppKitTests.picture()
+    for id in 7 ... 1_100 as ClosedRange<UInt64> {
+        picture.frame.windowMapping = RDPGraphicsWindowMapping(windowID: id, width: 16, height: 16)
+        windows.present(picture)
+    }
+    #expect(windows.latestFrames.count == RDPRemoteAppWindowsController.unlistedPictureLimit + 1)
+    #expect(windows.latestFrames.keys.contains(1_100))
 }
 
 /// The time a picture is kept for its window is over with the session.
