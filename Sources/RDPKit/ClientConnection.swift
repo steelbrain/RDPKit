@@ -99,8 +99,7 @@ final class RDPClientConnection {
     var graphicsCompositor: RDPGFXSurfaceCompositor?
     var clearCodec = RDPClearCodecDecoder()
     var graphicsFrameTracker = RDPGFXLogicalFrameTracker()
-    /// The current RDPGFX frame's updates for the decoder, in wire order.
-    var pendingGraphicsUpdates: [RDPPendingGraphicsUpdate] = []
+    var pendingGraphicsUpdates = RDPPendingGraphicsUpdates()
     /// The access units the current frame's staged video copies have carried so far.
     var stagedVideoExpansionCount = 0
     /// Surfaces deleted, and the decoder's cache slots evicted, after the last delivered

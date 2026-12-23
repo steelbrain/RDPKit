@@ -157,7 +157,7 @@ extension RDPClientConnection {
             let copy = try RDPGFXSurfaceToSurfacePDU.parse(from: message)
             let copiesStagedVideo = !compositor.isOnDecoder(surfaceID: copy.sourceSurfaceID)
                 && copy.sourceSurfaceID != copy.destinationSurfaceID
-                && pendingGraphicsUpdates.contains { $0.isVideo(surfaceID: copy.sourceSurfaceID) }
+                && pendingGraphicsUpdates.hasVideo(ofSurface: copy.sourceSurfaceID)
             if copiesStagedVideo {
                 try appendPendingGraphicsUpdate(.stagedVideoCopy(copy))
             }
@@ -196,28 +196,14 @@ extension RDPClientConnection {
         guard !compositor.isOnDecoder(surfaceID: surfaceID) else {
             return
         }
-        let video = pendingVideo(ofSurface: surfaceID)
+        let video = pendingGraphicsUpdates.video(ofSurface: surfaceID)
+        let isStaged = copy.map { isStaged($0, video: video) } == true
         compositor.giveDecoderVideo(
             copiedFrom: surfaceID,
             in: rect,
-            pendingVideo: video + stagedVideo(copiedTo: surfaceID),
-            stagedVideo: copy.map { isStaged($0, video: video) } == true ? video : []
+            stagedRegions: isStaged ? pendingGraphicsUpdates.videoRegions(ofSurface: surfaceID) : [],
+            pendingVideo: video + pendingGraphicsUpdates.stagedVideo(copiedTo: surfaceID)
         )
-    }
-
-    private func pendingVideo(ofSurface surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
-        pendingGraphicsUpdates.filter { $0.isVideo(surfaceID: surfaceID) }.compactMap(\.video)
-    }
-
-    /// The current frame's video that its staged copies so far bring to a surface.
-    private func stagedVideo(copiedTo surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
-        let sourceIDs = Set(pendingGraphicsUpdates.compactMap { update -> UInt16? in
-            guard case let .stagedVideoCopy(copy) = update, copy.destinationSurfaceID == surfaceID else {
-                return nil
-            }
-            return copy.sourceSurfaceID
-        })
-        return sourceIDs.sorted().flatMap(pendingVideo)
     }
 
     /// Whether a staged copy brings the frame's `video` everywhere `copy` puts it: the decoder of
@@ -230,7 +216,7 @@ extension RDPClientConnection {
         else {
             return false
         }
-        for case let .stagedVideoCopy(first) in pendingGraphicsUpdates
+        for case let .stagedVideoCopy(first) in pendingGraphicsUpdates.inWireOrder
             where first.sourceSurfaceID == copy.sourceSurfaceID && first.destinationSurfaceID == copy.destinationSurfaceID
         {
             // All of them so far are at the first one's offset.
@@ -245,18 +231,18 @@ extension RDPClientConnection {
 
     func appendPendingGraphicsUpdate(_ update: RDPPendingGraphicsUpdate) throws {
         if update.video != nil {
-            guard pendingGraphicsUpdates.count(where: { $0.video != nil }) < Self.maximumPendingVideoFrameCount else {
+            guard pendingGraphicsUpdates.videoCount < Self.maximumPendingVideoFrameCount else {
                 throw RDPConnectionError.protocolViolation(
                     "server sent more than \(Self.maximumPendingVideoFrameCount) video updates without ending the frame"
                 )
             }
         }
-        guard pendingGraphicsUpdates.count < Self.maximumPendingGraphicsUpdateCount else {
+        guard pendingGraphicsUpdates.inWireOrder.count < Self.maximumPendingGraphicsUpdateCount else {
             throw RDPConnectionError.protocolViolation(
                 "server sent more than \(Self.maximumPendingGraphicsUpdateCount) updates without ending the frame"
             )
         }
-        let byteCount = pendingGraphicsUpdates.reduce(update.byteCount) { $0 + $1.byteCount }
+        let byteCount = pendingGraphicsUpdates.byteCount + update.byteCount
         let desktopsByteCount = Self.maximumPendingGraphicsDesktopCount * Int(desktopWidth) * Int(desktopHeight) * 4
         let maximumByteCount = min(desktopsByteCount, RDPGFXSurfaceCompositor.maximumSurfaceByteCount)
         guard byteCount <= maximumByteCount else {
@@ -272,33 +258,34 @@ extension RDPClientConnection {
     /// Staged copies to or from it take their video now. The updates writing it that no
     /// later copy reads have nowhere to go; the others are mapped as the surface is now.
     private func settlePendingGraphicsUpdates(beforeDeleting surfaceID: UInt16, compositor: RDPGFXSurfaceCompositor) throws {
-        let updates = try expandingStagedVideoCopies(pendingGraphicsUpdates) {
+        let updates = try expandingStagedVideoCopies(pendingGraphicsUpdates.inWireOrder) {
             $0.sourceSurfaceID == surfaceID || $0.destinationSurfaceID == surfaceID
         }
-        pendingGraphicsUpdates = heldVideo(
+        var settled = heldVideo(
             ofSurfaces: [surfaceID],
             before: updates,
             frameID: graphicsFrameTracker.activeFrameID,
             compositor: compositor
         ) + updates
         var isReadLater = false
-        for index in pendingGraphicsUpdates.indices.reversed() {
-            let update = pendingGraphicsUpdates[index]
+        for index in settled.indices.reversed() {
+            let update = settled[index]
             if update.writes(surfaceID: surfaceID) {
                 if isReadLater, let mapped = mapped(update, compositor: compositor) {
-                    pendingGraphicsUpdates[index] = mapped
+                    settled[index] = mapped
                 } else {
-                    pendingGraphicsUpdates.remove(at: index)
+                    settled.remove(at: index)
                 }
             } else if update.reads(surfaceID: surfaceID) {
                 isReadLater = true
             }
         }
+        pendingGraphicsUpdates = RDPPendingGraphicsUpdates(settled)
     }
 
     /// Drops the queued updates, keeping the deletions and evictions for the next snapshot.
     private func discardPendingGraphicsUpdates() {
-        for update in pendingGraphicsUpdates {
+        for update in pendingGraphicsUpdates.inWireOrder {
             switch update {
             case let .deletedSurface(surfaceID):
                 deletedGraphicsSurfaceIDs.insert(surfaceID)
@@ -308,7 +295,7 @@ extension RDPClientConnection {
                 break
             }
         }
-        pendingGraphicsUpdates = []
+        pendingGraphicsUpdates = RDPPendingGraphicsUpdates()
         stagedVideoExpansionCount = 0
     }
 
@@ -328,7 +315,7 @@ extension RDPClientConnection {
             evictedGraphicsCacheSlots = []
             frames.append(frame)
         }
-        let updates = try expandingStagedVideoCopies(pendingGraphicsUpdates)
+        let updates = try expandingStagedVideoCopies(pendingGraphicsUpdates.inWireOrder)
         let heldVideo = heldVideo(ofSurfaces: compositor.surfaceIDs, before: updates, frameID: frameID, compositor: compositor)
         // Alpha follows the video it is for; `makeFrames` hands out the rest with its colour.
         let alphaUpdates = compositor.takeAlphaFrames(frameID: frameID).map(RDPPendingGraphicsUpdate.frame)
@@ -584,7 +571,7 @@ extension RDPClientConnection {
     /// for a keyframe for a surface that shows now without video too old to be held.
     private func deliverEndedFrame(_ frameID: UInt32?) throws -> Bool {
         let frames = try endedFrameSnapshots(frameID: frameID)
-        pendingGraphicsUpdates = []
+        pendingGraphicsUpdates = RDPPendingGraphicsUpdates()
         stagedVideoExpansionCount = 0
         let isShown = try deliver(frames)
         graphicsCompositor?.takeSurfacesLackingVideo().forEach(videoFrameWasNotPresented)
@@ -857,6 +844,63 @@ enum RDPPendingGraphicsUpdate {
         case .deletedSurface, .evictedCacheSlot:
             false
         }
+    }
+}
+
+/// The current RDPGFX frame's updates for the decoder. A frame can hold thousands of copies, so
+/// what each of them asks about the others is counted once.
+struct RDPPendingGraphicsUpdates {
+    private(set) var inWireOrder: [RDPPendingGraphicsUpdate] = []
+    private(set) var videoCount = 0
+    private(set) var byteCount = 0
+    /// Where the video of each surface is that a staged copy can still take.
+    private var videoIndices: [UInt16: [Int]] = [:]
+    /// The regions of that video, once asked for.
+    private var videoRegions: [UInt16: [RDPGFXRect16]] = [:]
+
+    init(_ updates: [RDPPendingGraphicsUpdate] = []) {
+        updates.forEach { append($0) }
+    }
+
+    mutating func append(_ update: RDPPendingGraphicsUpdate) {
+        if let video = update.video {
+            videoCount += 1
+            if update.isVideo(surfaceID: video.surfaceID) {
+                videoIndices[video.surfaceID, default: []].append(inWireOrder.count)
+                videoRegions[video.surfaceID] = nil
+            }
+        }
+        byteCount += update.byteCount
+        inWireOrder.append(update)
+    }
+
+    func hasVideo(ofSurface surfaceID: UInt16) -> Bool {
+        videoIndices[surfaceID] != nil
+    }
+
+    func video(ofSurface surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
+        videoIndices[surfaceID]?.compactMap { inWireOrder[$0].video } ?? []
+    }
+
+    /// The areas of the surface the video writes.
+    mutating func videoRegions(ofSurface surfaceID: UInt16) -> [RDPGFXRect16] {
+        if let regions = videoRegions[surfaceID] {
+            return regions
+        }
+        let regions = video(ofSurface: surfaceID).flatMap(\.videoSurfaceRegions).map(RDPGFXRect16.init)
+        videoRegions[surfaceID] = regions
+        return regions
+    }
+
+    /// The video that the staged copies so far bring to a surface.
+    func stagedVideo(copiedTo surfaceID: UInt16) -> [RDPGraphicsFrameSnapshot] {
+        let sourceIDs = Set(inWireOrder.compactMap { update -> UInt16? in
+            guard case let .stagedVideoCopy(copy) = update, copy.destinationSurfaceID == surfaceID else {
+                return nil
+            }
+            return copy.sourceSurfaceID
+        })
+        return sourceIDs.sorted().flatMap(video)
     }
 }
 

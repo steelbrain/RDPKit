@@ -746,29 +746,33 @@ final class RDPGFXSurfaceCompositor {
     }
 
     /// Has the decoder hold a surface whose video in `rect` the server copies, if it can decode
-    /// that video: what was held, or `pendingVideo`, the ended frame's so far. Video that
-    /// `stagedVideo` brings to the copy's destination by itself needs no such copy.
+    /// that video: what was held, or `pendingVideo`, the current frame's so far. In
+    /// `stagedRegions` the copy's destination gets the video by itself, so what is copied there
+    /// needs no such copy.
     func giveDecoderVideo(
         copiedFrom surfaceID: UInt16,
         in rect: RDPGFXRect16,
-        pendingVideo: [RDPGraphicsFrameSnapshot],
-        stagedVideo: [RDPGraphicsFrameSnapshot]
+        stagedRegions: [RDPGFXRect16],
+        pendingVideo: @autoclosure () -> [RDPGraphicsFrameSnapshot]
     ) {
-        guard let index = surfaces.index(forKey: surfaceID), !surfaces.values[index].isOnDecoder else {
+        // gnome-remote-desktop copies each region of a frame's video, up to hundreds of them.
+        guard let index = surfaces.index(forKey: surfaceID),
+              !surfaces.values[index].isOnDecoder,
+              !stagedRegions.contains(where: { $0.contains(rect) })
+        else {
             return
         }
         let copied = surfaces.values[index].decodedRects.clipped(to: rect)
+        // A frame can hold thousands of copies, each over as many regions; past this they are
+        // taken to bring all the video.
         guard !copied.isEmpty,
-              !surfaces.values[index].heldVideo.isEmpty || pendingVideo.contains(where: \.startsWithParameterSet)
+              copied.count * stagedRegions.count <= 1 << 14,
+              copied.subtracting(stagedRegions, limit: Surface.maximumDirtyRectCount)?.isEmpty != true
         else {
             return
         }
-        let staged = stagedVideo.flatMap(\.videoSurfaceRegions).map(RDPGFXRect16.init)
-        // A frame can hold thousands of copies, each over as many regions; past this they are
-        // taken to bring all the video.
-        guard copied.count * staged.count <= 1 << 14,
-              copied.subtracting(staged, limit: Surface.maximumDirtyRectCount)?.isEmpty != true
-        else {
+        let pendingVideo = surfaces.values[index].heldVideo.isEmpty ? pendingVideo() : []
+        guard !surfaces.values[index].heldVideo.isEmpty || pendingVideo.contains(where: \.startsWithParameterSet) else {
             return
         }
         surfaces.values[index].isOnDecoder = true
