@@ -379,6 +379,51 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
     }
 }
 
+/// An answer that names no program, as one to a request the server could not read may, is the one to
+/// the connection's launch, unless the app has launched that itself.
+@Test func aRefusalThatNamesNoProgramEndsTheSession() throws {
+    let harness = try RemoteAppHarness()
+    try harness.receive("05 00 08 00 71 17 00 00")
+    try harness.receiveOrders("2e 07 00 0a 00 00 04", "2e 07 00 04 00 00 04")
+    let session = try #require(harness.session)
+    #expect(try session.launch(RDPRemoteApp(program: "||Other")))
+    try harness.receiveLaunchResult(3, program: "||Other")
+    guard case .sent = harness.connection.remoteApp?.launch else {
+        Issue.record("the refusal of the app's own launch counted as the connection's")
+        return
+    }
+    #expect(throws: RDPConnectionError.self) {
+        try harness.receiveLaunchResult(3, program: "")
+        for _ in 0 ..< 4 {
+            try harness.passDeadline()
+        }
+    }
+}
+
+/// One Orders update can hold tens of thousands of windows' orders: an app that cancels has none of
+/// the rest.
+@Test func cancellingStopsAnOrdersUpdate() throws {
+    let cancellation = RDPConnectionCancellation()
+    let harness = try RemoteAppHarness(onEvent: { event in
+        if case .windowCreated = event {
+            cancellation.cancel()
+        }
+    }, cancellation: cancellation)
+    let orders = (1 ... 3).map { "2e 0b 00 00 00 00 11 0\($0) 00 00 00" }
+    #expect(throws: RDPConnectionError.self) { try harness.receiveOrders(orders) }
+    let created = harness.takeEvents().filter {
+        if case .windowCreated = $0 { true } else { false }
+    }
+    #expect(created.count == 1)
+}
+
+/// A place at the end of what 32 bits hold stays there, counted from the desktop's corner.
+@Test func placesAtTheirLimitStayOnTheirSide() {
+    let end = RDPRemoteAppPoint(x: .max, y: .min)
+    #expect(end + RDPRemoteAppPoint(x: 800, y: -600) == end)
+    #expect(end - RDPRemoteAppPoint(x: -800, y: 600) == end)
+}
+
 /// The order that the server watches the desktop can come before its refusal, or never: they go by
 /// different channels.
 @Test func refusedLaunchIsTriedAgainWithoutAnOrderToBringItBack() throws {

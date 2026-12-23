@@ -426,7 +426,9 @@ extension RDPClientConnection {
     private func handleLaunchResult(_ result: RDPRemoteAppLaunchResult) throws {
         report.rdpRemoteAppLaunchResults.appendCapped(result, limit: RDPRecordLimit.messages)
         var isToBeRetried = false
-        if let remoteApp, case .sent = remoteApp.launch, result.program == remoteApp.app.program {
+        // One that names neither this program nor another the app launched is taken for this one's.
+        if let remoteApp, case .sent = remoteApp.launch,
+           result.program == remoteApp.app.program || remoteApp.session?.isAwaitingResult(of: result.program) != true {
             let refusalStart = remoteApp.refusalStart ?? .now()
             // The order that the server is at another desktop can come late, or never.
             isToBeRetried = result.code.isTransient && (
@@ -518,6 +520,8 @@ extension RDPClientConnection {
                 _ = try cursor.readLittleEndianUInt16()
             }
             try RDPDrawingOrders.forEachWindowingOrder(in: cursor.readRemainingData(), count: count) { order in
+                // An update can have tens of thousands.
+                try callbacks.throwIfCancelledWithoutPolling()
                 let events: [RDPRemoteAppEvent]?
                 do {
                     events = try remoteApp?.model.apply(order)

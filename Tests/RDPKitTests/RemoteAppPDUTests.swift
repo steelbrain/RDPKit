@@ -226,6 +226,15 @@ import Testing
     #expect(throws: RDPDecodeError.invalidRemoteAppPDU) {
         try RDPRemoteAppServerPDU.parse(RDPRemoteAppClientPDU.encoded(0x0F, Data(count: 4 + 522)))
     }
+    // Weston ends the program in its answer with a terminator, which can come on top of the longest.
+    func launchResult(_ programLength: Int) throws -> RDPRemoteAppServerPDU {
+        let program = utf16LittleEndian(String(repeating: "p", count: programLength), nullTerminated: true)
+        var body = hexData("00 00 00 00 00 00 00 00 00 00")
+        body.appendLittleEndianUInt16(UInt16(program.count))
+        return try .parse(RDPRemoteAppClientPDU.encoded(0x80, body + program))
+    }
+    #expect(throws: Never.self) { try launchResult(260) }
+    #expect(throws: RDPDecodeError.invalidRemoteAppPDU) { try launchResult(261) }
     // Every prefix of a valid PDU, with the length it says.
     let pdu = hexData("80 00 24 00 08 00 03 00 15 00 00 00 00 00 14 00") + utf16LittleEndian("||WrongApp")
     for count in 0 ..< pdu.count {

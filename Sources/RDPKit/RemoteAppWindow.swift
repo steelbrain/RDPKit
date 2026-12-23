@@ -14,11 +14,17 @@ public struct RDPRemoteAppPoint: Equatable, Hashable, Sendable {
     static let zero = RDPRemoteAppPoint(x: 0, y: 0)
 
     static func + (left: Self, right: Self) -> Self {
-        Self(x: left.x &+ right.x, y: left.y &+ right.y)
+        Self(
+            x: Int32(clamping: Int64(left.x) + Int64(right.x)),
+            y: Int32(clamping: Int64(left.y) + Int64(right.y))
+        )
     }
 
     static func - (left: Self, right: Self) -> Self {
-        Self(x: left.x &- right.x, y: left.y &- right.y)
+        Self(
+            x: Int32(clamping: Int64(left.x) - Int64(right.x)),
+            y: Int32(clamping: Int64(left.y) - Int64(right.y))
+        )
     }
 }
 

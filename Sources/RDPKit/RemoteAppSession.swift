@@ -128,6 +128,11 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
         _ = try send(RDPRemoteAppClientPDU.encoded(RDPRemoteAppOrderType.execute, app.encodedExecuteBody()))
     }
 
+    /// Whether the app launched `program` itself and has no answer yet.
+    func isAwaitingResult(of program: String) -> Bool {
+        lock.withLock { unansweredPrograms.contains(program) }
+    }
+
     func noteLaunchResult(_ result: RDPRemoteAppLaunchResult) {
         lock.withLock {
             guard let index = unansweredPrograms.firstIndex(of: result.program) else {

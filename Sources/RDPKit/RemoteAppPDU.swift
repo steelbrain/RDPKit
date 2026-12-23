@@ -140,7 +140,7 @@ enum RDPRemoteAppServerPDU: Equatable, Sendable {
         _ = try body.readLittleEndianUInt16()
         let programByteCount = try Int(body.readLittleEndianUInt16())
         return try RDPRemoteAppLaunchResult(
-            program: string(body.readData(count: programByteCount)),
+            program: string(body.readData(count: programByteCount), canHaveTerminator: true),
             code: code,
             systemError: systemError
         )
@@ -186,8 +186,8 @@ enum RDPRemoteAppServerPDU: Equatable, Sendable {
 
     /// The string up to its terminator, if it has one: Weston ends the program in its launch result
     /// with one, though [MS-RDPERP] 2.2.2.3.2 has none.
-    private static func string(_ data: Data) throws -> String {
-        guard data.count <= maximumStringByteCount else {
+    private static func string(_ data: Data, canHaveTerminator: Bool = false) throws -> String {
+        guard data.count <= maximumStringByteCount + (canHaveTerminator ? 2 : 0) else {
             throw RDPDecodeError.invalidRemoteAppPDU
         }
         let string = String(utf16LittleEndian: data)
