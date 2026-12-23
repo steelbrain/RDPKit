@@ -184,8 +184,9 @@
   announces what the app does itself, such as moving windows, and
   `remoteAppLaunchCondition` whether a connection that joins a session still
   open on the server starts the program again (`.always`, `.ifNoWindowIsOpen`,
-  `.never`; xrdp can only be joined with a launch). The session stays open
-  after the last window has closed. A server without RemoteApp, or one that
+  `.never`; xrdp can only be joined with a launch). Windows Server 2025 ends the
+  session about 20 seconds after the last window has closed; with Weston and
+  xrdp it stays open. A server without RemoteApp, or one that
   cannot start the program, ends the run with
   `RDPConnectionFailure.remoteAppNotSupported` or `.remoteAppLaunch(result:)`:
   a `switch` over `RDPConnectionFailure` needs a case for each. Weston reports

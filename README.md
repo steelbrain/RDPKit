@@ -267,10 +267,11 @@ let report = client.run(
 )
 ```
 
-The session stays open after the last window has closed, since nothing tells
-that a program has ended, so an app disconnects a while after it. Weston
-reports every launch as a success and xrdp reports none: with them, no window
-means the program did not start. A server keeps the session of a user who
+Windows Server 2025 ends the session about 20 seconds after the last window has
+closed. With Weston and xrdp it stays open, and nothing tells that a program
+has ended, so an app disconnects a while after it. Weston reports every launch
+as a success and xrdp reports none: with them, no window means the program did
+not start. A server keeps the session of a user who
 disconnects, and `remoteAppLaunchCondition` says whether a new connection that
 joins it starts the program again: `.always` does, `.ifNoWindowIsOpen` only
 when there is nothing to see, and `.never` leaves it to
@@ -364,16 +365,19 @@ for view in [videoView, presenter.clockView, inputView] as [NSView] {
     nsWindow.contentView!.addSubview(view)
 }
 nsWindow.makeFirstResponder(inputView)
-if window.hasTaskbarButton {
+// `windows` are the app's, by the remote windows' ids.
+if window.hasTaskbarButton, window.ownerID.map({ windows[$0] == nil }) ?? true {
     NSApp.addWindowsItem(nsWindow, title: window.title, filename: false)
 }
 ```
 
-`hasTaskbarButton` says which windows to list, under their `title`;
-`changeWindowsItem(_:title:filename:)` follows a new one. `ownerID` names the
-window a dialog or menu belongs to, and `smallIcon` and `largeIcon` are the
-window's icons. Leave a menu's window unable to become key, and set its input
-view's `tracksPointerWithoutKeyWindow`.
+List windows under their `title`, which `changeWindowsItem(_:title:filename:)`
+follows. `hasTaskbarButton` is false for those not to list, but Windows leaves it
+true for dialogs and menus, which have the `ownerID` of another window. An
+`ownerID` can also name a window the server never sends, as xrdp's do for a
+program's main window. `smallIcon` and `largeIcon` are the window's icons. Leave
+a menu's window unable to become key, and set its input view's
+`tracksPointerWithoutKeyWindow`.
 
 The layout comes from `RDPLiveSession`, along with the decoded frames. A server
 sends a frame only when something changes, so keep the latest of the desktop
