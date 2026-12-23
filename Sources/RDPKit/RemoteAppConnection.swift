@@ -271,13 +271,23 @@ extension RDPClientConnection {
             session.resendSystemParameters()
             return
         }
+        // A work area is that of the monitor it is in ([MS-RDPERP] 2.2.2.4.1), and counts from the
+        // primary monitor's top left. Weston maximizes windows to all of one that is larger (observed
+        // live); Windows Server 2025 leaves that one out.
+        let primaryMonitor = displayLayouts.primaryMonitorRect
+        let workArea = RDPFrameRect(
+            left: 0,
+            top: 0,
+            right: primaryMonitor?.width ?? desktopWidth,
+            bottom: primaryMonitor?.height ?? desktopHeight
+        )
         for parameter: RDPRemoteAppSystemParameter in [
             .dragsFullWindows(true),
             .showsKeyboardCues(false),
             .prefersKeyboard(false),
             .swapsMouseButtons(false),
             .highContrast(isOn: false, colorScheme: ""),
-            .workArea(RDPFrameRect(left: 0, top: 0, right: desktopWidth, bottom: desktopHeight)),
+            .workArea(workArea),
         ] {
             session.send(parameter)
         }

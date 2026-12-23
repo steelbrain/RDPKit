@@ -269,9 +269,9 @@ enum RDPRemoteAppClientPDU {
 /// A setting of this device the server applies to the remote session's programs
 /// ([MS-RDPERP] 2.2.2.4.1).
 public enum RDPRemoteAppSystemParameter: Equatable, Sendable {
-    /// The part of the desktop windows may cover when maximized, in the desktop's pixels: the
-    /// screen without the menu bar and the Dock. RDPKit sends the whole desktop at the start; send
-    /// it again when the desktop changes size.
+    /// The part of a monitor windows may cover when maximized, in pixels from the primary monitor's
+    /// top left: the screen without the menu bar and the Dock. RDPKit sends the whole primary
+    /// monitor at the start; send it again when the desktop changes.
     case workArea(RDPFrameRect)
     /// The desktop's new size, after the display changed.
     case displayChange(RDPFrameRect)

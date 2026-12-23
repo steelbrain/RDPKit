@@ -795,8 +795,8 @@ private func xrdpHarness(layout: RDPMonitorLayout) throws -> RemoteAppHarness {
     #expect(created.places == [.init(x: -800, y: -600)])
     let window = try #require(created.windows.first)
     #expect(window.visibleRegion == [RDPRemoteAppRect(left: 0, top: 0, right: 480, bottom: 320)])
-    // The whole of the primary monitor or more: xrdp does not read the rectangle.
-    #expect(try harness.sentPDUs().contains(hexData("03 00 10 00 2f 00 00 00 00 00 00 00 20 08 78 05")))
+    // The work area is the primary monitor's, from its corner: xrdp does not read the rectangle.
+    #expect(try harness.sentPDUs().contains(hexData("03 00 10 00 2f 00 00 00 00 00 00 00 00 05 20 03")))
 
     let session = try #require(harness.session)
     // To 100,100 and 580,420 on xrdp's desktop, snapped or not.
