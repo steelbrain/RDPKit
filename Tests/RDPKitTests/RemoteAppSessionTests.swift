@@ -305,7 +305,12 @@ private let startOrderTypes: [UInt16] = [0x05, 0x0B, 0x03, 0x03, 0x03, 0x03, 0x0
         try harness.receiveOrders([synchronizationBegan] + windowsServerWindows + [synchronizationCompleted])
         // Nor one that is cloaked, or that its program has not sized yet.
         try harness.receive("15 00 09 00 a6 00 01 00 01")
-        try harness.receiveOrders("2e 0c 00 10 00 00 01 a6 00 01 00 05", "2e 0c 00 10 00 00 11 05 00 00 00 05")
+        try harness.receiveOrders(
+            "2e 0c 00 10 00 00 01 a6 00 01 00 05",
+            "2e 0c 00 10 00 00 11 05 00 00 00 05",
+            "2e 14 00 10 04 00 11 06 00 00 00 05 40 00 00 00 00 00 00 00",
+            "2e 14 00 10 04 00 11 07 00 00 00 05 00 00 00 00 20 00 00 00"
+        )
         #expect(try harness.sentOrderTypes() == startOrderTypes)
         try harness.passDeadline()
         #expect(try harness.sentOrderTypes() == [0x01])
@@ -852,6 +857,12 @@ func xrdpsPlacesFollowItsMonitors(source: String) throws {
     #expect(try harness.sentPDUs() == [hexData("08 00 10 00 02 00 00 00 20 03 00 00 00 05 40 01")])
     try connection.deliverPendingRemoteAppMoves()
     #expect(harness.takeEvents().places == [.init(x: 0, y: 0)])
+    if source == "ResetGraphics" {
+        // Which has the last word, whatever a later Demand Active's size could mean.
+        try connection.dispatch(xrdpDemandActive(width: 2_080, height: 1_400))
+        #expect(harness.takeEvents().isEmpty)
+        try harness.discardOutput()
+    }
 
     // To one monitor, which nothing has to list.
     try layOut(.singlePrimary(width: 1_280, height: 800))
