@@ -124,6 +124,9 @@ public struct RDPRemoteAppWindow: Equatable, Identifiable, Sendable {
     public var origin = RDPRemoteAppPoint(x: 0, y: 0)
     public var size = RDPRemoteAppSize(width: 0, height: 0)
     public var resizeMargins = ResizeMargins()
+    /// What a move has to add to the window's place instead of the ``resizeMargins``, once the answer
+    /// to one has shown that. Every copy of the window has it, for the app's next move.
+    var moveMargins: ResizeMargins?
     /// The part of the window that shows, in pixels from ``origin``: in a session without
     /// window-mapped graphics, what to cut out of the desktop's picture. It moves with the window
     /// until the server sends another.

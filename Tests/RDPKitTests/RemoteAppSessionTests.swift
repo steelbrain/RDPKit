@@ -1062,43 +1062,6 @@ private extension [RDPRemoteAppEvent] {
     #expect(error?.failure == .remoteAppLaunch(result: .init(program: "||App", code: .fileNotFound)))
 }
 
-/// As Windows Server 2025 can do with the windows of a session joined: New Window orders without the
-/// margins' fields (its flags were 0x1100DF1E, elsewhere 0x1900DF9E), and the margins on their own.
-@Test func ownMoveIsSentAgainOnceTheResizeMarginsItLackedCome() throws {
-    let harness = try RemoteAppHarness()
-    try harness.receive(handshake)
-    try harness.receiveOrders(shownWindow)
-    let window = try #require(harness.takeEvents().windows.first)
-    try harness.discardOutput()
-    harness.session?.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
-    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 64 00 32 00 a4 00 52 00")])
-    // The server takes the margins off what it got.
-    try harness.receiveOrders("2e 1b 00 00 0c 00 01 01 00 00 00 6b 00 00 00 32 00 00 00 32 00 00 00 19 00 00 00")
-    #expect(harness.takeEvents().places == [.init(x: 100, y: 50), .init(x: 107, y: 50)])
-    #expect(try harness.sentPDUs().isEmpty)
-
-    try harness.receiveOrders(resizeMargins)
-    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 5d 00 32 00 ab 00 59 00")])
-    let moved = try #require(harness.takeEvents().windows.last)
-    #expect(moved.resizeMargins == .init(left: 7, top: 0, right: 7, bottom: 7))
-    #expect(moved.origin == .init(x: 100, y: 50))
-    #expect(moved.size == window.size)
-    // Once is enough.
-    try harness.receiveOrders(resizeMargins)
-    harness.session?.moveWindow(moved, to: .init(x: 0, y: 0), size: moved.size)
-    try harness.receiveOrders(resizeMargins)
-    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 f9 ff 00 00 47 00 27 00")])
-
-    // The margins come ahead of the answer, and the window seems to have the size it was given.
-    let early = try RemoteAppHarness()
-    try early.receive(handshake)
-    try early.receiveOrders(shownWindow)
-    early.session?.moveWindow(window, to: .init(x: 0, y: 0), size: .init(width: 100, height: 50))
-    try early.discardOutput()
-    try early.receiveOrders(resizeMargins)
-    #expect(try early.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 f9 ff 00 00 6b 00 39 00")])
-}
-
 private func uint32Hex(_ values: [UInt32]) -> String {
     values.map { value in
         withUnsafeBytes(of: value.littleEndian) { $0.map { String(format: " %02x", $0) }.joined() }
@@ -1120,154 +1083,256 @@ private struct WindowPlace {
         "2e 1b 00 00 0c 00 01 01 00 00 00" + hex
     }
 
-    /// Window 1 as new, shown there and with its resize margins.
-    func listed(margins: [UInt32] = [7, 7, 0, 7], showState: UInt8 = 5) -> String {
+    /// The same with resize margins: left, right, top and bottom.
+    func order(margins: [UInt32]) -> String {
+        "2e 2b 00 80 0c 00 09 01 00 00 00" + uint32Hex(margins) + hex
+    }
+
+    /// Window 1 as new and shown there, with resize margins.
+    func listed(margins: [UInt32], showState: UInt8 = 5) -> String {
         "2e 2c 00 90 0c 00 19 01 00 00 00 0\(showState)" + uint32Hex(margins) + hex
+    }
+
+    /// What Windows makes of a move there that lacks `frame` pixels left, right and below.
+    func less(frame: UInt32) -> WindowPlace {
+        WindowPlace(x: x + Int32(frame), y: y, width: width - 2 * frame, height: height - frame)
+    }
+
+    /// The Window Move PDU that adds as much.
+    func move(frame: Int) -> Data {
+        var pdu = hexData("08 00 10 00 01 00 00 00")
+        for edge in [Int(x) - frame, Int(y), Int(x) + Int(width) + frame, Int(y) + Int(height) + frame] {
+            pdu.appendLittleEndianUInt16(UInt16(bitPattern: Int16(edge)))
+        }
+        return pdu
     }
 }
 
-private let serverLeaves = [shownWindowDeleted, desktopNotMonitored]
-private func serverIsBack(with window: String) -> [String] {
-    serverLeaves + [synchronizationBegan, window, synchronizationCompleted]
+/// Where window 1 is at first, and where the tests move it.
+private let startPlace = WindowPlace(x: 0, y: 0, width: 64, height: 32)
+private let askedPlace = WindowPlace(x: 100, y: 50, width: 64, height: 32)
+
+private extension RemoteAppHarness {
+    /// Moves window 1, as the app last saw it or in an older copy, and returns the PDU.
+    func move(_ copy: RDPRemoteAppWindow? = nil, to place: WindowPlace = askedPlace) throws -> [Data] {
+        let window = try #require(copy ?? connection.remoteApp?.model.windows[1])
+        session?.moveWindow(window, to: .init(x: place.x, y: place.y), size: .init(width: place.width, height: place.height))
+        return try sentPDUs()
+    }
+
+    var place: WindowPlace? {
+        connection.remoteApp?.model.windows[1].map {
+            WindowPlace(x: $0.origin.x, y: $0.origin.y, width: $0.size.width, height: $0.size.height)
+        }
+    }
 }
 
-/// The margins of window 1 on their own.
-private let resizeMargins = "2e 1b 00 80 00 00 09 01 00 00 00 07 00 00 00 07 00 00 00 00 00 00 00 07 00 00 00"
-/// What Windows makes of ``harnessAfterAnEarlyMove()``'s move, as it takes the margins off.
-private let madeSmaller = WindowPlace(x: 107, y: 50, width: 50, height: 25)
-/// That move with the margins.
-private let moveWithMargins = hexData("08 00 10 00 01 00 00 00 5d 00 32 00 ab 00 59 00")
+extension WindowPlace: Equatable {}
 
-/// Has joined a session whose windows the server lists without their margins, and moved window 1,
-/// 64x32, from 0,0 to 100,50.
-private func harnessAfterAnEarlyMove() throws -> RemoteAppHarness {
+/// Has joined a session whose server lists window 1.
+private func harness(listing window: String) throws -> RemoteAppHarness {
     let harness = try RemoteAppHarness()
     try harness.receive(handshake)
-    try harness.receiveOrders(synchronizationBegan, shownWindow, synchronizationCompleted)
-    let window = try #require(harness.takeEvents().windows.first)
-    harness.session?.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
+    try harness.receiveOrders(synchronizationBegan, window, synchronizationCompleted)
     try harness.discardOutput()
     return harness
 }
 
-/// As Windows Server 2025 did in most sessions joined: it listed the windows without their margins,
-/// left the desktop a second or two later and came back with a new list that has them. Of a move from
-/// before that, it had made a smaller window, or nothing.
-@Test func ownMoveIsSentAgainWhenTheServerIsBackAtTheDesktop() throws {
-    let places = [madeSmaller, WindowPlace(x: 100, y: 50, width: 64, height: 25), WindowPlace(x: 0, y: 0, width: 64, height: 32)]
-    for place in places {
-        let harness = try harnessAfterAnEarlyMove()
-        try harness.receiveOrders(serverIsBack(with: place.listed()))
-        #expect(try harness.sentPDUs() == [moveWithMargins])
-        #expect(harness.takeEvents().places.suffix(2) == [.init(x: place.x, y: place.y), .init(x: 100, y: 50)])
-        // Later lists are right: the program can have refused.
-        try harness.receiveOrders(serverIsBack(with: place.listed()))
-        #expect(try harness.sentPDUs().isEmpty)
-        #expect(harness.takeEvents().places.last == .init(x: place.x, y: place.y))
-    }
-    // A dialog has no margins, but the server can have left before it got the move.
-    let dialog = try harnessAfterAnEarlyMove()
-    try dialog.receiveOrders(serverIsBack(with: places[2].listed(margins: [0, 0, 0, 0])))
-    #expect(try dialog.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 64 00 32 00 a4 00 52 00")])
-}
-
-@Test func ownMoveIsSentAgainOnlyOnce() throws {
-    let harness = try harnessAfterAnEarlyMove()
+/// As Windows Server 2025 did: with a window it had not told the margins of, 7 pixels, and with a
+/// fixed-size dialog, which it told 0 for and took off 2.
+@Test(arguments: [(shownWindow, 7), (startPlace.listed(margins: [0, 0, 0, 0]), 2)])
+func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
+    let harness = try harness(listing: window)
+    #expect(try harness.move() == [askedPlace.move(frame: 0)])
     // An order about something else is no answer.
     try harness.receiveOrders("2e 0c 00 10 00 00 01 01 00 00 00 05")
     #expect(try harness.sentPDUs().isEmpty)
-    // The margins come with the answer.
-    try harness.receiveOrders(
-        "2e 2b 00 80 0c 00 09 01 00 00 00" + uint32Hex([7, 7, 0, 7]) + madeSmaller.hex
-    )
-    #expect(try harness.sentPDUs() == [moveWithMargins])
-    try harness.receiveOrders(resizeMargins, madeSmaller.order)
-    try harness.receiveOrders(serverIsBack(with: madeSmaller.listed()))
-    #expect(try harness.sentPDUs().isEmpty)
-    #expect(harness.takeEvents().places.last == .init(x: 107, y: 50))
+    let smaller = askedPlace.less(frame: UInt32(frame))
+    try harness.receiveOrders(smaller.order)
+    #expect(try harness.sentPDUs() == [askedPlace.move(frame: frame)])
+    #expect(harness.takeEvents().places.suffix(2) == [.init(x: smaller.x, y: 50), .init(x: 100, y: 50)])
+    #expect(harness.place == askedPlace)
+
+    // Later moves have the frame from the start, and the window keeps its size.
+    for index in 1 ... 10 {
+        let place = WindowPlace(x: 100 + 10 * Int32(index), y: 50, width: 64, height: 32)
+        #expect(try harness.move(to: place) == [place.move(frame: frame)])
+        try harness.receiveOrders(place.order)
+        #expect(try harness.sentPDUs().isEmpty)
+        #expect(harness.place == place)
+    }
 }
 
-/// Windows sends margins on their own only for the windows that have some, so a dialog's can be
-/// unknown for as long as the server stays at the desktop.
-@Test func ownMoveIsNotSentAgainOnceSomethingElseHappensToTheWindow() throws {
-    let start = WindowPlace(x: 0, y: 0, width: 64, height: 32)
-    let answer = WindowPlace(x: 100, y: 50, width: 64, height: 32).order
-    let bordered = "2e 23 00 80 08 00 09 01 00 00 00" + uint32Hex([7, 7, 0, 7, 0, 0])
-    // Windows Server 2025 told the margins of a window as it maximized it (observed live).
-    let maximized = "2e 2c 00 90 0c 00 09 01 00 00 00 03" + uint32Hex([8, 8, 8, 8]) + start.hex
-    let endings = [
-        [answer] + serverIsBack(with: start.listed()),
-        [answer, bordered],
-        [bordered],
-        // Its program makes it larger, or moves what the server had made of it.
-        ["2e 13 00 00 04 00 01 01 00 00 00" + uint32Hex([64, 300])] + serverIsBack(with: start.listed()),
-        [madeSmaller.order, start.order, resizeMargins],
-        [maximized],
-        [madeSmaller.order] + serverIsBack(with: start.listed(showState: 3)),
-        ["2e 0c 00 10 00 00 01 01 00 00 00 02", "2e 0c 00 10 00 00 01 01 00 00 00 05"] + serverIsBack(with: start.listed()),
-        // Another window with the ID of this one, which was closed.
-        [shownWindowDeleted, start.listed()],
-    ]
-    for (index, orders) in endings.enumerated() {
-        let harness = try harnessAfterAnEarlyMove()
+/// The program can insist on its place.
+@Test func ownMoveIsSentAgainOnlyOnce() throws {
+    let harness = try harness(listing: shownWindow)
+    _ = try harness.move()
+    let smaller = askedPlace.less(frame: 7)
+    // The margins come with the answer.
+    try harness.receiveOrders(smaller.order(margins: [7, 7, 0, 7]))
+    #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
+    try harness.receiveOrders(smaller.less(frame: 3).order, smaller.order)
+    #expect(try harness.sentPDUs().isEmpty)
+    #expect(harness.place == smaller)
+}
+
+/// It can leave the desktop before it has said what it made of the move, and list the window there.
+@Test func answerToAnOwnMoveCanComeInTheNextList() throws {
+    let harness = try harness(listing: shownWindow)
+    _ = try harness.move()
+    try harness.receiveOrders(shownWindowDeleted, desktopNotMonitored)
+    let list = [synchronizationBegan, askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7]), synchronizationCompleted]
+    try harness.receiveOrders(list)
+    #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
+    #expect(harness.place == askedPlace)
+    // From then on the list is right.
+    try harness.receiveOrders([shownWindowDeleted, desktopNotMonitored] + list)
+    #expect(try harness.sentPDUs().isEmpty)
+    #expect(harness.place == askedPlace.less(frame: 7))
+}
+
+/// Windows Server 2025 can take its time: it listed the window where it had been, and moved it 2
+/// seconds later.
+@Test func ownMoveIsAnsweredOnlyOnceTheWindowHasMoved() throws {
+    let harness = try harness(listing: shownWindow)
+    _ = try harness.move()
+    try harness.receiveOrders(
+        shownWindowDeleted,
+        desktopNotMonitored,
+        synchronizationBegan,
+        startPlace.listed(margins: [7, 7, 0, 7]),
+        synchronizationCompleted
+    )
+    #expect(try harness.sentPDUs().isEmpty)
+    #expect(harness.place == startPlace)
+    try harness.receiveOrders(askedPlace.less(frame: 7).order)
+    #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
+    #expect(harness.place == askedPlace)
+}
+
+/// The size the frame leaves can be the one the window had, which Windows Server 2025 then does not
+/// send: a window of 468x345 was to be 482x352.
+@Test func answerToAnOwnMoveCanLeaveOutTheSize() throws {
+    let harness = try harness(listing: shownWindow)
+    let larger = WindowPlace(x: 100, y: 50, width: 78, height: 39)
+    #expect(try harness.move(to: larger) == [larger.move(frame: 0)])
+    try harness.receiveOrders("2e 23 00 80 08 00 09 01 00 00 00" + uint32Hex([7, 7, 0, 7, 107, 50]))
+    #expect(try harness.sentPDUs() == [larger.move(frame: 7)])
+    #expect(harness.place == larger)
+    // After that the size is the one asked for.
+    try harness.receiveOrders(larger.order)
+    #expect(harness.place == larger)
+}
+
+/// A frame learned from an answer stands in for the margins told and is not added to them, and goes
+/// when the window gets another frame.
+@Test func frameLearnedFromAnAnswerIsNotKeptTooLong() throws {
+    func learned() throws -> RemoteAppHarness {
+        let harness = try harness(listing: startPlace.listed(margins: [0, 0, 0, 0]))
+        _ = try harness.move()
+        try harness.receiveOrders(askedPlace.less(frame: 2).order, askedPlace.order)
+        try harness.discardOutput()
+        return harness
+    }
+    let margins = "2e 1b 00 80 00 00 09 01 00 00 00" + uint32Hex([7, 7, 0, 7])
+    let style = "2e 13 00 08 00 00 01 01 00 00 00" + uint32Hex([0x8000_0000, 0])
+    let maximizedAndBack = ["2e 0c 00 10 00 00 01 01 00 00 00 03", "2e 0c 00 10 00 00 01 01 00 00 00 05"]
+    for (orders, frame) in [([margins], 7), ([style], 0), (maximizedAndBack, 0), ([], 2)] {
+        let harness = try learned()
         try harness.receiveOrders(orders)
-        #expect(harness.takeEvents().places.last == .init(x: 0, y: 0), "ending \(index)")
+        #expect(try harness.move(to: startPlace) == [startPlace.move(frame: frame)])
+    }
+    // The margins say what the answer did.
+    let told = try harness(listing: shownWindow)
+    _ = try told.move()
+    try told.receiveOrders(askedPlace.less(frame: 7).order, margins, askedPlace.order)
+    try told.discardOutput()
+    #expect(try told.move(to: startPlace) == [startPlace.move(frame: 7)])
+
+    // Nothing told that this window has no frame any more: it would grow with every move.
+    let bare = try learned()
+    #expect(try bare.move(to: startPlace) == [startPlace.move(frame: 2)])
+    try bare.receiveOrders(WindowPlace(x: -2, y: 0, width: 68, height: 34).order)
+    #expect(try bare.sentPDUs() == [startPlace.move(frame: 0)])
+    try bare.receiveOrders(startPlace.order)
+    #expect(try bare.move() == [askedPlace.move(frame: 0)])
+}
+
+@Test func ownMoveIsNotSentAgainForWhatNoFrameExplains() throws {
+    let known = startPlace.listed(margins: [7, 7, 0, 7])
+    let away = [shownWindowDeleted, desktopNotMonitored, synchronizationBegan]
+    let endings: [(window: String, orders: [String])] = [
+        (shownWindow, [askedPlace.order]),
+        // Windows did nothing with it, and says so when it is back at the desktop.
+        (shownWindow, away + [known, synchronizationCompleted]),
+        (known, [startPlace.order]),
+        // Programs with a size of their own: whole characters, a least size, a ratio from the top left,
+        // the middle or the right edge, and one that takes no size at all.
+        (known, [WindowPlace(x: 100, y: 50, width: 60, height: 25).order]),
+        (known, [WindowPlace(x: 100, y: 50, width: 122, height: 32).order]),
+        (known, [WindowPlace(x: 100, y: 50, width: 50, height: 32).order]),
+        (known, [WindowPlace(x: 107, y: 53, width: 50, height: 26).order]),
+        (known, [WindowPlace(x: 107, y: 50, width: 50, height: 32).order]),
+        (known, [WindowPlace(x: 107, y: 50, width: 57, height: 32).order]),
+        (shownWindow, [WindowPlace(x: 107, y: 50, width: 46, height: 25).order]),
+        // The program moves it after the answer.
+        (known, [askedPlace.order, askedPlace.less(frame: 7).order]),
+        // As Windows Server 2025 maximized a window, with and without its margins told before: the frame
+        // is on all four sides, and the order that says it is maximized can come after.
+        (shownWindow, [WindowPlace(x: 108, y: 58, width: 48, height: 16).order(margins: [8, 8, 8, 8])]),
+        (known, [WindowPlace(x: 101, y: 58, width: 62, height: 23).order(margins: [8, 8, 8, 8])]),
+        (known, [WindowPlace(x: 101, y: 50, width: 62, height: 31).order(margins: [8, 8, 0, 8])]),
+        (shownWindow, away + [askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7], showState: 3)]),
+        (shownWindow, ["2e 0c 00 10 00 00 01 01 00 00 00 02", "2e 0c 00 10 00 00 01 01 00 00 00 05", askedPlace.less(frame: 7).order]),
+        // Another window with the ID of this one, which was closed.
+        (shownWindow, [shownWindowDeleted, askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7])]),
+    ]
+    for (index, ending) in endings.enumerated() {
+        let harness = try harness(listing: ending.window)
+        _ = try harness.move()
+        try harness.receiveOrders(ending.orders)
         #expect(try harness.sentPDUs().isEmpty, "ending \(index)")
+        #expect(harness.connection.remoteApp?.model.windows[1]?.moveMargins == nil, "ending \(index)")
     }
 }
 
 @Test func ownMoveIsNotSentAgainOnceTheAppHasDoneSomethingElseWithTheWindow() throws {
-    let commanded = try harnessAfterAnEarlyMove()
+    let smaller = askedPlace.less(frame: 7)
+    let commanded = try harness(listing: shownWindow)
+    _ = try commanded.move()
     #expect(commanded.session?.perform(.maximize, onWindow: 1) == true)
     try commanded.discardOutput()
-    try commanded.receiveOrders(madeSmaller.order, resizeMargins)
+    try commanded.receiveOrders(smaller.order)
     #expect(try commanded.sentPDUs().isEmpty)
 
-    let moved = try harnessAfterAnEarlyMove()
+    // The answer to the first move comes after the second went out.
+    let moved = try harness(listing: shownWindow)
+    _ = try moved.move()
+    let later = WindowPlace(x: 300, y: 0, width: 64, height: 32)
+    _ = try moved.move(to: later)
+    try moved.receiveOrders(smaller.order)
+    #expect(try moved.sentPDUs().isEmpty)
+
+    // The app acts while the order is being read.
     let session = try #require(moved.session)
-    var window = RDPRemoteAppWindow(id: 1)
-    window.resizeMargins = .init(left: 7, top: 0, right: 7, bottom: 7)
-    session.moveWindow(window, to: .init(x: 300, y: 0), size: .init(width: 64, height: 32))
-    try moved.discardOutput()
-    try moved.receiveOrders(madeSmaller.order, resizeMargins)
+    let move = RDPRemoteAppWindowMove(windowID: 1, serverOrigin: .init(x: 100, y: 50), size: .init(width: 64, height: 32))
+    _ = try moved.move(to: later)
+    session.repeatMove(move)
     #expect(try moved.sentPDUs().isEmpty)
-    // While the order with the margins is being read, too.
-    session.moveWindow(window, to: .init(x: 200, y: 0), size: .init(width: 64, height: 32))
-    try moved.discardOutput()
-    session.repeatMove(.init(windowID: 1, serverOrigin: .init(x: 100, y: 50), size: .init(width: 64, height: 32)))
-    #expect(try moved.sentPDUs().isEmpty)
+    try moved.connection.deliverPendingRemoteAppMoves()
+    session.repeatMove(move)
+    #expect(try moved.sentPDUs() == [askedPlace.move(frame: 0)])
 }
 
 /// The app moves the window as it was before the margins came.
-@Test func ownMoveOfAnOlderCopyOfTheWindowIsSentAgainAtOnce() throws {
-    let harness = try RemoteAppHarness()
-    try harness.receive(handshake)
-    try harness.receiveOrders(shownWindow, resizeMargins)
-    let window = try #require(harness.takeEvents().windows.first)
-    let session = try #require(harness.session)
-    try harness.discardOutput()
-    session.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
-    try harness.connection.deliverPendingRemoteAppMoves()
-    #expect(try harness.sentPDUs() == [hexData("08 00 10 00 01 00 00 00 64 00 32 00 a4 00 52 00"), moveWithMargins])
-    try harness.receiveOrders(madeSmaller.order, WindowPlace(x: 100, y: 50, width: 64, height: 32).order)
-    #expect(try harness.sentPDUs().isEmpty)
-
-    // Not after what the app did next.
-    session.moveWindow(window, to: .init(x: 200, y: 50), size: window.size)
-    session.perform(.maximize, onWindow: window.id)
-    try harness.discardOutput()
-    try harness.connection.deliverPendingRemoteAppMoves()
-    #expect(try harness.sentPDUs().isEmpty)
-
-    // A window without margins needs none.
-    try harness.receiveOrders(WindowPlace(x: 0, y: 0, width: 64, height: 32).listed(margins: [0, 0, 0, 0]))
-    session.moveWindow(window, to: .init(x: 100, y: 50), size: window.size)
-    try harness.discardOutput()
-    try harness.connection.deliverPendingRemoteAppMoves()
-    #expect(try harness.sentPDUs().isEmpty)
+@Test func ownMoveOfAnOlderCopyOfTheWindowIsSentAgain() throws {
+    let harness = try harness(listing: startPlace.listed(margins: [7, 7, 0, 7]))
+    #expect(try harness.move(RDPRemoteAppWindow(id: 1)) == [askedPlace.move(frame: 0)])
+    try harness.receiveOrders(askedPlace.less(frame: 7).order)
+    #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
 }
 
-/// xrdp and Weston tell no margins, so nothing else need end these.
+/// xrdp answers no move.
 @Test func ownMovesOfClosedWindowsAreForgotten() throws {
     var model = RDPRemoteAppWindowModel()
     for _ in 0 ..< 5 {
@@ -1276,11 +1341,11 @@ private func harnessAfterAnEarlyMove() throws -> RemoteAppHarness {
             _ = model.moveWindow(.init(windowID: id, serverOrigin: .init(x: 5, y: 5), size: .init(width: 64, height: 32)))
             _ = try model.apply(hexData("2e 0b 00 00 00 00 21" + uint32Hex([id])))
         }
-        #expect(model.movesWithoutMargins.count == 1)
+        #expect(model.unansweredMoves.count == 1)
     }
     _ = try model.apply(hexData(synchronizationBegan))
     _ = try model.apply(hexData(synchronizationCompleted))
-    #expect(model.movesWithoutMargins.isEmpty)
+    #expect(model.unansweredMoves.isEmpty)
 }
 
 @Test func ownMovesReachTheAppFromTheSessionThreadAndBeforeWhatTheServerMakesOfThem() throws {

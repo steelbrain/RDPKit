@@ -550,17 +550,12 @@ extension RDPClientConnection {
     /// Moves and commands the app sent from any thread, which the window model takes over here, on
     /// the session's.
     func deliverPendingRemoteAppMoves() throws {
-        var actions = (remoteApp?.session?.takePendingActions() ?? [])[...]
-        while let action = actions.popFirst() {
+        for action in remoteApp?.session?.takePendingActions() ?? [] {
             switch action {
             case let .command(windowID):
                 remoteApp?.model.forgetMove(ofWindow: windowID)
             case let .move(move):
-                let events = remoteApp?.model.moveWindow(move)
-                if let move = remoteApp?.model.moveToRepeat, !actions.contains(where: { $0.windowID == move.windowID }) {
-                    remoteApp?.session?.repeatMove(move)
-                }
-                try deliverRemoteApp(events)
+                try deliverRemoteApp(remoteApp?.model.moveWindow(move))
             }
         }
     }

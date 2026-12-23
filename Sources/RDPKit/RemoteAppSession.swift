@@ -190,10 +190,12 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     /// puts the window elsewhere says where with its next order; Weston keeps the size as it was.
     /// Move no menu or other popup: the version of Weston in WSL crashes on it.
     ///
+    /// Windows takes a frame nobody sees off the place asked for, and does not always tell it:
+    /// Windows Server 2025 made a dialog 4x2 pixels smaller (observed live). RDPKit then sends the
+    /// move once more, larger by what the answer lacks, and includes that in later moves.
+    ///
     /// In the first seconds after a client has joined a session, Windows Server 2025 can ignore a
-    /// move or make the window smaller by margins it has not told yet (observed live). RDPKit sends
-    /// that move once more when the server tells them, unless something has happened to the window
-    /// since.
+    /// move (observed live). An event then has the window back where it was.
     ///
     /// What the server said before it got the move can still come after it, and puts the window
     /// back in the events. A server that confirms the move puts that right. After one that does
@@ -217,7 +219,7 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
                 windowID: window.id,
                 serverOrigin: origin + primaryPlace,
                 size: size,
-                margins: window.resizeMargins,
+                margins: window.moveMargins ?? window.resizeMargins,
                 isSnapped: isSnapped
             )
             guard send(move) else {
