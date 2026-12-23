@@ -1300,12 +1300,14 @@ private func harnessAfterAnEarlyMove() throws -> RemoteAppHarness {
     try harness.connection.deliverPendingRemoteAppMoves()
     #expect(harness.takeEvents().isEmpty)
 
-    // The server's answer is here already: at 0,25, not 0,0.
+    // The server's answer is here already: at 0,25, not 0,0, and at the size it was.
     #expect(session.moveWindow(window, to: .init(x: 0, y: 0), size: window.size))
     try harness.receiveOrders("2e 13 00 00 08 00 01 01 00 00 00 00 00 00 00 19 00 00 00")
     var refused = window
     refused.origin = .init(x: 0, y: 0)
     window.origin = .init(x: 0, y: 25)
+    window.size = .init(width: 64, height: 32)
+    window.visibleRegion = []
     #expect(harness.takeEvents() == [.windowUpdated(refused), .windowUpdated(window)])
 }
 

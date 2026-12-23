@@ -398,6 +398,11 @@ struct RDPRemoteAppWindowModel {
         return updateWindow(move.windowID) { window, placement in
             window.origin = origin
             if window.size != move.size {
+                placement.beforeMove = placement.beforeMove ?? .init(
+                    size: window.size,
+                    visibleRegion: window.visibleRegion,
+                    regionShift: placement.regionShift
+                )
                 window.size = move.size
                 window.visibleRegion = [RDPRemoteAppRect(
                     left: 0,

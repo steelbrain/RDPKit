@@ -106,6 +106,15 @@ struct RDPRemoteAppServerPlacement: Equatable, Sendable {
     var regionShift = RDPRemoteAppPoint(x: 0, y: 0)
     /// Whether the server has said how wide the resize margins are, 0 included.
     var hasResizeMargins = false
+    /// What the server last said of the window's size, while it has the size of a move of the
+    /// client's.
+    var beforeMove: Size?
+
+    struct Size: Equatable, Sendable {
+        var size: RDPRemoteAppSize
+        var visibleRegion: [RDPRemoteAppRect]
+        var regionShift: RDPRemoteAppPoint
+    }
 
     /// Where the visible offset is, counted from the window's corner.
     var visibleShift: RDPRemoteAppPoint {
@@ -126,6 +135,17 @@ extension RDPRemoteAppWindow {
         primaryPlace: RDPRemoteAppPoint,
         from cursor: inout ByteCursor
     ) throws {
+        if fields.contains(.windowOffset) || fields.contains(.windowSize) {
+            // Windows Server 2025 sends only what differs from what it said before (observed live): a
+            // window moved but not sized as the client asked comes without its size.
+            origin = placement.origin - primaryPlace
+            if let before = placement.beforeMove {
+                size = before.size
+                visibleRegion = before.visibleRegion
+                placement.regionShift = before.regionShift
+                placement.beforeMove = nil
+            }
+        }
         if fields.contains(.owner) {
             let owner = try cursor.readLittleEndianUInt32()
             ownerID = owner == 0 || owner == Self.westonDesktopID ? nil : owner
@@ -207,6 +227,8 @@ extension RDPRemoteAppWindow {
                 )
             }
             placement.regionShift = shift
+            placement.beforeMove?.visibleRegion = visibleRegion
+            placement.beforeMove?.regionShift = shift
         }
         if fields.contains(.noOverlayIcon) {
             overlayIcon = nil
