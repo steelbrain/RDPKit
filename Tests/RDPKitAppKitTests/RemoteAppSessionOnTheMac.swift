@@ -123,8 +123,10 @@ final class RemoteAppMacStandIn: RDPRemoteAppMac {
     /// Off the screen, by whatever does that.
     func windowLeaves(_ window: NSWindow) {
         animations.removeAll { $0.window === window }
-        if window === keyWindow {
-            giveKeyboard(to: NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeKey && $0 !== window })
+        if window === keyWindow || keyWindow?.sheetParent === window {
+            giveKeyboard(to: NSApp.orderedWindows.first {
+                $0.isVisible && $0.canBecomeKey && $0 !== window && $0.sheetParent !== window
+            })
         }
     }
 
@@ -142,6 +144,12 @@ final class RemoteAppMacStandIn: RDPRemoteAppMac {
 /// A window of the app's that is none of the program's.
 final class AppWindow: NSWindow {
     private weak var mac: RemoteAppMacStandIn?
+    /// The window this is a sheet of.
+    weak var parentOfSheet: NSWindow?
+
+    override var sheetParent: NSWindow? {
+        parentOfSheet
+    }
 
     init(_ mac: RemoteAppMacStandIn) {
         self.mac = mac

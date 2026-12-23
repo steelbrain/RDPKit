@@ -579,7 +579,8 @@ public final class RDPRemoteAppWindowsController {
     }
 
     private func isOwn(_ window: NSWindow) -> Bool {
-        window === sessionWindow || presenters.values.contains { $0.window === window }
+        window === sessionWindow || window.sheetParent.map { $0 === sessionWindow } == true
+            || presenters.values.contains { $0.window === window }
     }
 
     /// Takes one of the session's windows off the screen. The keyboard AppKit then gives another of
@@ -587,7 +588,8 @@ public final class RDPRemoteAppWindowsController {
     /// Returns whether the window had the keyboard.
     @discardableResult
     private func takeAway(_ window: NSWindow, by close: () -> Void) -> Bool {
-        let hadKeyboard = window === mac.keyWindow
+        // A sheet goes with its window, and comes back with it.
+        let hadKeyboard = window === mac.keyWindow || mac.keyWindow?.sheetParent === window
         arrange(close)
         if hadKeyboard {
             substituteKeyWindow = mac.keyWindow.flatMap { isOwn($0) ? nil : $0 }

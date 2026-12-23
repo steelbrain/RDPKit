@@ -308,6 +308,30 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.server.asked.isEmpty)
     }
 
+    /// Such as a question of the app's: the keyboard is the session's there too.
+    @Test func theKeyboardGoesFromASheetOfTheSessionWindowToTheProgram() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let sessionWindow = session.appWindow()
+        let sheet = session.appWindow()
+        let settings = session.appWindow()
+        sheet.parentOfSheet = sessionWindow
+        session.windows.sessionWindow = sessionWindow
+        try session.open(remoteWindow(1))
+        session.windows.isSessionWindowRequested = true
+        settings.orderFront(nil)
+        session.mac.choose(sheet)
+
+        // AppKit gives the keyboard to the window in front.
+        session.windows.isSessionWindowRequested = false
+        #expect(session.keyWindowID == 1)
+
+        session.windows.isSessionWindowRequested = true
+        session.mac.choose(sheet)
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+    }
+
     // MARK: - Focus
 
     @Test func theKeyboardGoesWhereTheServerActivatesAWindow() throws {
