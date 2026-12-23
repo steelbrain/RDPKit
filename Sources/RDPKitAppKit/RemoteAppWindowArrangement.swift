@@ -51,6 +51,8 @@ struct RDPRemoteAppWindowArrangement {
     private var leaving: Set<UInt32> = []
     /// The windows the user has seen, on the screen or in the Dock.
     private var seen: Set<UInt32> = []
+    /// The windows the server has had active.
+    private var onceActive: Set<UInt32> = []
     /// `RDPRemoteAppSession.roundsCorners`.
     var roundsCorners = false
 
@@ -69,11 +71,15 @@ struct RDPRemoteAppWindowArrangement {
             hiddenAsMinimized.remove(id)
             leaving.remove(id)
             seen.remove(id)
+            onceActive.remove(id)
         case let .windowOrderChanged(order):
             self.order = order
             isOrderOutdated = false
         case let .activeWindowChanged(id):
             focus.serverActivated(id)
+            if let id {
+                onceActive.insert(id)
+            }
         case let .desktopMonitoringChanged(isMonitored):
             isDesktopMonitored = isMonitored
         default:
@@ -239,8 +245,9 @@ struct RDPRemoteAppWindowArrangement {
         }
         if window.extendedStyle & WindowStyle.toolWindow != 0 {
             // Windows' own menus, and xrdp's, which have a title. Windows makes none of its own the
-            // active window: one that is, is a program's window that belongs to no other.
-            return window.ownerID != nil || focus.activeWindowID != window.id
+            // active window: one that has been, is a program's window that belongs to no other. The
+            // user comes back to it from another app, too, when none is active.
+            return window.ownerID != nil || !onceActive.contains(window.id)
         }
         // Such as the menus of Windows Forms. One can come before the window it belongs to. An owner
         // that is hidden is that of a main window.

@@ -494,6 +494,21 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.server.asked.isEmpty)
     }
 
+    /// It has neither a frame nor a window it belongs to, as a menu of Windows' own.
+    @Test func theKeyboardComesBackToAToolWindow() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        try session.open(remoteWindow(1, "Launcher", style: 0x8000_0000, extendedStyle: 0x80))
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+        session.mac.choose(settings)
+        session.handle(.activeWindowChanged(id: nil))
+        session.mac.choose(try #require(session.nsWindow(1)))
+        #expect(session.keyWindowID == 1)
+        #expect(session.server.takeAsked() == ["deactivate 1", "activate 1"])
+    }
+
     /// The user leaves the app and is back within 20 ms: Windows Server 2025 loses the switch back,
     /// says that no window is active, and what is typed goes nowhere (observed live).
     @Test func theServerIsToldAgainWhereItHasNoWindowActive() throws {

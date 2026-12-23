@@ -197,12 +197,18 @@ private final class Told<State> {
 }
 
 /// Such as a program's search bar, which the user could not type into otherwise.
-@Test func aToolWindowOfItsOwnTakesTheKeyboardWhileItIsActive() {
+@Test func aToolWindowOfItsOwnTakesTheKeyboardOnceItWasActive() {
     var launcher = model([window(1, style: (0x8000_0000, 0x0000_0088))])
     #expect(launcher.presentations[1]?.isPopup == true)
     launcher.apply(.activeWindowChanged(id: 1))
     #expect(launcher.presentations[1]?.isPopup == false)
     #expect(launcher.windowToActivate == 1)
+    launcher.apply(.activeWindowChanged(id: nil))
+    #expect(launcher.presentations[1]?.isPopup == false)
+    // Windows can use the number again, for a menu.
+    launcher.apply(.windowDeleted(id: 1))
+    launcher.apply(.windowCreated(window(1, style: (0x8000_0000, 0x0000_0088))))
+    #expect(launcher.presentations[1]?.isPopup == true)
 }
 
 /// Windows says that a dialog is active before it says its title, 190 ms later once (observed live).
