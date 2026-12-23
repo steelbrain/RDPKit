@@ -1168,17 +1168,85 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
     }
 }
 
+/// Many moves in a row: what comes after the last can still be the answers to those before, and Windows
+/// Server 2025 tells wrong margins for a moment, which the next move then has.
+@Test func lastOfManyOwnMovesIsSentAgain() throws {
+    let last = WindowPlace(x: 140, y: 50, width: 64, height: 32)
+    let earlier = [askedPlace, WindowPlace(x: 120, y: 50, width: 64, height: 32), WindowPlace(x: 130, y: 40, width: 64, height: 32)]
+    let smaller = last.less(frame: 7)
+    let placeAlone = "2e 13 00 00 08 00 01 01 00 00 00" + uint32Hex([UInt32(smaller.x), UInt32(smaller.y)])
+    let sizeAlone = "2e 13 00 00 04 00 01 01 00 00 00" + uint32Hex([smaller.width, smaller.height])
+    let answers = earlier.map { $0.less(frame: 7).order }
+    for orders in [
+        answers + [smaller.order],
+        answers + [placeAlone],
+        answers + [smaller.order(margins: [7, 7, 0, 7])],
+        [placeAlone, sizeAlone],
+        [sizeAlone, placeAlone],
+    ] {
+        let harness = try harness(listing: shownWindow)
+        for place in earlier + [last] {
+            _ = try harness.move(to: place)
+        }
+        try harness.receiveOrders(orders)
+        #expect(try harness.sentPDUs() == [last.move(frame: 7)])
+        #expect(harness.place == last)
+    }
+
+    for wrong: [UInt32] in [[0, 0, 0, 0], [12, 2, 3, 4], [12, 2, 2, 5]] {
+        let harness = try harness(listing: startPlace.listed(margins: [7, 7, 0, 7]))
+        #expect(try harness.move() == [askedPlace.move(frame: 7)])
+        try harness.receiveOrders(startPlace.order(margins: wrong))
+        _ = try harness.move(to: last)
+        try harness.receiveOrders(askedPlace.order(margins: [7, 7, 0, 7]))
+        #expect(try harness.sentPDUs().isEmpty)
+        // Windows takes its 7 pixels off what the margins made of the place.
+        try harness.receiveOrders(WindowPlace(
+            x: 147 - Int32(wrong[0]),
+            y: 50 - Int32(wrong[2]),
+            width: 50 + wrong[0] + wrong[1],
+            height: 25 + wrong[2] + wrong[3]
+        ).order)
+        #expect(try harness.sentPDUs() == [last.move(frame: 7)])
+        #expect(harness.place == last)
+    }
+}
+
+/// The answer to an earlier move can be to the last as if that lacked a frame: here one of 10 pixels.
+@Test func answerToAnEarlierOwnMoveTeachesNoFrame() throws {
+    let steps = [WindowPlace(x: 90, y: 50, width: 84, height: 42), WindowPlace(x: 80, y: 50, width: 104, height: 52)]
+    let harness = try harness(listing: askedPlace.listed(margins: [7, 7, 0, 7]))
+    for place in steps {
+        #expect(try harness.move(to: place) == [place.move(frame: 7)])
+    }
+    for place in steps {
+        try harness.receiveOrders(place.order)
+        #expect(try harness.sentPDUs().isEmpty)
+    }
+    #expect(harness.place == steps[1])
+}
+
+/// The user lets go of a window where it was: an order about something else has it where the move asks.
+@Test func ownMoveToTheSamePlaceIsAnsweredToo() throws {
+    let harness = try harness(listing: startPlace.listed(margins: [0, 0, 0, 0]))
+    #expect(try harness.move(to: startPlace) == [startPlace.move(frame: 0)])
+    try harness.receiveOrders("2e 0f 00 04 00 00 01 01 00 00 00 02 00 41 00", startPlace.less(frame: 2).order)
+    #expect(try harness.sentPDUs() == [startPlace.move(frame: 2)])
+}
+
 /// The program can insist on its place.
 @Test func ownMoveIsSentAgainOnlyOnce() throws {
-    let harness = try harness(listing: shownWindow)
-    _ = try harness.move()
     let smaller = askedPlace.less(frame: 7)
-    // The margins come with the answer.
-    try harness.receiveOrders(smaller.order(margins: [7, 7, 0, 7]))
-    #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
-    try harness.receiveOrders(smaller.less(frame: 3).order, smaller.order)
-    #expect(try harness.sentPDUs().isEmpty)
-    #expect(harness.place == smaller)
+    // The margins can come with the answer.
+    for answer in [smaller.order, smaller.order(margins: [7, 7, 0, 7])] {
+        let harness = try harness(listing: shownWindow)
+        _ = try harness.move()
+        try harness.receiveOrders(answer)
+        #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
+        try harness.receiveOrders(smaller.less(frame: 3).order, smaller.order)
+        #expect(try harness.sentPDUs().isEmpty)
+        #expect(harness.place == smaller)
+    }
 }
 
 /// It can leave the desktop before it has said what it made of the move, and list the window there.
@@ -1198,6 +1266,20 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
     try harness.receiveOrders([shownWindowDeleted, desktopNotMonitored] + list)
     #expect(try harness.sentPDUs().isEmpty)
     #expect(harness.place == askedPlace.less(frame: 7))
+}
+
+/// The app moves the window before it hears that the server has left the desktop.
+@Test func ownMoveCanCrossTheServersLeaving() throws {
+    let harness = try harness(listing: shownWindow)
+    let window = try #require(harness.connection.remoteApp?.model.windows[1])
+    try harness.receiveOrders(shownWindowDeleted, desktopNotMonitored)
+    #expect(try harness.move(window) == [askedPlace.move(frame: 0)])
+    try harness.receiveOrders(
+        synchronizationBegan,
+        askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7]),
+        synchronizationCompleted
+    )
+    #expect(try harness.sentPDUs() == [askedPlace.move(frame: 7)])
 }
 
 /// Windows Server 2025 can take its time: it listed the window where it had been, and moved it 2
@@ -1276,28 +1358,33 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
         // Windows did nothing with it, and says so when it is back at the desktop.
         (shownWindow, away + [known, synchronizationCompleted]),
         (known, [startPlace.order]),
-        // Programs with a size of their own: whole characters, a least size, a ratio from the top left,
-        // the middle or the right edge, and one that takes no size at all.
-        (known, [WindowPlace(x: 100, y: 50, width: 60, height: 25).order]),
-        (known, [WindowPlace(x: 100, y: 50, width: 122, height: 32).order]),
-        (known, [WindowPlace(x: 100, y: 50, width: 50, height: 32).order]),
-        (known, [WindowPlace(x: 107, y: 53, width: 50, height: 26).order]),
-        (known, [WindowPlace(x: 107, y: 50, width: 50, height: 32).order]),
-        (known, [WindowPlace(x: 107, y: 50, width: 57, height: 32).order]),
-        (shownWindow, [WindowPlace(x: 107, y: 50, width: 46, height: 25).order]),
         // The program moves it after the answer.
         (known, [askedPlace.order, askedPlace.less(frame: 7).order]),
+        (shownWindow, [askedPlace.order, askedPlace.less(frame: 7).order]),
         // As Windows Server 2025 maximized a window, with and without its margins told before: the frame
         // is on all four sides, and the order that says it is maximized can come after.
         (shownWindow, [WindowPlace(x: 108, y: 58, width: 48, height: 16).order(margins: [8, 8, 8, 8])]),
         (known, [WindowPlace(x: 101, y: 58, width: 62, height: 23).order(margins: [8, 8, 8, 8])]),
-        (known, [WindowPlace(x: 101, y: 50, width: 62, height: 31).order(margins: [8, 8, 0, 8])]),
         (shownWindow, away + [askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7], showState: 3)]),
         (shownWindow, ["2e 0c 00 10 00 00 01 01 00 00 00 02", "2e 0c 00 10 00 00 01 01 00 00 00 05", askedPlace.less(frame: 7).order]),
         // Another window with the ID of this one, which was closed.
         (shownWindow, [shownWindowDeleted, askedPlace.less(frame: 7).listed(margins: [7, 7, 0, 7])]),
     ]
-    for (index, ending) in endings.enumerated() {
+    // Programs with a size of their own: whole characters, a least size, a ratio from the top left, the
+    // middle or the right edge, and one that takes no size at all.
+    let programs = [
+        WindowPlace(x: 100, y: 50, width: 60, height: 25),
+        WindowPlace(x: 107, y: 50, width: 46, height: 25),
+        WindowPlace(x: 100, y: 50, width: 122, height: 32),
+        WindowPlace(x: 100, y: 50, width: 50, height: 32),
+        WindowPlace(x: 107, y: 53, width: 50, height: 26),
+        WindowPlace(x: 107, y: 53, width: 50, height: 22),
+        WindowPlace(x: 107, y: 50, width: 50, height: 32),
+        WindowPlace(x: 107, y: 50, width: 57, height: 32),
+    ].flatMap { place in
+        [shownWindow, known].map { (window: $0, orders: [place.order]) }
+    }
+    for (index, ending) in (endings + programs).enumerated() {
         let harness = try harness(listing: ending.window)
         _ = try harness.move()
         try harness.receiveOrders(ending.orders)
@@ -1332,6 +1419,31 @@ func ownMoveIsSentAgainWithTheFrameItLacked(window: String, frame: Int) throws {
     try moved.connection.deliverPendingRemoteAppMoves()
     session.repeatMove(move)
     #expect(try moved.sentPDUs() == [askedPlace.move(frame: 0)])
+}
+
+/// Wider than that, it is the program's doing, unless the server tells a frame as wide.
+@Test func ownMoveIsSentAgainForNoFrameOver32Pixels() throws {
+    let place = WindowPlace(x: 100, y: 50, width: 400, height: 300)
+    for (told, frame, isSentAgain) in [(0, 32, true), (0, 33, false), (33, 33, true)] as [(UInt32, UInt32, Bool)] {
+        let harness = try harness(listing: startPlace.listed(margins: [told, told, 0, told]))
+        _ = try harness.move(RDPRemoteAppWindow(id: 1), to: place)
+        try harness.receiveOrders(place.less(frame: frame).order)
+        #expect(try harness.sentPDUs() == (isSentAgain ? [place.move(frame: Int(frame))] : []))
+    }
+}
+
+/// Windows Server 2025 told the margins and place of a maximized window before it said that it was
+/// maximized.
+@Test func ownMoveOfAWindowMaximizedSinceIsForgotten() throws {
+    let harness = try harness(listing: startPlace.listed(margins: [7, 7, 0, 7]))
+    _ = try harness.move()
+    try harness.receiveOrders(
+        WindowPlace(x: 0, y: 0, width: 1_280, height: 800).order(margins: [8, 8, 8, 8]),
+        "2e 0c 00 10 00 00 01 01 00 00 00 03",
+        "2e 0c 00 10 00 00 01 01 00 00 00 05",
+        askedPlace.less(frame: 7).order(margins: [7, 7, 0, 7])
+    )
+    #expect(try harness.sentPDUs().isEmpty)
 }
 
 /// The app moves the window as it was before the margins came.

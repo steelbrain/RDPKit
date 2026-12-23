@@ -192,7 +192,12 @@ public final class RDPRemoteAppSession: @unchecked Sendable {
     ///
     /// Windows takes a frame nobody sees off the place asked for, and does not always tell it:
     /// Windows Server 2025 made a dialog 4x2 pixels smaller (observed live). RDPKit then sends the
-    /// move once more, larger by what the answer lacks, and includes that in later moves.
+    /// move once more, larger by what the answer lacks, and includes that in later moves. The window
+    /// stays smaller when the program keeps to sizes of its own, such as whole characters, or when it
+    /// was already where the frame's loss puts it, as Windows then says nothing.
+    ///
+    /// Call this once, as the user lets go. After many moves in a row the events have the window
+    /// where the earlier ones put it for a while, and smaller at first.
     ///
     /// Nearly every move can be ignored in the first seconds after a client has joined a session that
     /// was open already: Windows Server 2025 did nothing with 7 of 8 (observed live). RDPKit does not

@@ -104,8 +104,6 @@ struct RDPRemoteAppServerPlacement: Equatable, Sendable {
     var visibleOffset = RDPRemoteAppPoint(x: 0, y: 0)
     /// How far the region kept is from the rectangles as they came.
     var regionShift = RDPRemoteAppPoint(x: 0, y: 0)
-    /// Whether the server has said how wide the resize margins are, 0 included.
-    var hasResizeMargins = false
     /// What the server last said of the window's size, while it has the size of a move of the
     /// client's.
     var beforeMove: Size?
@@ -180,9 +178,6 @@ extension RDPRemoteAppWindow {
         if fields.contains(.resizeMarginY) {
             resizeMargins.top = try cursor.readLittleEndianUInt32()
             resizeMargins.bottom = try cursor.readLittleEndianUInt32()
-        }
-        if fields.contains(.resizeMarginX) || fields.contains(.resizeMarginY) {
-            placement.hasResizeMargins = true
         }
         if fields.contains(.renderPlugInContent) {
             isDrawnByPlugIn = try cursor.readUInt8() != 0
