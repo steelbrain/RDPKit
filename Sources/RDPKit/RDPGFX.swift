@@ -345,6 +345,8 @@ struct RDPGFXResetGraphicsPDU: Equatable, Sendable {
         let monitorCount = try cursor.readLittleEndianUInt32()
         guard width <= maximumDimension,
               height <= maximumDimension,
+              // The bound a desktop has without RDPGFX too (`RDPClientConnection.acceptsDesktopSize`).
+              Int(width) * Int(height) * 4 <= RDPGFXSurfaceCompositor.maximumSurfaceByteCount,
               monitorCount <= maximumMonitorCount
         else {
             throw RDPDecodeError.invalidRDPGFXPDU

@@ -570,12 +570,26 @@ import Testing
 @Test func parsesResetGraphicsWithinSpecLimits() throws {
     let reset = try RDPGFXResetGraphicsPDU.parse(from: RDPGFXHeader.parse(from: resetGraphicsMessage(
         width: RDPGFXResetGraphicsPDU.maximumDimension,
-        height: RDPGFXResetGraphicsPDU.maximumDimension,
+        height: 8_192,
         monitorCount: RDPGFXResetGraphicsPDU.maximumMonitorCount
     )))
 
     #expect(reset.width == RDPGFXResetGraphicsPDU.maximumDimension)
-    #expect(reset.height == RDPGFXResetGraphicsPDU.maximumDimension)
+    #expect(reset.height == 8_192)
+}
+
+/// The picture of an output takes 4 bytes a pixel, and is refused past the 1 GiB all surfaces can take.
+@Test(arguments: [
+    (RDPGFXResetGraphicsPDU.maximumDimension + 1, 1),
+    (1, RDPGFXResetGraphicsPDU.maximumDimension + 1),
+    (16_384, 16_385),
+    (RDPGFXResetGraphicsPDU.maximumDimension, RDPGFXResetGraphicsPDU.maximumDimension),
+] as [(UInt32, UInt32)])
+func refusesResetGraphicsTooLargeToShow(size: (width: UInt32, height: UInt32)) throws {
+    let message = try RDPGFXHeader.parse(from: resetGraphicsMessage(width: size.width, height: size.height, monitorCount: 0))
+    #expect(throws: RDPDecodeError.invalidRDPGFXPDU) {
+        try RDPGFXResetGraphicsPDU.parse(from: message)
+    }
 }
 
 @Test func parsesResetGraphicsWithExclusiveMonitorBounds() throws {
