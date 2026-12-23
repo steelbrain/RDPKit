@@ -446,22 +446,23 @@ extension RDPClientConnection {
     private func deliverEndedFrame(_ frameID: UInt32?) throws -> Bool {
         let frames = endedFrameSnapshots(frameID: frameID)
         pendingGraphicsUpdates = RDPPendingGraphicsUpdates()
-        let isShown = try deliver(frames)
+        let isShown = try deliver(frames, areServerFrames: frameID != nil)
         graphicsCompositor?.takeSurfacesLackingVideo().forEach(videoFrameWasNotPresented)
         return isShown
     }
 
     /// Records the snapshots, then calls the application; returns whether it
     /// showed any. A throwing handler ends the session and the frame is not
-    /// acknowledged, unless it throws `RDPGraphicsFrameNotPresented`.
-    private func deliver(_ frames: [RDPGraphicsFrameSnapshot]) throws -> Bool {
+    /// acknowledged, unless it throws `RDPGraphicsFrameNotPresented`. A capture run
+    /// records what the server's frames bring, and none of what shows between them.
+    private func deliver(_ frames: [RDPGraphicsFrameSnapshot], areServerFrames: Bool = true) throws -> Bool {
         let resetCount = displayLayouts.graphicsResetCount
         let frames = frames.map { frame in
             var frame = frame
             frame.graphicsResetCount = resetCount
             return frame
         }
-        for frame in frames where targetFrameCount == nil || countsFramesForCapture {
+        for frame in frames where targetFrameCount == nil || areServerFrames && countsFramesForCapture {
             if report.rdpGraphicsFirstFrame == nil {
                 report.rdpGraphicsFirstFrame = frame
             }
@@ -477,17 +478,21 @@ extension RDPClientConnection {
         for frame in frames {
             framesHandedOver += 1
             keyframeRequests.surfacesDeleted(frame.deletedSurfaceIDs)
+            let isWindowPicture = frame.windowMapping != nil && frame.changesSurface
             do {
                 try callbacks.onGraphicsFrame?(frame)
                 presented = true
                 report.presentedFrameCount = (report.presentedFrameCount ?? 0) + 1
                 report.runPresentedFrameCount = (report.runPresentedFrameCount ?? 0) + 1
                 noteKeyframeRecovery(byPresenting: frame)
-                if frame.windowMapping != nil, frame.changesSurface {
-                    graphicsCompositor?.notePicture(ofSurface: frame.surfaceID)
+                if isWindowPicture {
+                    graphicsCompositor?.notePicture(ofSurface: frame.surfaceID, isShown: true)
                 }
             } catch let notPresented as RDPGraphicsFrameNotPresented {
                 frameNotPresentedReason = notPresented.reason
+                if isWindowPicture {
+                    graphicsCompositor?.notePicture(ofSurface: frame.surfaceID, isShown: false)
+                }
                 if frame.contentKind == .video {
                     videoFrameWasNotPresented(surfaceID: frame.surfaceID)
                 }

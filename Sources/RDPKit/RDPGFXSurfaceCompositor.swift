@@ -54,8 +54,8 @@ final class RDPGFXSurfaceCompositor {
         var decodedRectsAreExact = true
         /// Whether anything was drawn here.
         private(set) var isDrawn = false
-        /// Whether the app has dropped the window's picture, told that the window is gone, and got
-        /// none since.
+        /// Whether the app has dropped the window's picture, told that the window is gone, or
+        /// refused it, and got none since.
         var isPictureForgotten = false
         /// Whether the decoder holds this surface: it gets the updates of a mapped surface,
         /// and of an unmapped one its copies wrote to.
@@ -688,9 +688,10 @@ final class RDPGFXSurfaceCompositor {
         }
     }
 
-    /// Notes that the app got the picture of the window the surface is in.
-    func notePicture(ofSurface surfaceID: UInt16) {
-        surfaces[surfaceID]?.isPictureForgotten = false
+    /// Notes that the app got the picture of the window the surface is in, and whether it showed
+    /// that or refused it.
+    func notePicture(ofSurface surfaceID: UInt16, isShown: Bool) {
+        surfaces[surfaceID]?.isPictureForgotten = !isShown
     }
 
     /// Has `takeRedrawFrames` name a window's surface if its picture is forgotten; returns

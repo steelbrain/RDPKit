@@ -15,6 +15,8 @@ private final class PictureHarness {
         var frameIDs: [UInt32?] = []
         /// The window whose creation makes the app cancel the session.
         var cancellingWindowID: UInt32?
+        /// Whether the app decodes the next picture but does not show it.
+        var refusesNextPicture = false
     }
 
     private let app: Locked<App>
@@ -40,6 +42,9 @@ private final class PictureHarness {
                 do {
                     let picture = try ShownPicture(presentation)
                     app.withLock { app in
+                        guard !app.refusesNextPicture else {
+                            return
+                        }
                         guard let id = presentation.frame.windowMapping?.windowID else {
                             app.log.append("desktop")
                             return
@@ -76,6 +81,13 @@ private final class PictureHarness {
             onGraphicsFrame: { frame in
                 app.withLock { $0.frameIDs.append(frame.frameID) }
                 try queue.submitAndWait(frame, receivedAt: Date(), shouldContinue: { true }).requirePresented()
+                try app.withLock { app in
+                    if app.refusesNextPicture {
+                        app.refusesNextPicture = false
+                        app.log.append("refused")
+                        throw RDPGraphicsFrameNotPresented(reason: "refused")
+                    }
+                }
             },
             cancellation: cancellation
         )
@@ -92,6 +104,10 @@ private final class PictureHarness {
 
     func cancel(atWindow id: UInt32) {
         app.withLock { $0.cancellingWindowID = id }
+    }
+
+    func refuseNextPicture() {
+        app.withLock { $0.refusesNextPicture = true }
     }
 
     /// RDPGFX PDUs, in no frame of their own.
@@ -290,6 +306,30 @@ private func aWindowListedAgainShowsWhatTheAppLacks(absence: Absence) throws {
     #expect(harness.takeLog() == ["picture 5"])
 }
 
+/// A window's new surface, drawn while the window is gone, shows once the window is listed, though the
+/// app refused its first picture; and so does one that the app refused as it was handed over again.
+@Test func aRefusedPictureComesAgainWithItsWindow() throws {
+    let harness = try PictureHarness()
+    try harness.list(5)
+    try harness.graphics(createSurface(1, width: 64, height: 64), mapToWindow(surface: 1, window: 5))
+    try harness.frame(fill(1, [0, 0, 0xFF, 0xFF]))
+    try harness.deleteAll()
+    _ = harness.takeLog()
+
+    harness.refuseNextPicture()
+    try harness.frame(createSurface(2, width: 64, height: 64), mapToWindow(surface: 2, window: 5), deleteSurface(1), fill(2, green))
+    try harness.list(5)
+    #expect(harness.takeLog() == ["refused", "created 5", "picture 5"])
+    #expect(harness.pixel(ofWindow: 5) == green)
+
+    harness.refuseNextPicture()
+    for picture in ["refused", "picture 5"] {
+        try harness.deleteAll()
+        try harness.list(5)
+        #expect(harness.takeLog() == ["deleted 5", "created 5", picture])
+    }
+}
+
 /// A window listed within an RDPGFX frame shows at its end, once with all the frame draws there.
 @Test(arguments: ["nothing", "a fill", "video"])
 func aWindowListedAgainWithinAFrameShowsAtItsEnd(drawn: String) throws {
@@ -315,8 +355,8 @@ func aWindowListedAgainWithinAFrameShowsAtItsEnd(drawn: String) throws {
     #expect(harness.connection.report.rdpGraphicsFrameAcknowledgeCount == 2)
 }
 
-/// A picture handed over again is no frame of the server's: a capture run counts none and waits no
-/// longer for the next.
+/// A picture handed over again is no frame of the server's: a capture run neither counts nor records
+/// it, and waits no longer for the next.
 @Test func aPictureHandedOverAgainCountsForNoCapture() throws {
     let harness = try PictureHarness(captureLimit: 2)
     try harness.graphics(createSurface(1, width: 64, height: 64), mapToWindow(surface: 1, window: 5))
@@ -336,6 +376,7 @@ func aWindowListedAgainWithinAFrameShowsAtItsEnd(drawn: String) throws {
 
     try harness.frame(fill(1, green))
     #expect(harness.connection.graphicsFramesCaptured == 2)
+    #expect(harness.connection.report.rdpGraphicsFrames?.map(\.frameID) == [1, 2])
 }
 
 /// An app that cancels while the windows are listed gets no more pictures.
