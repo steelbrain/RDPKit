@@ -87,7 +87,7 @@ extension RDPClientConnection {
             if let endedFrameID {
                 try finishGraphicsFrame(endedFrameID)
             } else if isMappedOutsideFrame {
-                try showMappedSurfaces()
+                try showRedrawnSurfaces()
             }
         }
     }
@@ -299,7 +299,7 @@ extension RDPClientConnection {
             if frame.contentKind != .video || frame.windowMapping != nil, completedSurfaceIDs.contains(frame.surfaceID) {
                 frames[index].isCompletedLaterInFrame = true
             }
-            if frame.contentKind != .video, frame.surfaceCopy.map({ $0.destination == .surface(frame.surfaceID) }) ?? true {
+            if frame.contentKind != .video, frame.changesSurface {
                 completedSurfaceIDs.insert(frame.surfaceID)
             }
         }
@@ -418,11 +418,27 @@ extension RDPClientConnection {
 
     /// Shows a surface mapped between frames where it is now. Weston maps a window's surface so
     /// when only its scale changes (rdprail.c:2941-2978 in microsoft/weston-mirror), and may not
-    /// draw it for long after.
-    private func showMappedSurfaces() throws {
-        if try deliverEndedFrame(nil) {
+    /// draw it for long after. The server sent no frame, so a capture run goes on waiting for one.
+    private func showRedrawnSurfaces() throws {
+        if try deliverEndedFrame(nil), targetFrameCount == nil {
             startPhase(awaitingFrame: true)
         }
+    }
+
+    /// Hands the app the picture of a RemoteApp window that was just created, if it has dropped
+    /// the one it had because the window was deleted. When a client joins its session, Windows
+    /// Server 2025 can list and draw the windows, delete them as it changes desktops, and list
+    /// them again seconds later on the same surfaces, which it draws no more (observed live).
+    /// Within an RDPGFX frame, the frame's end shows them, with all it draws.
+    func showForgottenPicture(ofWindow windowID: UInt32) throws {
+        guard graphicsCompositor?.redrawForgottenPicture(ofWindow: UInt64(windowID)) == true,
+              graphicsFrameTracker.activeFrameID == nil
+        else {
+            return
+        }
+        // An Orders update can create thousands of windows.
+        try callbacks.throwIfCancelledWithoutPolling()
+        try showRedrawnSurfaces()
     }
 
     /// Hands the application the ended frame's snapshots and returns whether it showed any. Asks
@@ -467,6 +483,9 @@ extension RDPClientConnection {
                 report.presentedFrameCount = (report.presentedFrameCount ?? 0) + 1
                 report.runPresentedFrameCount = (report.runPresentedFrameCount ?? 0) + 1
                 noteKeyframeRecovery(byPresenting: frame)
+                if frame.windowMapping != nil, frame.changesSurface {
+                    graphicsCompositor?.notePicture(ofSurface: frame.surfaceID)
+                }
             } catch let notPresented as RDPGraphicsFrameNotPresented {
                 frameNotPresentedReason = notPresented.reason
                 if frame.contentKind == .video {

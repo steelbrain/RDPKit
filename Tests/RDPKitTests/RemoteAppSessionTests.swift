@@ -9,7 +9,7 @@ private let railChannelID: UInt16 = 1010
 
 /// A connection with a rail channel, as one is once its channels are joined, and what it sends
 /// and tells the app.
-private final class RemoteAppHarness {
+final class RemoteAppHarness {
     let embedded = EmbeddedChannel()
     let connection: RDPClientConnection
     let events = Locked<[RDPRemoteAppEvent]>([])
@@ -17,7 +17,10 @@ private final class RemoteAppHarness {
 
     init(
         configure: (inout RDPConnectionConfiguration) -> Void = { _ in },
-        onReady: @escaping @Sendable (RDPRemoteAppSession) -> Void = { _ in }
+        onReady: @escaping @Sendable (RDPRemoteAppSession) -> Void = { _ in },
+        onEvent: @escaping @Sendable (RDPRemoteAppEvent) -> Void = { _ in },
+        onGraphicsFrame: RDPGraphicsFrameHandler? = nil,
+        cancellation: RDPConnectionCancellation? = nil
     ) throws {
         try embedded.connect(to: SocketAddress(ipAddress: "127.0.0.1", port: 3389)).wait()
         let reader = RDPTransportReader(onWireReceive: nil, transcript: nil)
@@ -31,11 +34,16 @@ private final class RemoteAppHarness {
         let events = events
         let sessions = sessions
         let callbacks = RDPSessionCallbacks(
+            onGraphicsFrame: onGraphicsFrame,
             onRemoteAppReady: { session in
                 sessions.withLock { $0.append(session) }
                 onReady(session)
             },
-            onRemoteAppEvent: { event in events.withLock { $0.append(event) } }
+            onRemoteAppEvent: { event in
+                events.withLock { $0.append(event) }
+                onEvent(event)
+            },
+            cancellation: cancellation
         )
         connection = RDPClientConnection(configuration: configuration, callbacks: callbacks)
         connection.transport = RDPTransport(

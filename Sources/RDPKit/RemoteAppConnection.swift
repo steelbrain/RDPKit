@@ -537,6 +537,10 @@ extension RDPClientConnection {
         for event in events ?? [] {
             callbacks.onRemoteAppEvent?(event)
             switch event {
+            case let .windowCreated(window):
+                try showForgottenPicture(ofWindow: window.id)
+            case let .windowDeleted(id):
+                graphicsCompositor?.forgetPicture(ofWindow: UInt64(id))
             case let .desktopMonitoringChanged(isMonitored):
                 remoteApp?.refusalStart = nil
                 if !isMonitored {

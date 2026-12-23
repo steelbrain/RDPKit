@@ -320,9 +320,19 @@ public enum RDPRemoteAppEvent: Equatable, Sendable {
     /// again itself after ``RDPRemoteAppLaunchCode/hookNotLoaded`` and
     /// ``RDPRemoteAppLaunchCode/sessionLocked``.
     case launchCompleted(RDPRemoteAppLaunchResult)
+    /// A new window, or one listed again: Windows Server 2025 can delete all windows and create the
+    /// same ones seconds later when a client joins its session (observed live).
+    ///
+    /// Where windows have pictures of their own (``RDPGraphicsFrameSnapshot/windowMapping``), the
+    /// last one `onGraphicsFrame` got since the window was last deleted is its current picture. It
+    /// can come before this event, so keep pictures of windows not created yet. If the window's
+    /// last picture came before it was deleted, `onGraphicsFrame` gets that again right after this
+    /// event, without a ``RDPGraphicsFrameSnapshot/frameID``, or at the end of the RDPGFX frame
+    /// the event comes in.
     case windowCreated(RDPRemoteAppWindow)
     /// The window with everything it holds, whichever part changed.
     case windowUpdated(RDPRemoteAppWindow)
+    /// The window is gone, and an app can drop its picture.
     case windowDeleted(id: UInt32)
     case notificationIconCreated(RDPRemoteAppNotificationIcon)
     case notificationIconUpdated(RDPRemoteAppNotificationIcon)

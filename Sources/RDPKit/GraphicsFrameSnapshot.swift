@@ -604,6 +604,11 @@ extension RDPGraphicsFrameSnapshot {
         }
     }
 
+    /// Whether the update is one of ``surfaceID``'s pixels, not a copy of them to the cache.
+    var changesSurface: Bool {
+        surfaceCopy.map { $0.destination == .surface(surfaceID) } ?? true
+    }
+
     /// Whether H.264 video has a sequence parameter set at its start, where a keyframe has its
     /// own: a quick look that rules out most other video.
     var startsWithParameterSet: Bool {
