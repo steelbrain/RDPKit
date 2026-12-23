@@ -81,8 +81,7 @@ func remoteAppWindowViewportMapsPointsToTheDesktop(origin: RDPLocalCoordinateOri
     let viewport = viewport(partlyOff, bounds: CGRect(x: 0, y: 0, width: 200, height: 100))
 
     #expect(viewport.contentRect == CGRect(x: 0, y: 0, width: 200, height: 100))
-    #expect(viewport.sourceRect == RDPFrameRect(left: 0, top: 0, right: 180, bottom: 90))
-    #expect(viewport.sourceContentRect == CGRect(x: 20, y: 0, width: 180, height: 90))
+    #expect(viewport.desktopContentRect == CGRect(x: 20, y: 90 - 720, width: 1_280, height: 720))
     #expect(viewport.visibleContentRects == [
         CGRect(x: 20, y: 70, width: 180, height: 20),
         CGRect(x: 50, y: 0, width: 50, height: 70),
@@ -90,6 +89,19 @@ func remoteAppWindowViewportMapsPointsToTheDesktop(origin: RDPLocalCoordinateOri
     #expect(viewport.remotePoint(from: CGPoint(x: 19, y: 50)) == nil)
     #expect(viewport.remotePoint(from: CGPoint(x: 20, y: 90)) == RDPRemotePoint(x: 0, y: 0))
     #expect(viewport.nearestRemotePoint(from: CGPoint(x: 5, y: 50)) == RDPRemotePoint(x: 0, y: 40))
+}
+
+/// The same with a top-left origin, as in a flipped view or on iOS, and at half the size.
+@Test func remoteAppWindowViewportPlacesTheDesktopFromATopLeftOrigin() {
+    var partlyOff = window(x: -20, y: -10, width: 200, height: 100)
+    partlyOff.visibleRegion = [RDPRemoteAppRect(left: 0, top: 0, right: 200, bottom: 30)]
+    let viewport = viewport(partlyOff, bounds: CGRect(x: 0, y: 0, width: 100, height: 60), origin: .topLeft)
+
+    #expect(viewport.contentRect == CGRect(x: 0, y: 5, width: 100, height: 50))
+    #expect(viewport.desktopContentRect == CGRect(x: 10, y: 10, width: 640, height: 360))
+    #expect(viewport.visibleContentRects == [CGRect(x: 10, y: 10, width: 90, height: 10)])
+    #expect(viewport.remotePoint(from: CGPoint(x: 10, y: 10)) == RDPRemotePoint(x: 0, y: 0))
+    #expect(viewport.nearestRemotePoint(from: CGPoint(x: 110, y: 70)) == RDPRemotePoint(x: 200, y: 120))
 }
 
 /// Nothing of a window that lies off the desktop, or has no size yet, is on the desktop's picture.
@@ -104,8 +116,6 @@ func remoteAppWindowViewportMapsPointsToTheDesktop(origin: RDPLocalCoordinateOri
     for viewport in windows.map({ viewport($0, bounds: bounds) })
         + [viewport(window(x: 0, y: 0, width: 200, height: 100), desktop: .zero, bounds: bounds)]
     {
-        #expect(viewport.sourceRect == nil)
-        #expect(viewport.sourceContentRect == .zero)
         #expect(viewport.visibleContentRects.isEmpty)
         #expect(viewport.remotePoint(from: CGPoint(x: 100, y: 50)) == nil)
     }
@@ -127,7 +137,7 @@ func remoteAppWindowViewportMapsPointsToTheDesktop(origin: RDPLocalCoordinateOri
     )
 
     #expect(viewport.windowOrigin == RDPRemoteAppPoint(x: 1_180, y: 150))
-    #expect(viewport.sourceRect == RDPFrameRect(left: 1_180, top: 150, right: 1_380, bottom: 250))
+    #expect(viewport.desktopContentRect == CGRect(x: -1_180, y: -150, width: 2_560, height: 820))
     #expect(viewport.remotePoint(from: CGPoint(x: 1, y: 2)) == RDPRemotePoint(x: 1_181, y: 152))
 }
 
@@ -139,7 +149,8 @@ func remoteAppWindowViewportMapsPointsToTheDesktop(origin: RDPLocalCoordinateOri
     )
 
     #expect(viewport.contentRect == CGRect(x: 0, y: 100, width: 400, height: 200))
-    #expect(viewport.sourceContentRect == viewport.contentRect)
+    #expect(viewport.visibleContentRects == [viewport.contentRect])
+    #expect(viewport.desktopContentRect == CGRect(x: -200, y: 500 - 1_440, width: 2_560, height: 1_440))
     #expect(viewport.remotePoint(from: CGPoint(x: 200, y: 350)) == nil)
     #expect(viewport.remotePoint(from: CGPoint(x: 200, y: 300)) == RDPRemotePoint(x: 200, y: 100))
 }

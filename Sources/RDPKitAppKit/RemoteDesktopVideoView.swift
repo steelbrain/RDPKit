@@ -6,7 +6,7 @@ import RDPKit
 
 /// Where `RDPRemoteDesktopVideoView` lays out its video, in the view's coordinates.
 public struct RDPRemoteDesktopVideoLayout: Equatable, Sendable {
-    /// Where the video layer goes; the layer aspect-fits the frame into it.
+    /// Where the frame goes, or the view's `sourceRect` of it, aspect-fit and centred.
     public var videoFrame: CGRect
     /// What the video is clipped to, such as the monitors a client shows; nil shows all of it.
     public var clipRect: CGRect?
@@ -14,6 +14,10 @@ public struct RDPRemoteDesktopVideoLayout: Equatable, Sendable {
     /// covers; nil shows all of it, and none show nothing. More than one renders every frame
     /// through an offscreen pass.
     public var visibleRects: [CGRect]?
+    /// The size of the picture that fills `videoFrame`. One of another size, such as the last from
+    /// before the desktop or the window grew, keeps the same scale and top-left corner; nil fits
+    /// any picture into `videoFrame`.
+    var pictureSize: CGSize?
 
     public init(videoFrame: CGRect, clipRect: CGRect? = nil, visibleRects: [CGRect]? = nil) {
         self.videoFrame = videoFrame
@@ -27,7 +31,7 @@ extension RDPRemoteDesktopVideoLayout {
     /// viewport's. Without a source rect the video layer is the size of the bounds, moved as
     /// `contentRect` moves onto a whole screen pixel, so a frame of a new size letterboxes in
     /// it before the viewport catches up rather than stretching; with one it is `contentRect`,
-    /// for a view whose `sourceRect` crops each frame to that rect.
+    /// for a view with the same `sourceRect`.
     public init(viewport: RDPRemoteDisplayViewport) {
         let contentRect = viewport.contentRect
         guard viewport.sourceRect == nil else {
@@ -44,13 +48,74 @@ extension RDPRemoteDesktopVideoLayout {
     }
 
     /// Shows a RemoteApp window where the viewport has it, on a whole screen pixel: its own picture,
-    /// or the viewport's `sourceRect` of the desktop's, of which only what shows of the window.
+    /// or the desktop's, of which only what shows of the window.
     init(viewport: RDPRemoteAppWindowViewport, isEnhanced: Bool) {
         if isEnhanced {
-            self.init(videoFrame: viewport.contentRect)
+            self.init(videoFrame: viewport.contentRect, clipRect: viewport.contentRect)
+            pictureSize = CGSize(width: Int(viewport.windowSize.width), height: Int(viewport.windowSize.height))
         } else {
-            self.init(videoFrame: viewport.sourceContentRect, visibleRects: viewport.visibleContentRects)
+            self.init(videoFrame: viewport.desktopContentRect, visibleRects: viewport.visibleContentRects)
+            pictureSize = viewport.desktopSize
         }
+    }
+
+    /// Where a view of `bounds` puts the layer that shows a picture of `size`, all of it, and what
+    /// it clips the layer to, so that `sourceRect` of the picture, or all, shows as the layout says.
+    ///
+    /// The picture itself is never cropped with a clean aperture: macOS keeps that with the
+    /// picture's pixels, so each view showing a part of one picture would crop the others' too, and
+    /// the same picture handed to a layer again with another one shows as before (seen on macOS
+    /// 27.0, 2026-12-22, also with a pixel buffer of its own for each view).
+    static func placement(
+        ofPicture size: CGSize?,
+        sourceRect: RDPFrameRect?,
+        layout: RDPRemoteDesktopVideoLayout?,
+        bounds: CGRect
+    ) -> (frame: CGRect, clipRect: CGRect?) {
+        let videoFrame = layout?.videoFrame ?? bounds
+        let clipRect = layout?.clipRect
+        guard let size else {
+            return (videoFrame, clipRect)
+        }
+        if let sourceRect {
+            let part = CGRect(origin: .zero, size: size).intersection(CGRect(
+                x: Int(sourceRect.left),
+                y: Int(sourceRect.top),
+                width: Int(sourceRect.width),
+                height: Int(sourceRect.height)
+            ))
+            let fitted = RDPRemoteDisplayViewport(
+                remotePixelSize: part.size,
+                bounds: videoFrame,
+                coordinateOrigin: .bottomLeft
+            ).contentRect
+            // None of the picture is in the part.
+            guard fitted.isEmpty == false else {
+                return (videoFrame, .zero)
+            }
+            let scale = fitted.width / part.width
+            let frame = CGRect(
+                x: fitted.minX - part.minX * scale,
+                y: fitted.maxY + part.minY * scale - size.height * scale,
+                width: size.width * scale,
+                height: size.height * scale
+            )
+            return (frame, clipRect.map { $0.clip(to: fitted) } ?? fitted)
+        }
+        guard let pictureSize = layout?.pictureSize, pictureSize.width > 0, pictureSize.height > 0 else {
+            return (videoFrame, clipRect)
+        }
+        let width = size.width * videoFrame.width / pictureSize.width
+        let height = size.height * videoFrame.height / pictureSize.height
+        return (CGRect(x: videoFrame.minX, y: videoFrame.maxY - height, width: width, height: height), clipRect)
+    }
+}
+
+extension CGRect {
+    /// The part of the rect inside `other`; empty where the two do not meet.
+    fileprivate func clip(to other: CGRect) -> CGRect {
+        let common = intersection(other)
+        return common.isNull ? .zero : common
     }
 }
 
@@ -79,6 +144,15 @@ public final class RDPRemoteDesktopVideoView: NSView {
     /// Shown again when the layer fails between frames; an idle remote screen sends no new one.
     private var lastPresentation: RDPDecodedFramePresentation?
     private var didResendLastPresentation = false
+    /// The size of the last frame handed to the layer, which places it.
+    private var pictureSize: CGSize? {
+        didSet {
+            if pictureSize != oldValue {
+                layOutVideo()
+            }
+        }
+    }
+
     private var displayLayerObservers: [any NSObjectProtocol] = []
 
     /// The RemoteApp window whose own pictures the view shows, by `RDPRemoteAppWindow.id`; nil, the
@@ -113,20 +187,14 @@ public final class RDPRemoteDesktopVideoView: NSView {
         }
     }
 
-    /// The part of each frame to show, such as one monitor of the desktop
-    /// (`RDPFrameSampleBufferFactory.sourceRect`); nil shows the whole frame. A change shows
-    /// the last frame again, cropped the new way.
+    /// The part of each frame to show, such as one monitor of the desktop; nil shows the whole
+    /// frame. Only what is inside the frame shows, and nothing of a frame without any of it. A
+    /// change applies at once to the frame shown. Several views can each show another part of
+    /// the same frame.
     public var sourceRect: RDPFrameRect? {
-        get {
-            sampleBufferFactory.sourceRect
-        }
-        set {
-            guard newValue != sampleBufferFactory.sourceRect else {
-                return
-            }
-            sampleBufferFactory.sourceRect = newValue
-            if let lastPresentation {
-                _ = enqueue(lastPresentation)
+        didSet {
+            if sourceRect != oldValue {
+                layOutVideo()
             }
         }
     }
@@ -171,18 +239,20 @@ public final class RDPRemoteDesktopVideoView: NSView {
     }
 
     /// Shows the RemoteApp window that `viewport` places in the view. Call it again with a new
-    /// viewport each time the window, the server's layout or the view's size changes; it shows the
-    /// last frame again if need be.
+    /// viewport each time the window, the server's layout or the view's size changes: it applies at
+    /// once to the frame shown. A view made after the last frame came shows nothing until it is
+    /// handed that one, as an idle server sends no other: keep the latest of the desktop and of each
+    /// window, and `present` them here after this.
     ///
     /// `isEnhanced` is the session's (`RDPRemoteAppSession.isEnhanced`): whether the window has
-    /// pictures of its own, or is a part of the desktop's. It sets `remoteAppWindowID`,
-    /// `sourceRect` and `videoLayout` accordingly and turns `drawsBackground` off, so what the
+    /// pictures of its own, or is a part of the desktop's. It sets `remoteAppWindowID` and
+    /// `videoLayout` accordingly, `sourceRect` to nil, and turns `drawsBackground` off, so what the
     /// window leaves clear shows what is behind it, in an `NSWindow` that is not opaque and has a
     /// clear background color.
     public func showRemoteAppWindow(_ viewport: RDPRemoteAppWindowViewport, isEnhanced: Bool) {
         drawsBackground = false
         remoteAppWindowID = isEnhanced ? viewport.windowID : nil
-        sourceRect = isEnhanced ? nil : viewport.sourceRect
+        sourceRect = nil
         videoLayout = RDPRemoteDesktopVideoLayout(viewport: viewport, isEnhanced: isEnhanced)
     }
 
@@ -211,13 +281,20 @@ public final class RDPRemoteDesktopVideoView: NSView {
         lastPresentationID = nil
         lastPresentation = nil
         didResendLastPresentation = false
+        pictureSize = nil
         sampleBufferFactory.reset()
     }
 
     private func layOutVideo() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        var clipRect = videoLayout?.clipRect
+        let placement = RDPRemoteDesktopVideoLayout.placement(
+            ofPicture: pictureSize,
+            sourceRect: sourceRect,
+            layout: videoLayout,
+            bounds: bounds
+        )
+        var clipRect = placement.clipRect
         var maskPath: CGPath?
         if let visibleRects = videoLayout?.visibleRects {
             // One rectangle stays a scissor.
@@ -227,15 +304,14 @@ public final class RDPRemoteDesktopVideoView: NSView {
                 maskPath = path
             } else {
                 let visibleRect = visibleRects.first ?? .zero
-                let shownRect = clipRect.map(visibleRect.intersection) ?? visibleRect
-                clipRect = shownRect.isNull ? .zero : shownRect
+                clipRect = clipRect.map { visibleRect.clip(to: $0) } ?? visibleRect
             }
         }
         let containerFrame = clipRect ?? bounds
         videoContainer.masksToBounds = clipRect != nil
         videoContainer.frame = containerFrame
         updateMask(maskPath, containerFrame: containerFrame)
-        displayLayer.frame = (videoLayout?.videoFrame ?? bounds).offsetBy(dx: -containerFrame.minX, dy: -containerFrame.minY)
+        displayLayer.frame = placement.frame.offsetBy(dx: -containerFrame.minX, dy: -containerFrame.minY)
         updateContentsScale()
         CATransaction.commit()
     }
@@ -275,7 +351,9 @@ public final class RDPRemoteDesktopVideoView: NSView {
         }
 
         do {
-            try enqueueSampleBuffer(sampleBufferFactory.makeSampleBuffer(for: presentation))
+            let sampleBuffer = try sampleBufferFactory.makeSampleBuffer(for: presentation)
+            pictureSize = CGSize(width: Int(presentation.frame.width), height: Int(presentation.frame.height))
+            enqueueSampleBuffer(sampleBuffer)
             return true
         } catch {
             flushQueuedSamples()

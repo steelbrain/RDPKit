@@ -8,8 +8,9 @@ import Foundation
 /// It serves both ways a server sends a window's pixels:
 /// - With ``RDPRemoteAppSession/isEnhanced`` each window has pictures of its own
 ///   (``RDPGraphicsFrameSnapshot/windowMapping``), which fill ``contentRect``.
-/// - Otherwise the window is a part of the desktop's picture: ``sourceRect`` of it goes in
-///   ``sourceContentRect``, and only ``visibleContentRects`` of that are the window's own pixels.
+/// - Otherwise the window is a part of the desktop's picture: drawn in ``desktopContentRect``, the
+///   picture has the window in ``contentRect``, and only ``visibleContentRects`` of it are the
+///   window's own pixels, so clip it to them.
 public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
     public var windowID: UInt32
     /// The window's top-left corner, in pixels from the desktop's, which can lie outside it.
@@ -56,6 +57,15 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
         windowViewport.contentRect
     }
 
+    /// Where the desktop's whole picture goes for the window's part of it to lie in
+    /// ``contentRect``. Empty when there is no desktop or no window to show.
+    public var desktopContentRect: CGRect {
+        guard let desktopRect, !contentRect.isEmpty else {
+            return .zero
+        }
+        return contentRect(ofDesktopRect: desktopRect)
+    }
+
     /// The part of the desktop's picture the window is in, for a view that crops the picture to it;
     /// nil when no pixel of the window lies on the desktop.
     public var sourceRect: RDPFrameRect? {
@@ -70,8 +80,8 @@ public struct RDPRemoteAppWindowViewport: Equatable, Sendable {
         shownDesktopRect.map(contentRect(ofDesktopRect:)) ?? .zero
     }
 
-    /// The parts of ``sourceContentRect`` that show the window. The rest shows what covers it on
-    /// the server, or lies outside its shape.
+    /// The parts of ``contentRect`` where the desktop's picture shows the window. In the rest it
+    /// shows what covers the window on the server, or the window lies off the desktop.
     public var visibleContentRects: [CGRect] {
         guard let shownDesktopRect else {
             return []

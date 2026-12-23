@@ -231,40 +231,141 @@ private func viewport(windowX: Int32, height: UInt32, in view: NSView) -> RDPRem
     )
 }
 
-/// A window without pictures of its own is cut out of the desktop's: the part on the desktop, where
-/// it is in the window.
+/// Where a view shows the pixel at `x`, `y` of the picture it shows, in the view's coordinates, and
+/// whether its clips let that show.
 @MainActor
-@Test func theVideoViewCutsARemoteAppWindowOutOfTheDesktop() {
+private func shownPixel(_ x: CGFloat, _ y: CGFloat, of size: CGSize, in view: RDPRemoteDesktopVideoView) throws -> (point: CGPoint, isShown: Bool) {
+    let container = try #require(view.displayLayer.superlayer)
+    let video = view.displayLayer.frame
+    if container.frame.isEmpty, container.masksToBounds {
+        return (.zero, false)
+    }
+    // The layer aspect-fits the picture, so the two must have one shape for this to hold.
+    #expect(abs(video.width * size.height - video.height * size.width) < 0.001 * size.width * size.height)
+    // The middle of the pixel, counted from the picture's top.
+    let inContainer = CGPoint(
+        x: video.minX + (x + 0.5) / size.width * video.width,
+        y: video.maxY - (y + 0.5) / size.height * video.height
+    )
+    let point = CGPoint(x: container.frame.minX + inContainer.x, y: container.frame.minY + inContainer.y)
+    let isInMask = try (container.mask as? CAShapeLayer).map { mask in
+        try #require(mask.path).contains(mask.convert(point, from: view.layer))
+    } ?? true
+    return (point, isInMask && (container.masksToBounds == false || container.frame.contains(point)))
+}
+
+/// A window without pictures of its own shows as its part of the desktop's: the whole picture lies
+/// where it puts that part in the window's place, and all else of it is clipped off.
+@MainActor
+@Test func theVideoViewCutsARemoteAppWindowOutOfTheDesktop() throws {
     let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
     view.showRemoteAppWindow(viewport(windowX: -20, height: 100, in: view), isEnhanced: false)
+    try view.present(presentation(width: 640, height: 480), id: 1)
+    let desktop = CGSize(width: 640, height: 480)
 
     #expect(view.drawsBackground == false)
     #expect(view.remoteAppWindowID == nil)
-    #expect(view.sourceRect == RDPFrameRect(left: 0, top: 30, right: 180, bottom: 130))
-    #expect(view.videoLayout == RDPRemoteDesktopVideoLayout(
-        videoFrame: CGRect(x: 20, y: 0, width: 180, height: 100),
-        visibleRects: [CGRect(x: 20, y: 60, width: 180, height: 40)]
-    ))
-
-    // Off the desktop, no part of the desktop's picture shows, although no source rect crops it.
-    view.showRemoteAppWindow(viewport(windowX: 640, height: 100, in: view), isEnhanced: false)
     #expect(view.sourceRect == nil)
-    #expect(view.videoLayout == RDPRemoteDesktopVideoLayout(videoFrame: .zero, visibleRects: []))
-    #expect(view.displayLayer.frame.isEmpty)
+    // The desktop's first column is the window's 21st, and its row 30 the window's first.
+    let first = try shownPixel(0, 30, of: desktop, in: view)
+    #expect(first.point == CGPoint(x: 20.5, y: 99.5))
+    #expect(first.isShown)
+    // Only 40 rows of the window are visible.
+    #expect(try shownPixel(179, 69, of: desktop, in: view).isShown)
+    #expect(try shownPixel(179, 70, of: desktop, in: view).isShown == false)
+    #expect(try shownPixel(180, 50, of: desktop, in: view).isShown == false)
+    #expect(try shownPixel(0, 29, of: desktop, in: view).isShown == false)
+
+    // Off the desktop, nothing of its picture shows.
+    view.showRemoteAppWindow(viewport(windowX: 640, height: 100, in: view), isEnhanced: false)
+    #expect(try shownPixel(639, 50, of: desktop, in: view).isShown == false)
+    #expect(view.displayLayer.superlayer?.frame.isEmpty == true)
+}
+
+/// Every view of a session can be handed the same picture, whose clean aperture is one for all of
+/// them: macOS keeps it with the pixels, so a view that cropped the picture there would crop the
+/// others' too (seen on screen, 2026-12-22).
+@MainActor
+@Test func viewsShowTheirOwnPartsOfOnePicture() throws {
+    let desktop = CGSize(width: 640, height: 480)
+    let picture = try presentation(width: 640, height: 480)
+    let left = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+    let right = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+    let window = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    left.sourceRect = RDPFrameRect(left: 0, top: 0, right: 320, bottom: 480)
+    right.sourceRect = RDPFrameRect(left: 320, top: 0, right: 640, bottom: 480)
+    window.showRemoteAppWindow(viewport(windowX: 100, height: 100, in: window), isEnhanced: false)
+    for (id, view) in [left, right, window, left].enumerated() {
+        view.present(picture, id: id)
+        #expect(CVBufferCopyAttachment(picture.imageBuffer, kCVImageBufferCleanApertureKey, nil) == nil)
+    }
+
+    #expect(try shownPixel(0, 0, of: desktop, in: left).point == CGPoint(x: 0.5, y: 479.5))
+    #expect(try shownPixel(319, 479, of: desktop, in: left).isShown)
+    #expect(try shownPixel(320, 0, of: desktop, in: left).isShown == false)
+    #expect(try shownPixel(320, 0, of: desktop, in: right).point == CGPoint(x: 0.5, y: 479.5))
+    #expect(try shownPixel(639, 479, of: desktop, in: right).isShown)
+    #expect(try shownPixel(319, 0, of: desktop, in: right).isShown == false)
+    #expect(try shownPixel(100, 30, of: desktop, in: window).point == CGPoint(x: 0.5, y: 99.5))
+}
+
+/// The desktop can grow, and a window move onto its new part, before a picture of the new desktop
+/// comes: the old one keeps its scale and shows what it has of the window.
+@MainActor
+@Test func aPictureFromBeforeTheDesktopGrewStaysInPlace() throws {
+    let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let old = CGSize(width: 320, height: 240)
+    try view.present(presentation(width: 320, height: 240), id: 1)
+
+    view.showRemoteAppWindow(viewport(windowX: 260, height: 100, in: view), isEnhanced: false)
+    let shown = try shownPixel(260, 30, of: old, in: view)
+    #expect(shown.point == CGPoint(x: 0.5, y: 99.5))
+    #expect(shown.isShown)
+
+    view.showRemoteAppWindow(viewport(windowX: 400, height: 100, in: view), isEnhanced: false)
+    for (x, y) in [(0, 0), (319, 0), (160, 120), (319, 239)] {
+        #expect(try shownPixel(CGFloat(x), CGFloat(y), of: old, in: view).isShown == false)
+    }
+
+    // Once it comes, the new one is in place without a new viewport.
+    try view.present(presentation(width: 640, height: 480), id: 2)
+    let new = try shownPixel(400, 30, of: CGSize(width: 640, height: 480), in: view)
+    #expect(new.point == CGPoint(x: 0.5, y: 99.5))
+    #expect(new.isShown)
 }
 
 /// A window's own picture shows whole, whatever covers the window on the server or lies off its
 /// desktop. A window of an odd height leaves half a pixel at the top and the bottom of a view of
 /// whole points on a 2x screen, where the picture would blur.
 @MainActor
-@Test func theVideoViewShowsARemoteAppWindowsOwnPictureOnWholePixels() {
+@Test func theVideoViewShowsARemoteAppWindowsOwnPictureOnWholePixels() throws {
     let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
     view.showRemoteAppWindow(viewport(windowX: -20, height: 99, in: view), isEnhanced: true)
+    try view.present(presentation(width: 200, height: 99, windowID: 7), id: 1)
+    let size = CGSize(width: 200, height: 99)
 
     #expect(view.drawsBackground == false)
     #expect(view.remoteAppWindowID == 7)
     #expect(view.sourceRect == nil)
-    #expect(view.videoLayout == RDPRemoteDesktopVideoLayout(videoFrame: CGRect(x: 0, y: 1, width: 200, height: 99)))
+    #expect(try shownPixel(0, 0, of: size, in: view).point == CGPoint(x: 0.5, y: 99.5))
+    #expect(try shownPixel(0, 0, of: size, in: view).isShown)
+    #expect(try shownPixel(199, 98, of: size, in: view).point == CGPoint(x: 199.5, y: 1.5))
+    #expect(try shownPixel(199, 98, of: size, in: view).isShown)
+}
+
+/// While a window is resized its order comes before its new picture: the old one keeps its scale
+/// and top-left corner rather than stretching or moving, and nothing of it shows past the window.
+@MainActor
+@Test func aWindowsPictureFromBeforeAResizeStaysInPlace() throws {
+    let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    let old = CGSize(width: 160, height: 120)
+    view.showRemoteAppWindow(viewport(windowX: 0, height: 100, in: view), isEnhanced: true)
+    try view.present(presentation(width: 160, height: 120, windowID: 7), id: 1)
+
+    #expect(try shownPixel(0, 0, of: old, in: view).point == CGPoint(x: 0.5, y: 99.5))
+    #expect(try shownPixel(159, 99, of: old, in: view).point == CGPoint(x: 159.5, y: 0.5))
+    #expect(try shownPixel(159, 99, of: old, in: view).isShown)
+    #expect(try shownPixel(159, 100, of: old, in: view).isShown == false)
 }
 
 /// Black behind the desktop, and nothing behind a window whose shadow the Mac's desktop shows
@@ -378,27 +479,47 @@ private final class ScaledWindow: NSWindow {
     }
 }
 
-/// A new source rect shows the last frame again, cropped the new way, since an idle desktop
-/// sends no frame to show it with.
+/// A new source rect moves the picture shown, since an idle desktop sends no frame to show it with
+/// and the layer shows the same picture handed to it again as before (seen on screen, 2026-12-22).
+/// Only the part inside the picture shows, fitted into the view, and none of one without any of it.
 @MainActor
-@Test func aNewSourceRectShowsTheLastFrameAgain() throws {
+@Test func aNewSourceRectMovesThePictureShown() throws {
     let view = RDPRemoteDesktopVideoView(frame: CGRect(x: 0, y: 0, width: 64, height: 64))
-    var imageBuffer: CVPixelBuffer?
-    #expect(CVPixelBufferCreate(kCFAllocatorDefault, 32, 16, kCVPixelFormatType_32BGRA, nil, &imageBuffer) == kCVReturnSuccess)
-    let presentation = try RDPDecodedFramePresentation(
-        frame: graphicsFrame(width: 32, height: 16),
-        imageBuffer: #require(imageBuffer)
-    )
-    view.present(presentation, id: 1)
-    let left = RDPFrameRect(left: 0, top: 0, right: 16, bottom: 16)
+    let size = CGSize(width: 32, height: 16)
+    try view.present(presentation(width: 32), id: 1)
+    #expect(view.displayLayer.frame == view.bounds)
 
+    let left = RDPFrameRect(left: 0, top: 0, right: 16, bottom: 16)
     view.sourceRect = left
     #expect(view.sourceRect == left)
-    #expect(view.sampleBufferFactory.willChangeDisplayFormat(for: presentation) == false)
-    // With nothing shown there is nothing to show again.
-    view.clear()
+    #expect(try shownPixel(0, 0, of: size, in: view).point == CGPoint(x: 2, y: 62))
+    #expect(try shownPixel(15, 15, of: size, in: view).isShown)
+    #expect(try shownPixel(16, 0, of: size, in: view).isShown == false)
+
+    view.sourceRect = RDPFrameRect(left: 24, top: 8, right: 100, bottom: 100)
+    #expect(try shownPixel(24, 8, of: size, in: view).point == CGPoint(x: 4, y: 60))
+    #expect(try shownPixel(24, 8, of: size, in: view).isShown)
+    #expect(try shownPixel(23, 8, of: size, in: view).isShown == false)
+
+    view.sourceRect = RDPFrameRect(left: 32, top: 0, right: 64, bottom: 16)
+    for x in [0, 16, 31] {
+        #expect(try shownPixel(CGFloat(x), 8, of: size, in: view).isShown == false)
+    }
+
     view.sourceRect = nil
-    #expect(view.sampleBufferFactory.willChangeDisplayFormat(for: presentation))
+    #expect(view.displayLayer.frame == view.bounds)
+    #expect(view.displayLayer.superlayer?.masksToBounds == false)
+
+    // The part goes into the layout's frame, within its clip.
+    view.sourceRect = left
+    view.videoLayout = RDPRemoteDesktopVideoLayout(
+        videoFrame: CGRect(x: 32, y: 0, width: 32, height: 32),
+        clipRect: CGRect(x: 32, y: 16, width: 32, height: 16)
+    )
+    #expect(try shownPixel(0, 0, of: size, in: view).point == CGPoint(x: 33, y: 31))
+    #expect(try shownPixel(0, 7, of: size, in: view).isShown)
+    #expect(try shownPixel(0, 8, of: size, in: view).isShown == false)
+    #expect(try shownPixel(16, 0, of: size, in: view).isShown == false)
 }
 
 /// A frame that arrives while one waits replaces it, which counts as a skipped presentation.
@@ -422,11 +543,11 @@ private final class ScaledWindow: NSWindow {
 
 /// A presentation of a `width` pixel wide frame, so tests tell frames apart by width, of the
 /// desktop or of a RemoteApp window's own picture.
-private func presentation(width: UInt16, windowID: UInt64? = nil) throws -> RDPDecodedFramePresentation {
+private func presentation(width: UInt16, height: UInt16 = 16, windowID: UInt64? = nil) throws -> RDPDecodedFramePresentation {
     var imageBuffer: CVPixelBuffer?
-    #expect(CVPixelBufferCreate(kCFAllocatorDefault, Int(width), 16, kCVPixelFormatType_32BGRA, nil, &imageBuffer) == kCVReturnSuccess)
-    var frame = graphicsFrame(width: width, height: 16)
-    frame.windowMapping = windowID.map { RDPGraphicsWindowMapping(windowID: $0, width: width, height: 16) }
+    #expect(CVPixelBufferCreate(kCFAllocatorDefault, Int(width), Int(height), kCVPixelFormatType_32BGRA, nil, &imageBuffer) == kCVReturnSuccess)
+    var frame = graphicsFrame(width: width, height: height)
+    frame.windowMapping = windowID.map { RDPGraphicsWindowMapping(windowID: $0, width: width, height: height) }
     return try RDPDecodedFramePresentation(frame: frame, imageBuffer: #require(imageBuffer))
 }
 

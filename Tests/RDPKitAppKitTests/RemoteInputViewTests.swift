@@ -1731,6 +1731,41 @@ private let rightOptionFlags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierF
     #expect(RDPRemoteAppWindowViewport(window: window, layout: unknownDesktop, view: view) == nil)
 }
 
+/// The server's layout says where the primary monitor is, which a window's place counts from, and
+/// the view's window how many pixels a point is, so the picture lies on whole ones.
+@MainActor
+@Test func aRemoteAppWindowsViewportTakesTheServersMonitorsAndTheScreensScale() throws {
+    let nsWindow = RetinaWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+    nsWindow.isReleasedWhenClosed = false
+    let view = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 100))
+    nsWindow.contentView = view
+    defer { nsWindow.contentView = nil }
+    var window = RDPRemoteAppWindow(id: 7)
+    window.origin = RDPRemoteAppPoint(x: -100, y: 50)
+    window.size = RDPRemoteAppSize(width: 400, height: 199)
+    let layout = RDPServerLayout(
+        monitors: [
+            RDPRemoteMonitor(rect: RDPFrameRect(left: 0, top: 0, right: 1_280, bottom: 720), isPrimary: false),
+            RDPRemoteMonitor(rect: RDPFrameRect(left: 1_280, top: 100, right: 2_560, bottom: 820), isPrimary: true, index: 1),
+        ],
+        graphicsResetCount: 0,
+        graphicsOutputRect: RDPFrameRect(left: 0, top: 0, right: 2_560, bottom: 820)
+    )
+
+    let viewport = try #require(RDPRemoteAppWindowViewport(window: window, layout: layout, view: view))
+    #expect(viewport.windowOrigin == RDPRemoteAppPoint(x: 1_180, y: 150))
+    #expect(viewport.desktopSize == CGSize(width: 2_560, height: 820))
+    // 199 pixels are 99.5 points, a quarter of a point from each edge: half a pixel.
+    #expect(viewport.contentRect == CGRect(x: 0, y: 0.5, width: 200, height: 99.5))
+}
+
+/// A window on a 2x screen, whatever this Mac has.
+private final class RetinaWindow: NSWindow {
+    override var backingScaleFactor: CGFloat {
+        2
+    }
+}
+
 /// A remote menu shows in a panel that is never key, so its view follows the pointer without it.
 @MainActor
 @Test func theInputViewCanFollowThePointerWithoutAKeyWindow() throws {
