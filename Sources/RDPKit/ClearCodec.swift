@@ -125,6 +125,15 @@ final class RDPClearCodecDecoder {
         return bitmap
     }
 
+    /// Takes note of a stream that nothing is to be decoded of, as its rectangle is not in the surface:
+    /// the next one follows it all the same.
+    func skip(_ data: Data) {
+        var cursor = ByteCursor(data)
+        if let header = try? Self.readHeader(&cursor), header.sequenceNumber == expectedSequenceNumber {
+            expectedSequenceNumber &+= 1
+        }
+    }
+
     static func summarize(_ data: Data) throws -> RDPClearCodecStreamSummary {
         var cursor = ByteCursor(data)
         let header = try readHeader(&cursor)

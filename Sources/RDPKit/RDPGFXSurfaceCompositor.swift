@@ -1088,6 +1088,9 @@ final class RDPGFXSurfaceCompositor {
               rect.bottom >= rect.top,
               containsRect || pdu.codecID == RDPGFXCodecID.cavideo
         else {
+            if pdu.codecID == RDPGFXCodecID.clearCodec {
+                clearCodec.skip(pdu.bitmapData)
+            }
             throw RDPDecodeError.invalidRDPGFXPDU
         }
 
