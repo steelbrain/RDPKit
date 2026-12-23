@@ -372,7 +372,9 @@ public struct RDPGraphicsFrameSnapshot: Encodable, Equatable, Sendable {
     /// ``destinationRect`` and ``regionRects`` are in the surface's own coordinates;
     /// ``graphicsOutputRect`` and ``monitors`` still tell the server's desktop. A decoded
     /// presentation of the frame is the window's whole picture and nothing of the desktop's, so
-    /// a client keeps the pictures apart by window, one view and one frame pacer each.
+    /// a client keeps the pictures apart by window, one view and one frame pacer each. Windows
+    /// Server 2025 sends none for a window that was opened while no client was connected, which
+    /// Microsoft's own client shows black, until the window is minimized and restored.
     public var windowMapping: RDPGraphicsWindowMapping?
     public var destinationRect: RDPFrameRect
     public var regionRects: [RDPFrameRect]
