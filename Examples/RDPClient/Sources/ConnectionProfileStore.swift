@@ -154,6 +154,31 @@ struct ConnectionProfileList: Equatable {
         return profiles.filter { $0.id != profile.id && $0.identity.credentialAccountName == account }
     }
 
+    /// The profiles that need the password saved for `profile`'s account even once `profile` is
+    /// saved, without one, or deleted: the others for that account with Remember on, but for those
+    /// that saving `profile` replaces.
+    func profiles(rememberingPasswordBeside profile: ConnectionProfile) -> [ConnectionProfile] {
+        let replacedIDs = Set(profiles(replacedBy: profile).map(\.id))
+        return profiles(sharingSavedPasswordWith: profile).filter {
+            $0.rememberPassword && !replacedIDs.contains($0.id)
+        }
+    }
+
+    /// The same for a session that connects without remembering its password: the profiles with
+    /// Remember on for its account, but for its own.
+    func profiles(
+        rememberingPasswordOf identity: RDPConnectionIdentity,
+        besidesOneFor remoteApp: ConnectionRemoteApp
+    ) -> [ConnectionProfile] {
+        guard let account = identity.credentialAccountName else {
+            return []
+        }
+        return profiles.filter {
+            $0.rememberPassword && $0.identity.credentialAccountName == account
+                && $0.remoteApp.launch != remoteApp.launch
+        }
+    }
+
     /// The saved profile with `profile`'s ID, when it is for another account: saving `profile`
     /// takes that profile off its account, as deleting it would.
     func profile(movedOffItsAccountBy profile: ConnectionProfile) -> ConnectionProfile? {
@@ -175,10 +200,29 @@ struct ConnectionProfileList: Equatable {
     }
 }
 
+/// What saving a profile did to saved passwords besides saving its own.
+struct SavedPasswordRelease: Equatable {
+    /// The profile as it was saved before, whose earlier account's password was deleted.
+    var deletedFor: ConnectionProfile?
+    /// A profile that still remembers a password the saved one does not any more, so it was kept.
+    var keptFor: ConnectionProfile?
+
+    var profileSavedMessage: String {
+        var message = "Profile saved."
+        if let deletedFor {
+            message = "Profile saved, and the password saved for \(deletedFor.displayName) deleted."
+        }
+        if let keptFor {
+            message += " Keychain keeps any password saved for \(keptFor.displayName), which remembers it."
+        }
+        return message
+    }
+}
+
 extension KeychainCredentialStore {
     /// Takes `profile` off its account, as it is deleted or saved under another one. The saved
-    /// password goes with the last profile for its account, so it stays while `sharingProfiles`
-    /// use that account. Returns whether a password was deleted.
+    /// password goes with the last profile that remembers it, so it stays while there are
+    /// `sharingProfiles`. Returns whether a password was deleted.
     func releaseSavedPassword(of profile: ConnectionProfile, sharingProfiles: [ConnectionProfile]) throws -> Bool {
         guard let key = KeychainCredentialKey(identity: profile.identity) else {
             return false
@@ -211,27 +255,31 @@ extension KeychainCredentialStore {
 
     /// Once `profile` is saved over `savedProfiles`, takes saved passwords off the accounts the
     /// save took profiles off, as Delete Profile does: the one `profile` moved off, and, with
-    /// Remember off, the profiles' it replaced, whose account `profile` keeps without one. Only
-    /// after the save, so that a save that fails leaves every password. Returns the saved
-    /// `profile` when its earlier account's password was deleted.
+    /// Remember off, the profiles' it replaced, whose account `profile` keeps without one. Those
+    /// another profile remembers stay. Only after the save, so that a save that fails leaves every
+    /// password.
     func releaseSavedPasswords(
         saved profile: ConnectionProfile,
         over savedProfiles: ConnectionProfileList
-    ) throws -> ConnectionProfile? {
+    ) throws -> SavedPasswordRelease {
+        var release = SavedPasswordRelease()
         if !profile.rememberPassword {
+            let keepers = savedProfiles.profiles(rememberingPasswordBeside: profile)
+            release.keptFor = keepers.first
             for replaced in savedProfiles.profiles(replacedBy: profile) {
-                _ = try releaseSavedPassword(of: replaced, sharingProfiles: [])
+                _ = try releaseSavedPassword(of: replaced, sharingProfiles: keepers)
             }
         }
-        guard let previous = savedProfiles.profile(movedOffItsAccountBy: profile),
-              try releaseSavedPassword(
-                  of: previous,
-                  sharingProfiles: savedProfiles.profiles(sharingSavedPasswordWith: previous)
-              )
-        else {
-            return nil
+        if let previous = savedProfiles.profile(movedOffItsAccountBy: profile) {
+            let keepers = savedProfiles.profiles(rememberingPasswordBeside: previous)
+            if try releaseSavedPassword(of: previous, sharingProfiles: keepers) {
+                release.deletedFor = previous
+            }
+            if previous.rememberPassword {
+                release.keptFor = release.keptFor ?? keepers.first
+            }
         }
-        return previous
+        return release
     }
 }
 

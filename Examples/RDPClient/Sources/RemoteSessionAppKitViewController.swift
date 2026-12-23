@@ -747,6 +747,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
             return
         }
         let credentialPersistenceRequest = credentialPersistenceRequest(
+            identity: identity,
             key: credentialKey,
             password: password,
             hasCredentials: credentials != nil
@@ -1562,6 +1563,7 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
     }
 
     private func credentialPersistenceRequest(
+        identity: RDPConnectionIdentity,
         key: KeychainCredentialKey?,
         password: String,
         hasCredentials: Bool
@@ -1575,10 +1577,22 @@ final class RDPRemoteSessionViewController: NSViewController, NSTextFieldDelegat
         if rememberPassword {
             return .save(key: key, password: password)
         }
-        if hasRememberedPassword {
-            return .delete(key: key)
+        guard hasRememberedPassword else {
+            return nil
         }
-        return nil
+        do {
+            // Saved for others too, such as the desktop of the same account.
+            let keepers = try ConnectionProfileStore().profiles()
+                .profiles(rememberingPasswordOf: identity, besidesOneFor: remoteApp)
+            if let keeper = keepers.first {
+                keychainMessage = "Saved password kept: \(keeper.displayName) remembers it."
+                return nil
+            }
+        } catch {
+            keychainMessage = "Saved password kept: \(error)"
+            return nil
+        }
+        return .delete(key: key)
     }
 
     private func applyCredentialPersistenceResult(_ result: Result<CredentialPersistenceResult, Error>) {

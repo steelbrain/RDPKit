@@ -310,21 +310,18 @@ struct ConnectionManagerView: View {
         do {
             let profile = try makeConnectionProfile()
             let savedProfiles = try profileStore.profiles()
-            let persistenceRequest = try credentialPersistenceRequest(for: profile)
+            let persistenceRequest = try credentialPersistenceRequest(for: profile, over: savedProfiles)
             try credentialStore.movePasswordsOfProfilesReplaced(by: profile, in: savedProfiles)
             let persistenceResult = try persistCredentialChangeIfNeeded(persistenceRequest)
             applyProfileList(try profileStore.save(profile))
-            let releasedProfile = try credentialStore.releaseSavedPasswords(saved: profile, over: savedProfiles)
+            let release = try credentialStore.releaseSavedPasswords(saved: profile, over: savedProfiles)
             // The form already shows what was saved, password included: selecting the profile
             // does not fill it again or look its password up.
             appliedProfileID = profile.id
             selectedProfileID = profile.id
             applyCredentialPersistenceResult(persistenceResult)
-            profileMessage = "Profile saved."
+            profileMessage = release.profileSavedMessage
             formError = nil
-            if let releasedProfile {
-                profileMessage = "Profile saved, and the password saved for \(releasedProfile.displayName) deleted."
-            }
         } catch {
             formError = String(describing: error)
         }
@@ -342,7 +339,7 @@ struct ConnectionManagerView: View {
     private func deleteProfile(_ profile: ConnectionProfile) {
         do {
             let wasSelected = selectedProfileID == profile.id
-            let sharingProfiles = try profileStore.profiles().profiles(sharingSavedPasswordWith: profile)
+            let sharingProfiles = try profileStore.profiles().profiles(rememberingPasswordBeside: profile)
             let deletedPassword = try credentialStore.releaseSavedPassword(of: profile, sharingProfiles: sharingProfiles)
             applyProfileList(try profileStore.delete(id: profile.id))
             if wasSelected {
@@ -350,7 +347,7 @@ struct ConnectionManagerView: View {
             }
             profileMessage = if let sharingProfile = sharingProfiles.first {
                 "Profile deleted. Keychain keeps any password saved for its account, which "
-                    + "\(sharingProfile.displayName) also uses."
+                    + "\(sharingProfile.displayName) also remembers."
             } else if deletedPassword {
                 "Profile and saved password deleted."
             } else {
@@ -510,7 +507,8 @@ struct ConnectionManagerView: View {
     }
 
     private func credentialPersistenceRequest(
-        for profile: ConnectionProfile
+        for profile: ConnectionProfile,
+        over savedProfiles: ConnectionProfileList
     ) throws -> CredentialPersistenceRequest? {
         guard let key = KeychainCredentialKey(identity: profile.identity) else {
             return nil
@@ -523,7 +521,7 @@ struct ConnectionManagerView: View {
             return .save(key: key, password: password)
         }
 
-        if hasRememberedPassword {
+        if hasRememberedPassword, savedProfiles.profiles(rememberingPasswordBeside: profile).isEmpty {
             return .delete(key: key)
         }
         return nil

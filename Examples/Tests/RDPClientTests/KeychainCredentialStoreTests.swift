@@ -207,19 +207,20 @@ private func profile(host: String) -> ConnectionProfile {
     // Before the save, the earlier account's password stays, for a save that fails.
     try store.movePasswordsOfProfilesReplaced(by: renamed, in: alone)
     #expect(passwords.saved == [currentAccount: "newer", legacyAccount: "older", bobAccount: "bob's"])
-    #expect(try store.releaseSavedPasswords(saved: renamed, over: alone) == typed)
+    #expect(try store.releaseSavedPasswords(saved: renamed, over: alone) == SavedPasswordRelease(deletedFor: typed))
     #expect(passwords.saved == [bobAccount: "bob's"])
 
-    let shared = ConnectionProfileList(profiles: [typed, profile(host: "desktop.example")])
+    let other = profile(host: "desktop.example")
+    let shared = ConnectionProfileList(profiles: [typed, other])
     let sharedPasswords = Passwords([legacyAccount: "secret"])
     let sharedStore = KeychainCredentialStore(passwords: sharedPasswords)
-    #expect(try sharedStore.releaseSavedPasswords(saved: renamed, over: shared) == nil)
+    #expect(try sharedStore.releaseSavedPasswords(saved: renamed, over: shared) == SavedPasswordRelease(keptFor: other))
     #expect(sharedPasswords.saved == [currentAccount: "secret"])
 
     var resized = typed
     resized.desktopWidth = 2560
     let kept = Passwords([legacyAccount: "secret"])
-    #expect(try KeychainCredentialStore(passwords: kept).releaseSavedPasswords(saved: resized, over: alone) == nil)
+    #expect(try KeychainCredentialStore(passwords: kept).releaseSavedPasswords(saved: resized, over: alone) == SavedPasswordRelease())
     #expect(kept.saved == [legacyAccount: "secret"])
     #expect(passwords.reads + sharedPasswords.reads + kept.reads == 0)
 }
@@ -238,7 +239,7 @@ private func profile(host: String) -> ConnectionProfile {
     let store = KeychainCredentialStore(passwords: passwords)
     try store.movePasswordsOfProfilesReplaced(by: movedHere, in: saved)
     #expect(passwords.saved == [currentAccount: "secret"])
-    #expect(try store.releaseSavedPasswords(saved: movedHere, over: saved) == nil)
+    #expect(try store.releaseSavedPasswords(saved: movedHere, over: saved) == SavedPasswordRelease())
     #expect(passwords.saved == [currentAccount: "secret"])
 
     // With Remember off, the account keeps no password: the replaced profile's goes once the
@@ -249,7 +250,53 @@ private func profile(host: String) -> ConnectionProfile {
     let forgettingStore = KeychainCredentialStore(passwords: forgotten)
     try forgettingStore.movePasswordsOfProfilesReplaced(by: forgetting, in: saved)
     #expect(forgotten.saved == [legacyAccount: "secret"])
-    #expect(try forgettingStore.releaseSavedPasswords(saved: forgetting, over: saved) == nil)
+    #expect(try forgettingStore.releaseSavedPasswords(saved: forgetting, over: saved) == SavedPasswordRelease())
     #expect(forgotten.saved.isEmpty)
     #expect(passwords.reads + forgotten.reads == 0)
+}
+
+/// The desktop and each RemoteApp of an account have a profile, and one saved password. It goes with
+/// the last that remembers it, whether the others are saved without it, replaced, moved or deleted.
+@Test func aPasswordStaysWhileAnotherProfileRemembersIt() throws {
+    let desktop = profile(host: "desktop.example")
+    func program(_ alias: String, remembers: Bool) -> ConnectionProfile {
+        var program = profile(host: "Desktop.Example")
+        program.remoteApp = ConnectionRemoteApp(program: alias)
+        program.rememberPassword = remembers
+        return program
+    }
+    let wordPad = program("||wordpad", remembers: true)
+    let notepad = program("||notepad", remembers: false)
+    let list = ConnectionProfileList(profiles: [desktop, wordPad, notepad])
+    #expect(Set(list.profiles(rememberingPasswordBeside: notepad).map(\.id)) == [desktop.id, wordPad.id])
+    #expect(list.profiles(rememberingPasswordBeside: wordPad) == [desktop])
+
+    // Notepad's becomes one for WordPad and replaces that, without the password.
+    var replacing = notepad
+    replacing.remoteApp = wordPad.remoteApp
+    let passwords = Passwords([currentAccount: "secret"])
+    let release = try KeychainCredentialStore(passwords: passwords).releaseSavedPasswords(saved: replacing, over: list)
+    #expect(release == SavedPasswordRelease(keptFor: desktop))
+    #expect(release.profileSavedMessage
+        == "Profile saved. Keychain keeps any password saved for \(desktop.displayName), which remembers it.")
+    #expect(passwords.saved == [currentAccount: "secret"])
+
+    // Without the desktop's, WordPad's was the last to remember it.
+    let programs = ConnectionProfileList(profiles: [wordPad, notepad])
+    #expect(programs.profiles(rememberingPasswordBeside: wordPad).isEmpty)
+    _ = try KeychainCredentialStore(passwords: passwords).releaseSavedPasswords(saved: replacing, over: programs)
+    #expect(passwords.saved.isEmpty)
+}
+
+/// A session that connects without remembering its password keeps it for the others.
+@Test func aSessionKeepsThePasswordOtherProfilesRemember() throws {
+    let desktop = profile(host: "desktop.example")
+    let list = ConnectionProfileList(profiles: [desktop])
+    let identity = RDPConnectionIdentity(host: "Desktop.Example", username: "anees")
+    let wordPad = ConnectionRemoteApp(program: "||wordpad")
+    #expect(list.profiles(rememberingPasswordOf: identity, besidesOneFor: wordPad) == [desktop])
+    // Its own: the user has just turned Remember off.
+    #expect(list.profiles(rememberingPasswordOf: identity, besidesOneFor: ConnectionRemoteApp()).isEmpty)
+    let bob = RDPConnectionIdentity(host: "desktop.example", username: "bob")
+    #expect(list.profiles(rememberingPasswordOf: bob, besidesOneFor: wordPad).isEmpty)
 }
