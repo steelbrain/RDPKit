@@ -110,6 +110,48 @@ func remoteDisplayViewportMapsAPointOnAPixelsEdgeToThatPixel(desktop: (width: In
     #expect(viewport.remotePoint(from: CGPoint(x: 1, y: 0), contentRect: .zero) == nil)
 }
 
+/// Where the view starts, the desktop does, although fitting it in can put its edge a hair inside:
+/// 1280x720 in 1315x739 ends at 738.9999999999999, short of the top edge AppKit reports the mouse
+/// in the view's top row at.
+@Test func remoteDisplayViewportTakesInputAtEveryViewsFirstEdge() {
+    for (width, height) in [(1920, 1080), (1280, 720), (1440, 900), (2560, 1440), (1366, 768)] {
+        for viewWidth in stride(from: 300, through: 1700, by: 35) {
+            for viewHeight in stride(from: 200, through: 1100, by: 11) {
+                for origin in [RDPLocalCoordinateOrigin.topLeft, .bottomLeft] {
+                    let viewport = RDPRemoteDisplayViewport(
+                        remotePixelSize: CGSize(width: width, height: height),
+                        bounds: CGRect(x: 0, y: 0, width: viewWidth, height: viewHeight),
+                        coordinateOrigin: origin,
+                        backingScaleFactor: 2
+                    )
+                    let top: CGFloat = origin == .topLeft ? 0 : CGFloat(viewHeight)
+                    if viewWidth * height <= viewHeight * width {
+                        #expect(viewport.remotePoint(from: CGPoint(x: 0, y: CGFloat(viewHeight) / 2))?.x == 0, "\(viewport)")
+                    }
+                    if viewWidth * height >= viewHeight * width {
+                        #expect(viewport.remotePoint(from: CGPoint(x: CGFloat(viewWidth) / 2, y: top))?.y == 0, "\(viewport)")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Only a point rounding put off its pixel's edge moves to that pixel, not one short of it.
+@Test func remoteDisplayViewportKeepsAPointShortOfAnEdgeOnItsPixel() {
+    let viewport = RDPRemoteDisplayViewport(
+        remotePixelSize: CGSize(width: 1440, height: 900),
+        bounds: CGRect(x: 0, y: 0, width: 1440, height: 900),
+        coordinateOrigin: .topLeft
+    )
+    for x in [13.0, 700, 1439] {
+        #expect(viewport.remotePoint(from: CGPoint(x: x, y: x / 2))?.x == UInt16(x))
+        #expect(viewport.remotePoint(from: CGPoint(x: x - 0.01, y: x / 2))?.x == UInt16(x) - 1)
+    }
+    #expect(viewport.remotePoint(from: CGPoint(x: -0.01, y: 10)) == nil)
+    #expect(viewport.remotePoint(from: CGPoint(x: 1440, y: 10)) == nil)
+}
+
 @Test func remoteDisplayViewportRejectsInvalidGeometry() {
     let viewport = RDPRemoteDisplayViewport(
         remotePixelSize: .zero,

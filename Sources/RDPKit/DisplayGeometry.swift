@@ -105,16 +105,16 @@ public struct RDPRemoteDisplayViewport: Equatable, Sendable {
               [contentRect.minX, contentRect.minY, contentRect.width, contentRect.height].allSatisfy(\.isFinite),
               contentRect.width > 0,
               contentRect.height > 0,
-              contentRect.minX <= localPoint.x,
+              contentRect.minX - edgeTolerance <= localPoint.x,
               localPoint.x < contentRect.maxX
         else {
             return nil
         }
         let isInsideVertically = switch coordinateOrigin {
         case .topLeft:
-            contentRect.minY <= localPoint.y && localPoint.y < contentRect.maxY
+            contentRect.minY - edgeTolerance <= localPoint.y && localPoint.y < contentRect.maxY
         case .bottomLeft:
-            contentRect.minY < localPoint.y && localPoint.y <= contentRect.maxY
+            contentRect.minY < localPoint.y && localPoint.y <= contentRect.maxY + edgeTolerance
         }
         guard isInsideVertically else {
             return nil
@@ -187,14 +187,18 @@ public struct RDPRemoteDisplayViewport: Equatable, Sendable {
     }
 }
 
+// How far rounding is allowed to put a point off an edge it is on: a whole point on a 1x or 2x
+// screen is on a pixel's edge, or on the desktop's first. 13 / 1440 * 1440 is 12.999999999999998,
+// and 1280x720 fitted into 1315x739 ends at 738.9999999999999, below the view's top row.
+private let edgeTolerance: CGFloat = 0.000_001
+
 // Keeps the coordinate on a remote pixel of the shown part, should rounding take a point by
-// its far edge to `end` itself. A point on a pixel's own edge, as whole points on a 1x or 2x
-// screen are, can come out a hair below it: 13 / 1440 * 1440 is 12.999999999999998.
+// its far edge to `end` itself.
 private func clampedRemoteCoordinate(_ value: CGFloat, from start: CGFloat, to end: CGFloat) -> UInt16 {
     let firstPixel = min(CGFloat(UInt16.max), max(0, start.rounded(.down)))
     let lastPixel = min(CGFloat(UInt16.max), max(firstPixel, end.rounded(.up) - 1))
     guard value.isFinite else {
         return UInt16(firstPixel)
     }
-    return UInt16(min(lastPixel, max(firstPixel, (value + 0.000_001).rounded(.down))))
+    return UInt16(min(lastPixel, max(firstPixel, (value + edgeTolerance).rounded(.down))))
 }
