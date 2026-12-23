@@ -234,6 +234,9 @@ public final class RDPRemoteAppWindowsController {
     /// Takes what the server says of its windows, from `onRemoteAppEvent`, in turn.
     public func handle(_ event: RDPRemoteAppEvent) {
         arrangement.apply(event)
+        if let id = arrangement.takeLostSwitch() {
+            server?.setActive(true, window: id)
+        }
         switch event {
         case let .windowDeleted(id):
             latestFrames[UInt64(id)] = nil
@@ -589,9 +592,8 @@ public final class RDPRemoteAppWindowsController {
             || presenters.values.contains { $0.window === window }
     }
 
-    /// Takes one of the session's windows off the screen. The keyboard AppKit then gives another of
-    /// the app's windows is still the session's.
-    /// Returns whether the window had the keyboard.
+    /// Takes one of the session's windows off the screen, and returns whether it had the keyboard. What
+    /// AppKit then gives another of the app's windows is still the session's.
     @discardableResult
     private func takeAway(_ window: NSWindow, by close: () -> Void) -> Bool {
         // A sheet goes with its window, and comes back with it.
@@ -625,24 +627,50 @@ public final class RDPRemoteAppWindowsController {
 
     private func windowBecameKey(_ id: UInt32, byClick: Bool) {
         if !isArranging {
-            tellServer(ofKeyWindow: id, byClick: byClick)
+            if let otherID = arrangement.windowInstead(of: id, byClick: byClick), let other = presenters[otherID], other.isOnScreen {
+                // AppKit is not done with the click yet.
+                mac.after(.zero) { [weak self] in
+                    self?.giveKeyboard(of: id, to: other.window, otherID)
+                }
+            } else {
+                tellServer(ofKeyWindow: id, byClick: byClick)
+            }
         }
         onKeyWindowChange?()
+    }
+
+    private func giveKeyboard(of id: UInt32, to other: NSWindow, _ otherID: UInt32) {
+        guard keyWindowID == id, presenters[otherID]?.window === other else {
+            return
+        }
+        arrange {
+            mac.makeKey(other)
+        }
+        tellServer(ofKeyWindow: otherID, byClick: false)
+        // The click brought the window forward.
+        needsOrdering = true
+        refresh()
     }
 
     private func tellServer(ofKeyWindow id: UInt32, byClick: Bool) {
         if arrangement.windowBecameKey(id, byClick: byClick) {
             server?.setActive(true, window: id)
         }
-        guard arrangement.isWaitingForAnswers else {
-            return
+        if arrangement.isWaitingForAnswers {
+            waitForAnswer()
         }
+    }
+
+    private func waitForAnswer() {
         answerTimer?.cancel()
         answerTimer = mac.after(RDPRemoteAppFocus.timeToAnswer) { [weak self] in
             guard let self else {
                 return
             }
-            arrangement.stopWaitingForAnswers()
+            if let id = arrangement.timeToAnswerEnded() {
+                server?.setActive(true, window: id)
+                waitForAnswer()
+            }
             // The server's order waited for its answer too.
             needsOrdering = true
             refresh()

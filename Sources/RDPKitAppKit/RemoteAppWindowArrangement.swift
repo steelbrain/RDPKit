@@ -34,6 +34,8 @@ struct RDPRemoteAppWindowArrangement {
     private(set) var windows: [UInt32: RDPRemoteAppWindow] = [:]
     /// The server's windows from front to back, with ones it never sent.
     private(set) var order: [UInt32] = []
+    /// Whether that is from before a switch the server made and has yet to speak of.
+    private var isOrderOutdated = false
     /// Nil until the server says.
     private(set) var isDesktopMonitored: Bool?
     private(set) var focus = RDPRemoteAppFocus()
@@ -63,6 +65,7 @@ struct RDPRemoteAppWindowArrangement {
             hiddenAsMinimized.remove(id)
         case let .windowOrderChanged(order):
             self.order = order
+            isOrderOutdated = false
         case let .activeWindowChanged(id):
             focus.serverActivated(id)
         case let .desktopMonitoringChanged(isMonitored):
@@ -235,10 +238,37 @@ struct RDPRemoteAppWindowArrangement {
     /// The user turned to a window here. Returns whether to tell the server, which sees a click by
     /// itself: activating the window again after that could close the menu the click opened.
     ///
-    /// The server's answer is then awaited: `stopWaitingForAnswers()` after
-    /// `RDPRemoteAppFocus.timeToAnswer`.
+    /// The server's answer is then awaited: `timeToAnswerEnded()` after `RDPRemoteAppFocus.timeToAnswer`.
     mutating func windowBecameKey(_ id: UInt32, byClick: Bool) -> Bool {
         focus.userActivated(id, activeWindowID: keyboardWindowID(for: focus.activeWindowID), byClick: byClick)
+    }
+
+    /// The window the user is to get in place of one that is disabled, as those behind a modal dialog
+    /// are: the dialog in front of it, or where the click leaves the keyboard. Windows Server 2025 says
+    /// nothing of a click it does not follow, and gives a disabled window the keyboard, which then does
+    /// nothing, when it is told to (both observed live).
+    func windowInstead(of id: UInt32, byClick: Bool) -> UInt32? {
+        guard isDisabled(id) else {
+            return nil
+        }
+        let presentations = presentations
+        let dialogID = idsFromFront(of: presentations).first { dialogID in
+            guard let dialog = presentations[dialogID], !dialog.isPopup, !dialog.isMinimized, !isDisabled(dialogID) else {
+                return false
+            }
+            // Parents have no cycles.
+            var ownerID = dialog.parentID
+            while let next = ownerID, next != id {
+                ownerID = presentations[next]?.parentID
+            }
+            return ownerID == id
+        }
+        let otherID = dialogID ?? (byClick ? keyboardWindowID(for: focus.wantedWindowID) : nil)
+        return otherID == id ? nil : otherID
+    }
+
+    private func isDisabled(_ id: UInt32) -> Bool {
+        windows[id].map { $0.style & WindowStyle.disabled != 0 } == true
     }
 
     /// The keyboard went to a window that is none of the session's. Returns the remote window to
@@ -264,20 +294,26 @@ struct RDPRemoteAppWindowArrangement {
         focus.followAgain()
     }
 
-    /// The server has had its time to answer the user's last switch.
-    mutating func stopWaitingForAnswers() {
-        focus.stopWaiting(keyboardWindowID: keyboardWindowID(for: focus.activeWindowID))
+    /// A switch to tell the server of once more, which it lost.
+    mutating func takeLostSwitch() -> UInt32? {
+        focus.takeLostSwitch()
+    }
+
+    /// The server has had its time to answer the user's last switch. Returns a window to tell it of.
+    mutating func timeToAnswerEnded() -> UInt32? {
+        let activeWindowID = focus.activeWindowID
+        let id = focus.timeToAnswerEnded(keyboardWindowID: keyboardWindowID(for: activeWindowID))
+        isOrderOutdated = isOrderOutdated || focus.activeWindowID != activeWindowID
+        return id
     }
 
     // MARK: - Order
 
     /// The windows to show, from back to front, but for each one the window it belongs to comes
-    /// before it: AppKit moves a window's dialogs along with it, so they are placed after it. One
-    /// the server has yet to put in its order is new, and in front.
+    /// before it: AppKit moves a window's dialogs along with it, so they are placed after it.
     var idsFromParents: [UInt32] {
         let presentations = presentations
-        let places = places
-        var remaining = presentations.keys.sorted { (places[$0] ?? -1, $0) > (places[$1] ?? -1, $1) }
+        var remaining = Array(idsFromFront(of: presentations).reversed())
         var ids: [UInt32] = []
         while !remaining.isEmpty {
             let next = remaining.filter { id in
@@ -291,6 +327,12 @@ struct RDPRemoteAppWindowArrangement {
             remaining.removeAll(where: next.contains)
         }
         return ids
+    }
+
+    /// One the server has yet to put in its order is new, and in front.
+    private func idsFromFront(of presentations: [UInt32: RDPRemoteAppWindowPresentation]) -> [UInt32] {
+        let places = places
+        return presentations.keys.sorted { (places[$0] ?? -1, $1) < (places[$1] ?? -1, $0) }
     }
 
     /// Each window's place in the order, from the front.
@@ -309,7 +351,7 @@ struct RDPRemoteAppWindowArrangement {
         let places = places
         var current = shown.filter { places[$0] != nil }
         let wanted = current.sorted { (places[$0] ?? 0) < (places[$1] ?? 0) }
-        guard wanted != current, focus.isAnswered(byFrontWindow: wanted.first) else {
+        guard wanted != current, !isOrderOutdated, focus.isAnswered(byFrontWindow: wanted.first) else {
             return []
         }
         var moves: [(id: UInt32, inFrontOf: UInt32)] = []
@@ -345,21 +387,35 @@ struct RDPRemoteAppWindowArrangement {
 /// switch at any time, and the server's answer to a switch comes after the user may have made the
 /// next one: going back to it would have the two undo each other.
 ///
-/// What is typed goes to the window the server has active, so in the end the server's word counts.
-/// Not every switch gets an answer: Windows Server 2025 makes one of several in a row, and leaves out
-/// one to a window behind its modal dialog (observed live). So the answers are awaited for only a
-/// while after the last switch, `stopWaiting(keyboardWindowID:)`.
+/// What is typed goes to the window the server has active, so the two must agree in the end, and
+/// not every switch gets an answer:
+///
+/// - Windows Server 2025 loses a switch it is told of while it makes another (observed live). It is
+///   told again.
+/// - Weston says which window is active when it next draws, whenever that is (observed live, and
+///   `rdp_rail_notify_window_zorder_change` in its rdprail.c). It has made the switch.
+/// - xrdp never says.
+///
+/// So the keyboard stays where the user put it, unless the server says otherwise.
 struct RDPRemoteAppFocus {
     /// How long a server has for its answer.
     static let timeToAnswer: Duration = .seconds(1)
 
-    /// The window the server has active. Where the server never names one, as xrdp does not, it is the
-    /// one the user turned to.
+    /// One of the user's.
+    private struct Switch {
+        var id: UInt32
+        /// Not told of a click, which it sees by itself.
+        var isTold: Bool
+    }
+
+    /// The window the server has active, by its word or, where that does not come, by what it was
+    /// told.
     private(set) var activeWindowID: UInt32?
     /// Whether the server says which window is active.
     private(set) var isNamedByServer = false
-    /// The windows the server was told to activate and has not answered for.
-    private var requestedWindowIDs: [UInt32] = []
+    /// The switches the server has not answered.
+    private var openSwitches: [Switch] = []
+    private var lostWindowID: UInt32?
     /// Whether the server was told that the keyboard left: whatever it says until it hears of the
     /// next window can be from before that.
     private var isAway = false
@@ -374,53 +430,75 @@ struct RDPRemoteAppFocus {
     fileprivate private(set) var followedWindowID: UInt32?
 
     mutating func serverActivated(_ id: UInt32?) {
-        // Windows repeats it with every change of its windows: nothing new.
-        guard id != activeWindowID || id.map(requestedWindowIDs.contains) == true else {
+        // Windows repeats it with every change of its windows: nothing new, nor an answer to a switch
+        // away and back.
+        guard id != activeWindowID else {
             return
         }
         activeWindowID = id
         isNamedByServer = isNamedByServer || id != nil
-        if let id, let answered = requestedWindowIDs.firstIndex(of: id) {
-            requestedWindowIDs.removeSubrange(...answered)
-        } else {
-            // The server's own choice, such as a dialog in front of the window asked for.
-            requestedWindowIDs = []
+        if let answered = openSwitches.firstIndex(where: { $0.id == id }) {
+            openSwitches.removeSubrange(...answered)
+            if let last = openSwitches.last, last.isTold, last.id != id {
+                lostWindowID = last.id
+            }
+        } else if id != nil {
+            // The server's own choice, such as a dialog in front of the window asked for. With none it
+            // answers that the keyboard left, which it had before.
+            openSwitches = []
         }
-        windowToActivate = requestedWindowIDs.isEmpty ? id : nil
+        windowToActivate = openSwitches.isEmpty ? id : nil
     }
 
     /// `activeWindowID` is the one that takes the keyboard for the server's active window.
     fileprivate mutating func userActivated(_ id: UInt32, activeWindowID: UInt32?, byClick: Bool) -> Bool {
         windowToActivate = nil
-        guard isAway || id != (requestedWindowIDs.last ?? activeWindowID) else {
+        guard isAway || id != (openSwitches.last?.id ?? activeWindowID) else {
             return false
         }
         isAway = false
-        // Also after a click, which the server may not answer either.
-        requestedWindowIDs.append(id)
+        openSwitches.append(Switch(id: id, isTold: !byClick))
         return !byClick
     }
 
     fileprivate var isWaiting: Bool {
-        !requestedWindowIDs.isEmpty
+        !openSwitches.isEmpty
     }
 
-    /// Takes what the server said by now for its answer to all switches. `keyboardWindowID` is the
-    /// window that takes the keyboard for the server's active one.
-    fileprivate mutating func stopWaiting(keyboardWindowID: UInt32?) {
-        guard let last = requestedWindowIDs.last else {
-            return
+    /// The window that is active once the server has done as the user did.
+    fileprivate var wantedWindowID: UInt32? {
+        openSwitches.last?.id ?? activeWindowID
+    }
+
+    /// With the server's word for one switch, a later one may be lost. If it is not, being told twice
+    /// changes nothing.
+    fileprivate mutating func takeLostSwitch() -> UInt32? {
+        defer { lostWindowID = nil }
+        return lostWindowID
+    }
+
+    /// Takes the user's last switch for made if the server was told, and has it told of a click it did
+    /// not follow. `keyboardWindowID` is the window that takes the keyboard for the server's active
+    /// one.
+    fileprivate mutating func timeToAnswerEnded(keyboardWindowID: UInt32?) -> UInt32? {
+        guard let last = openSwitches.last else {
+            return nil
         }
-        requestedWindowIDs = []
-        if !isNamedByServer {
-            activeWindowID = last
-        } else if keyboardWindowID != last {
-            windowToActivate = activeWindowID
+        openSwitches = []
+        guard keyboardWindowID != last.id else {
+            return nil
         }
+        // One that never says could have a menu open by the click, which this would close.
+        guard last.isTold || !isNamedByServer else {
+            openSwitches = [Switch(id: last.id, isTold: true)]
+            return last.id
+        }
+        activeWindowID = last.id
+        return nil
     }
 
     fileprivate mutating func keyboardLeft() -> UInt32? {
-        let id = requestedWindowIDs.last ?? activeWindowID
+        let id = wantedWindowID
         let isNamedByServer = isNamedByServer
         self = RDPRemoteAppFocus()
         self.isNamedByServer = isNamedByServer
@@ -437,7 +515,7 @@ struct RDPRemoteAppFocus {
     }
 
     fileprivate func isAnswered(byFrontWindow id: UInt32?) -> Bool {
-        requestedWindowIDs.isEmpty || requestedWindowIDs.last == id
+        openSwitches.isEmpty || openSwitches.last?.id == id
     }
 }
 
@@ -510,6 +588,7 @@ private enum WindowStyle {
     static let popup: UInt32 = 0x8000_0000
     /// Of a window without a parent it is the list of a combo box.
     static let child: UInt32 = 0x4000_0000
+    static let disabled: UInt32 = 0x0800_0000
     static let systemMenu: UInt32 = 0x0008_0000
     static let resizable: UInt32 = 0x0004_0000
     static let toolWindow: UInt32 = 0x0000_0080

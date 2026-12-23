@@ -421,9 +421,12 @@ controller goes by.
 - **Focus and order.** Input goes to the server's desktop, where another window may
   lie in front. When the user turns to a window, call `setActive(true, window:)`,
   and order the app's windows as `activeWindowChanged` and `windowOrderChanged` say.
-  Not every call gets an answer: Windows makes one switch of several quick ones,
-  and none to a window behind its modal dialog. A second or so after the last one,
-  go by the server's active window, as what is typed goes there. xrdp names none.
+  What is typed goes to the server's active window. Windows can lose a call that
+  comes while it makes another switch: once `activeWindowChanged` names the earlier
+  window, call again for the later one. It ignores a click on a window behind its
+  modal dialog, whose `style` has `WS_DISABLED` (0x0800_0000): leave the keyboard
+  where it was. Weston names the active window when it next draws, which can be much
+  later, and xrdp never does.
 - **The desktop.** While `desktopMonitoringChanged(isMonitored: false)` was the last
   word, there are no windows, and the user needs the desktop's picture.
 

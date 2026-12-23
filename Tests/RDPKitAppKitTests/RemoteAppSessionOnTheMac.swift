@@ -201,16 +201,21 @@ final class RemoteAppServerStandIn: RDPRemoteAppWindowServer {
     }
 }
 
-/// A server that activates windows as it likes: it takes its time, makes one of several switches it
-/// was asked for, refuses one to a window behind its modal dialog, and switches by itself.
+/// A server that activates windows as it likes, by itself too: one as Windows, which takes its time,
+/// loses a switch it is told of while it makes another and ignores a click on a window behind its
+/// modal dialog, or one as Weston, which says what it did only when it next draws.
 @MainActor
 struct SwitchingServer {
     enum Message {
         case activate(UInt32)
+        case click(UInt32)
         case deactivate
     }
 
     private let session: RemoteAppSessionOnTheMac
+    private let drawsSeldom: Bool
+    /// How long it goes on to draw.
+    private var drawing = Duration.zero
     private var state: UInt64
     private(set) var active: UInt32?
     /// Window 1 has a modal dialog, 2.
@@ -223,9 +228,11 @@ struct SwitchingServer {
     init(for session: RemoteAppSessionOnTheMac, seed: UInt64) throws {
         self.session = session
         state = seed
-        for id in windows {
-            try session.open(id == 2 ? remoteWindow(2, "Question", owner: 1, style: 0x800B_0000) : remoteWindow(id))
-        }
+        drawsSeldom = seed.isMultiple(of: 2)
+        try session.open(remoteWindow(1, style: 0x080F_0000))
+        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x800B_0000))
+        try session.open(remoteWindow(3))
+        try session.open(remoteWindow(4))
         active = 2
         session.handle(.activeWindowChanged(id: 2))
         _ = session.server.takeAsked()
@@ -249,7 +256,8 @@ struct SwitchingServer {
     }
 
     mutating func switchByItself() {
-        activate(someWindow())
+        let id = someWindow()
+        active = id == 1 ? 2 : id
         tell()
     }
 
@@ -264,7 +272,7 @@ struct SwitchingServer {
         deliver(all: true)
         try session.open(remoteWindow(nextID))
         windows.append(nextID)
-        activate(nextID)
+        active = nextID
         nextID += 1
         tell()
     }
@@ -281,17 +289,16 @@ struct SwitchingServer {
             }
             deliver(all: false)
             takeAsked()
-            // All it has got by then, with one answer.
-            if !received.isEmpty, random(6) == 0 {
-                for message in received {
-                    switch message {
-                    case let .activate(id): activate(id)
-                    case .deactivate: active = nil
-                    }
+            if drawsSeldom {
+                take()
+                if drawing > .zero {
+                    drawing -= slice
+                    say()
                 }
-                received = []
-                // At times it says nothing where nothing changed.
-                tell()
+            } else if !received.isEmpty, random(6) == 0 {
+                // All it has got by then, with one answer.
+                take()
+                say()
             }
         }
     }
@@ -307,13 +314,33 @@ struct SwitchingServer {
         }
     }
 
-    private mutating func activate(_ id: UInt32) {
-        if windows.contains(id), id != 1 || active == nil {
-            active = id == 1 ? 2 : id
+    private mutating func take() {
+        var before = active
+        for message in received {
+            switch message {
+            case let .activate(id):
+                if windows.contains(id), drawsSeldom || id != before {
+                    active = id
+                }
+            case let .click(id):
+                if windows.contains(id), id != 1 {
+                    active = id
+                }
+            case .deactivate:
+                active = nil
+                before = nil
+            }
         }
+        received = []
     }
 
+    /// It does something by itself, which it draws.
     private mutating func tell() {
+        drawing = .seconds(1)
+        say()
+    }
+
+    private mutating func say() {
         let delay = max(said.last?.after ?? .zero, .milliseconds(random(300)))
         said.append((delay, .activeWindowChanged(id: active)))
     }

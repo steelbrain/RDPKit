@@ -63,6 +63,8 @@ private final class Told<State> {
         window(3, "Program Manager", state: .hidden, size: (2560, 1440)),
         cloaked,
         window(5, "Minimized", state: .minimized),
+        window(6, size: (100, 0)),
+        window(7, size: (0, 100)),
     ]).presentations
 
     #expect(Set(shown.keys) == [1, 5])
@@ -340,6 +342,39 @@ private final class Told<State> {
     #expect(notepad.state.windowToActivate == 3)
 }
 
+/// The server can say again what it said before those switches, and as the keyboard comes back that
+/// it had left: neither is an answer.
+@Test func whatTheServerSaidBeforeASwitchIsNoAnswer() {
+    let notepad = Told(model([window(1), window(2)]))
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: false) })
+    #expect(notepad.asked { $0.windowBecameKey(1, byClick: false) })
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    notepad.state.apply(.activeWindowChanged(id: 2))
+    #expect(notepad.state.windowToActivate == nil)
+    #expect(notepad.asked { $0.takeLostSwitch() } == 1)
+    #expect(notepad.asked { $0.takeLostSwitch() } == nil)
+
+    #expect(notepad.asked { $0.keyboardLeft() } == 1)
+    notepad.state.apply(.activeWindowChanged(id: 1))
+    #expect(notepad.asked { $0.windowBecameKey(2, byClick: true) } == false)
+    notepad.state.apply(.activeWindowChanged(id: nil))
+    #expect(notepad.asked { $0.timeToAnswerEnded() } == 2)
+}
+
+/// A program with a search dialog open asks something: both its windows are disabled.
+@Test func theDialogInFrontOfADisabledWindowIsOneThatTakesInput() {
+    let disabled: (UInt32, UInt32) = (0x080F_0000, 0)
+    let state = model([
+        window(1, style: disabled),
+        window(2, "Find", owner: 1, style: disabled),
+        window(3, "Save?", owner: 1, style: Style.messageBox),
+    ], order: [2, 3, 1])
+    #expect(state.windowInstead(of: 1, byClick: false) == 3)
+    #expect(state.windowInstead(of: 2, byClick: false) == nil)
+    #expect(state.windowInstead(of: 3, byClick: true) == nil)
+}
+
 /// The window the user turns to has a dialog open, which the server activates in its place.
 @Test func theServerCanAnswerWithAnotherWindow() {
     let notepad = Told(model([window(1), window(2), window(3, owner: 2, style: Style.dialog)]))
@@ -435,6 +470,14 @@ private final class Told<State> {
     // Its answers, in turn, end where the user did.
     #expect(notepad.asked { $0.serverSays(true, isIn: true) })
     #expect(notepad.asked { $0.serverSays(false, isIn: true) })
+}
+
+/// The user restores a window as it goes to the Dock, and AppKit reports only that.
+@Test func aMinimizingAppKitDidNotReportIsNotAwaited() {
+    let notepad = Told(RDPRemoteAppMinimizing(isMinimized: false))
+    #expect(notepad.asked { $0.serverSays(true, isIn: true) })
+    #expect(notepad.asked { $0.windowChanged(to: false) })
+    #expect(notepad.asked { $0.windowChanged(to: true) })
 }
 
 // MARK: - The window with the desktop

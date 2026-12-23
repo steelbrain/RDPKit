@@ -228,9 +228,9 @@
   app's window with the desktop's picture while windows show and brings it back at a
   logon screen, a lock or an administrator prompt, follows a change of the screen,
   works without RDPGFX, and tells when the last window has been gone for a while.
-  The keyboard ends up where the server has it, also when the server leaves a
-  switch of the user's out. A window that hides as it is minimized, as all of
-  xrdp's do, stays in the Dock.
+  The server's active window has the keyboard, also where the server loses a switch
+  of the user's or does not say what it did. A window that hides as it is minimized,
+  as all of xrdp's do, stays in the Dock.
   It clips off the black that Windows Server 2025 sends outside a window's round
   corners, and gives windows the Mac's shadow, but for those whose pictures have
   transparency and bring their own.

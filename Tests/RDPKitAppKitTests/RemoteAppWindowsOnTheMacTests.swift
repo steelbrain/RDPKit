@@ -454,37 +454,115 @@ struct RemoteAppWindowsOnTheMac {
     @Test func theServersWordCountsWhereItMadeOneOfSeveralSwitches() throws {
         let session = RemoteAppSessionOnTheMac()
         defer { session.end() }
-        try session.open(remoteWindow(1))
-        try session.open(remoteWindow(2))
+        for id in 1 ... 3 as ClosedRange<UInt32> {
+            try session.open(remoteWindow(id))
+        }
         session.handle(.activeWindowChanged(id: 1))
         for id in [2, 1, 2] as [UInt32] {
             session.mac.choose(try #require(session.nsWindow(id)))
         }
         #expect(session.server.takeAsked() == ["activate 2", "activate 1", "activate 2"])
-        session.handle(.activeWindowChanged(id: 2))
+        // Window 3 stays on top, which may be from before the last switch.
+        session.handle(.activeWindowChanged(id: 2), .windowOrderChanged([3, 2, 1]))
         #expect(session.keyWindowID == 2)
+        #expect(session.shown == [2, 1, 3])
 
         session.mac.pass(.seconds(1))
-        session.handle(.windowOrderChanged([1, 2]), .activeWindowChanged(id: 1))
+        #expect(session.shown == [3, 2, 1])
+        session.handle(.windowOrderChanged([1, 2, 3]), .activeWindowChanged(id: 1))
         #expect(session.keyWindowID == 1)
-        #expect(session.shown == [1, 2])
+        #expect(session.shown == [1, 2, 3])
         #expect(session.server.asked.isEmpty)
     }
 
-    /// As Windows does with a window behind its modal dialog.
-    @Test func theMacGoesBackWhereTheServerDoesNotFollow() throws {
+    /// Told of a switch back while it makes one, Windows Server 2025 does not make that (observed
+    /// live).
+    @Test func theServerIsToldAgainOfASwitchItLost() throws {
         let session = RemoteAppSessionOnTheMac()
         defer { session.end() }
         try session.open(remoteWindow(1))
-        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x800B_0000))
+        try session.open(remoteWindow(2))
+        session.handle(.activeWindowChanged(id: 1))
+        session.mac.choose(try #require(session.nsWindow(2)))
+        session.mac.choose(try #require(session.nsWindow(1)))
+        #expect(session.server.takeAsked() == ["activate 2", "activate 1"])
         session.handle(.activeWindowChanged(id: 2))
-        session.mac.click(try #require(session.nsWindow(1)))
         #expect(session.keyWindowID == 1)
+        #expect(session.server.takeAsked() == ["activate 1"])
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+        #expect(session.server.asked.isEmpty)
+    }
+
+    /// Weston says which window is active when it next draws (observed live): until then neither the
+    /// user's switch nor the order of the windows is undone.
+    @Test func aServerThatSaysNothingHasMadeTheSwitch() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        for id in 1 ... 3 as ClosedRange<UInt32> {
+            try session.open(remoteWindow(id))
+        }
+        session.handle(.windowOrderChanged([1, 2, 3]), .activeWindowChanged(id: 1))
+        session.mac.choose(try #require(session.nsWindow(2)))
+        session.mac.pass(.seconds(5))
+        #expect(session.keyWindowID == 2)
+        #expect(session.shown == [2, 1, 3])
+        session.mac.choose(try #require(session.nsWindow(1)))
+        #expect(session.server.takeAsked() == ["activate 2", "activate 1"])
+        session.handle(.windowOrderChanged([1, 3, 2]), .activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+        #expect(session.shown == [1, 3, 2])
+    }
+
+    /// The server sees a click by itself, but need not follow it.
+    @Test func theServerIsToldOfAClickItDoesNotFollow() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2))
+        session.handle(.activeWindowChanged(id: 1))
+        session.mac.click(try #require(session.nsWindow(2)))
         session.mac.pass(.milliseconds(900))
-        #expect(session.keyWindowID == 1)
+        #expect(session.server.asked.isEmpty)
         session.mac.pass(.milliseconds(100))
+        #expect(session.server.takeAsked() == ["activate 2"])
+        session.mac.pass(.seconds(5))
         #expect(session.keyWindowID == 2)
         #expect(session.server.asked.isEmpty)
+        // What it says from then on counts.
+        session.handle(.windowOrderChanged([1, 2]))
+        #expect(session.shown == [1, 2])
+    }
+
+    /// Windows ignores a click on a window behind its modal dialog, and says nothing (observed live).
+    @Test func aWindowBehindItsDialogLeavesItTheKeyboard() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        let settings = session.appWindow()
+        try session.open(remoteWindow(1, style: 0x080F_0000))
+        try session.open(remoteWindow(2, "Question", owner: 1, style: 0x880B_0000))
+        try session.open(remoteWindow(3, "Really?", owner: 2, style: 0x800B_0000))
+        // Of the same program, but with no dialog of its own.
+        try session.open(remoteWindow(4, style: 0x080F_0000))
+        session.handle(.windowOrderChanged([3, 2, 1, 4]), .activeWindowChanged(id: 3))
+        for id in [1, 2, 4] as [UInt32] {
+            session.mac.click(try #require(session.nsWindow(id)))
+            #expect(session.keyWindowID == 3)
+            #expect(session.shown == [3, 2, 1, 4])
+        }
+        session.mac.choose(try #require(session.nsWindow(1)))
+        #expect(session.keyWindowID == 3)
+        // The program can turn to it all the same.
+        session.handle(.activeWindowChanged(id: 1))
+        #expect(session.keyWindowID == 1)
+        session.handle(.activeWindowChanged(id: 3))
+        #expect(session.keyWindowID == 3)
+        #expect(session.server.asked.isEmpty)
+
+        session.mac.choose(settings)
+        session.mac.click(try #require(session.nsWindow(1)))
+        #expect(session.keyWindowID == 3)
+        #expect(session.server.takeAsked() == ["deactivate 3", "activate 3"])
     }
 
     /// xrdp says nothing of its active window: it is where the user turned, or AppKit for them.
@@ -509,8 +587,9 @@ struct RemoteAppWindowsOnTheMac {
     }
 
     /// Whatever the server does with the user's switches and whatever it does by itself: once it is
-    /// quiet for as long as it has for an answer, the Mac has the keyboard where the server has it.
-    @Test(arguments: 5 ..< 9 as Range<UInt64>)
+    /// quiet for a while, the Mac has the keyboard where the server has it. Every other server is one
+    /// that need not say so.
+    @Test(arguments: [5, 6, 13, 14] as [UInt64])
     func inTheEndTheKeyboardIsWhereTheServerHasIt(seed: UInt64) throws {
         let session = RemoteAppSessionOnTheMac()
         defer { session.end() }
@@ -523,7 +602,7 @@ struct RemoteAppWindowsOnTheMac {
             case 3:
                 let id = server.someWindow()
                 session.mac.click(try #require(session.nsWindow(id)))
-                server.receive(.activate(id))
+                server.receive(.click(id))
             case 4:
                 server.switchByItself()
             case 5 where server.random(4) == 0:
@@ -785,11 +864,50 @@ struct RemoteAppWindowsOnTheMac {
         #expect(window.isOpaque == false)
         #expect(window.backgroundColor == .clear)
         #expect(window.collectionBehavior.contains(.participatesInCycle))
-        let outside = CGRect(x: -500, y: -500, width: 800, height: 600)
+        // AppKit would put it below the menu bar.
+        let outside = CGRect(x: 0, y: 100_000, width: 800, height: 600)
         #expect(window.constrainFrameRect(outside, to: NSScreen.screens.first) == outside)
         // An assistive app closes it, say.
         #expect(window.delegate?.windowShouldClose?(window) == false)
         #expect(session.server.asked == ["close 1"])
+    }
+}
+
+/// A frame clock's test counts the screen changes posted, by this one too: they run in turn.
+extension FramePresentationClockPublishingTests {
+    /// The screen the windows show on, before it changed its size.
+    private final class SmallerScreen: NSScreen {
+        override var visibleFrame: NSRect {
+            NSRect(x: 0, y: 0, width: 1_000, height: 700)
+        }
+
+        override var backingScaleFactor: CGFloat {
+            1
+        }
+
+        override var deviceDescription: [NSDeviceDescriptionKey: Any] {
+            [NSDeviceDescriptionKey("NSScreenNumber"): NSNumber(value: CGMainDisplayID())]
+        }
+    }
+
+    @Test(.enabled(if: hasScreen)) func theAppIsToldOfTheDesktopForAScreenThatChanged() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        var asked: [RDPDisplayRequest] = []
+        session.windows.onDisplayChange = { asked.append($0) }
+        func screenChanges() {
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        }
+        screenChanges()
+        #expect(session.windows.desktop == nil)
+        let first = session.windows.show(on: SmallerScreen())
+        #expect(session.windows.desktop == first)
+        screenChanges()
+        let desktop = try #require(session.windows.desktop)
+        #expect(asked == [desktop])
+        #expect(desktop != first)
+        screenChanges()
+        #expect(asked.count == 1)
     }
 }
 #endif
