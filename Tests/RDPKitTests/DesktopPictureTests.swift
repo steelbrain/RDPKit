@@ -86,7 +86,7 @@ func aPartOfStagedVideoShowsOnlyWhereItIsCopied(inWindow: Bool, changed: RDPGFXR
         ],
     ])
 
-    #expect(session.failures == [])
+    #expect(session.failures == [] && !session.asksForKeyframe)
     #expect(session.pictures.map(\.frame.contentKind) == [.video, .video, .video, .video])
     #expect(session.pictures.last?.isGrey(50, 0, 0) == true)
 }
@@ -145,6 +145,87 @@ func stagedVideoLeavesWhatEarlierVideoShows(copied: String) throws {
     #expect(session.failures == [])
     let desktop = try #require(session.pictures.last)
     #expect([0, 31, 32, 48, 55, 63].allSatisfy { desktop.isGrey(200, $0, $0) })
+}
+
+/// What reads a surface between two copies that bring a frame's video to it gets what the first
+/// brought, not the second, whose pixels come later.
+@Test(arguments: ["a window", "the cache", "itself"])
+func aSurfaceReadBetweenStagedCopiesHasTheFirstsPixels(reader: String) throws {
+    let units = try greys(100, 200)
+    let left = RDPGFXRect16(left: 0, top: 0, right: 8, bottom: 64)
+    let rest = RDPGFXRect16(left: 8, top: 0, right: 64, bottom: 64)
+    let part = RDPGFXRect16(left: 16, top: 0, right: 32, bottom: 64)
+    let read = switch reader {
+    case "a window": [copySurface(1, to: 3, part, at: [(16, 0)])]
+    case "the cache": [cache(1, slot: 5, part), restore(slot: 5, to: 3, at: [(16, 0)])]
+    default: [copySurface(1, to: 1, part, at: [(0, 0)])]
+    }
+    let session = try show([
+        [
+            resetGraphics(width: 64, height: 64),
+            createSurface(1, width: 64, height: 64),
+            mapToOutput(1),
+            createSurface(3, width: 64, height: 64),
+            mapToWindow(surface: 3, window: 5, width: 64, height: 64),
+            fill(3, [10, 10, 10, 0xFF]),
+            createSurface(9, width: 64, height: 64),
+            video(9, units[0]),
+            copySurface(9, to: 1, .square64, at: [(0, 0)]),
+        ],
+        [video(9, units[1]), copySurface(9, to: 1, left, at: [(0, 0)])] + read + [copySurface(9, to: 1, rest, at: [(8, 0)])],
+    ])
+
+    #expect(session.failures == [])
+    let desktop = try #require(session.pictures.last { $0.frame.windowMapping == nil })
+    #expect(desktop.isGrey(200, 24, 32) && desktop.isGrey(200, 48, 32))
+    #expect(desktop.isGrey(reader == "itself" ? 100 : 200, 4, 32))
+    if reader != "itself" {
+        let window = try #require(session.pictures.last { $0.frame.windowMapping != nil })
+        #expect(window.isGrey(100, 24, 32) && window.isGrey(10, 48, 32))
+    }
+}
+
+/// gnome-remote-desktop's frames, each of the rectangles that changed in a copy of its own, for
+/// longer than a surface's video is held: the decoder gets them all as the desktop's video, and
+/// nothing asks for a keyframe.
+@Test func stagedVideoGoesOnWithoutAKeyframe() throws {
+    let count = RDPGFXSurfaceCompositor.maximumHeldVideoCount * 2 + 8
+    let lumas = (0 ..< count).map { UInt8(40 + $0 % 5 * 40) }
+    let units = try encodeH264AnnexB(frames: lumas.map { (luma: $0, chroma: 128) }, width: 64, height: 64, usingSoftwareEncoder: true)
+    // Every frame changes the first of these, and others too.
+    let corners = [
+        RDPGFXRect16(left: 0, top: 0, right: 32, bottom: 32),
+        RDPGFXRect16(left: 32, top: 0, right: 64, bottom: 32),
+        RDPGFXRect16(left: 0, top: 32, right: 32, bottom: 64),
+        RDPGFXRect16(left: 32, top: 32, right: 64, bottom: 64),
+    ]
+    var wanted = Array(repeating: UInt8(0), count: corners.count)
+    var pictures: [[UInt8]] = []
+    var frames: [[Data]] = []
+    for (index, unit) in units.enumerated() {
+        var messages: [Data] = []
+        if index == 0 {
+            messages = [resetGraphics(width: 64, height: 64), createSurface(1, width: 64, height: 64), mapToOutput(1)]
+            messages.append(createSurface(9, width: 64, height: 64))
+        }
+        messages.append(video(9, unit))
+        for (number, corner) in corners.enumerated() where index % (number + 1) == 0 {
+            wanted[number] = lumas[index]
+            messages.append(copySurface(9, to: 1, corner, at: [(corner.left, corner.top)]))
+        }
+        pictures.append(wanted)
+        frames.append(messages)
+    }
+    let session = try show(frames)
+
+    #expect(session.failures == [] && !session.asksForKeyframe)
+    #expect(session.snapshots.count == count)
+    #expect(session.snapshots.allSatisfy { $0.contentKind == .video && $0.surfaceID == 1 })
+    #expect(session.pictures.count == count)
+    for (index, (picture, wanted)) in zip(session.pictures, pictures).enumerated() {
+        let isRight = zip(corners, wanted).allSatisfy { picture.isGrey(Int($1), Int($0.left) + 16, Int($0.top) + 16) }
+        #expect(isRight, "frame \(index)")
+    }
 }
 
 /// A surface keeps its size when it gets part of a larger update, and so its scale and its

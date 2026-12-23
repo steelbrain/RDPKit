@@ -112,6 +112,10 @@ struct RDPPendingGraphicsUpdates {
         if let surfaceID = update.writtenSurfaceID {
             stagings[surfaceID] = nil
         }
+        // What a later copy added to the staged video before this one, this one would read too.
+        if let surfaceID = update.readSurfaceID {
+            stagings[surfaceID] = nil
+        }
         add(update, 1)
         inWireOrder.append(update)
     }
