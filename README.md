@@ -258,6 +258,7 @@ configuration.desktopWidth = UInt16(desktop.width)
 configuration.desktopHeight = UInt16(desktop.height)
 configuration.scaleFactors = desktop.scaleFactors
 windows.onFinish = { [weak windows] in
+    // `onEnd` is not called for a session the app cancels.
     session.cancel()
     windows?.reset()
 }
@@ -309,7 +310,9 @@ goes, though its program runs on.
 
 The app's delegate has two answers to give. The Dock icon brings back minimized
 windows, and an app that quits with its last window must not while a session
-runs: AppKit asks between a program's splash screen and its main window too.
+runs: AppKit asks between a program's splash screen and its main window too. It
+asks only as a window closes, and the last one is gone by the time a session
+ends in `onFinish`, so there such an app calls `NSApp.terminate(_:)` itself.
 
 ```swift
 func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
