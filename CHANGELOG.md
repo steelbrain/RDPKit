@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.1
+
 - `RDPRemoteAppWindowsController` leaves the mouse to what is behind a remote
   window that Windows clicks through, one with both `WS_EX_LAYERED` and
   `WS_EX_TRANSPARENT`. Windows Server 2025 can lay such a window, all clear,
