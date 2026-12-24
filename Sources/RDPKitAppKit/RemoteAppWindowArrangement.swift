@@ -16,6 +16,8 @@ struct RDPRemoteAppWindowPresentation: Equatable {
     /// How round the server draws the window's corners, in points; 0 for square ones, and for a
     /// server that sends what is outside them clear.
     var cornerRadius: CGFloat = 0
+    /// Whether the mouse goes to what is behind the window, as in Windows.
+    var isClickedThrough = false
 
     /// Whether the user is to see the window even while the server sends no picture of it: a
     /// program's window or a dialog, which may wait for an answer. Not a menu, nor a helper of
@@ -178,7 +180,8 @@ struct RDPRemoteAppWindowArrangement {
             isListed: window.hasTaskbarButton && parentID == nil && !isPopup
                 && window.extendedStyle & (WindowStyle.toolWindow | WindowStyle.noActivate) == 0,
             isMinimized: window.showState == .minimized || hiddenAsMinimized.contains(window.id),
-            cornerRadius: cornerRadius(of: window)
+            cornerRadius: cornerRadius(of: window),
+            isClickedThrough: window.extendedStyle & WindowStyle.clickedThrough == WindowStyle.clickedThrough
         )
     }
 
@@ -659,5 +662,7 @@ private enum WindowStyle {
     static let minimizable: UInt32 = 0x0002_0000
     static let toolWindow: UInt32 = 0x0000_0080
     static let noActivate: UInt32 = 0x0800_0000
+    /// Layered and transparent: Windows clicks through a window only if it is both.
+    static let clickedThrough: UInt32 = 0x0008_0020
 }
 #endif

@@ -171,6 +171,18 @@ private final class Told<State> {
     #expect(shown[2]?.isListed == false)
 }
 
+/// Windows clicks through a window only if it is layered and transparent, not one that is either.
+@Test func onlyLayeredTransparentWindowsLeaveTheMouseToTheOnesBehind() {
+    let shown = model([
+        window(1),
+        window(2, "Faded", style: (0x000F_0000, 0x0008_0000)),
+        window(3, style: Style.toolTip),
+        window(4, style: (0x9400_0000, 0x0028_00A8)),
+    ]).presentations
+
+    #expect(shown.filter(\.value.isClickedThrough).map(\.key) == [4])
+}
+
 /// What Windows Server 2025 and xrdp sent of windows of each kind (live, 2026-12-22): never whether one
 /// has a caption, so dialogs without a close box look like menus but for their title.
 @Test func onlyMenusAndTheLikeLeaveTheKeyboardWithTheirWindow() {

@@ -95,6 +95,22 @@ struct RemoteAppWindowsOnTheMac {
         #expect(session.inputView(1)?.tracksPointerWithoutKeyWindow == false)
     }
 
+    /// Such as the snap layouts of Windows Server 2025, which lie clear over the top of the screen
+    /// while a window is dragged (live, 2026-12-24).
+    @Test func aWindowThatWindowsClicksThroughLeavesTheMouseToTheOnesBehind() throws {
+        let session = RemoteAppSessionOnTheMac()
+        defer { session.end() }
+        try session.open(remoteWindow(1))
+        try session.open(remoteWindow(2, "", style: 0x9400_0000, extendedStyle: 0x0028_00A8))
+        #expect(session.nsWindow(1)?.ignoresMouseEvents == false)
+        #expect(session.nsWindow(2)?.ignoresMouseEvents == true)
+        // A program can change it at any time.
+        session.handle(.windowUpdated(remoteWindow(2, "", style: 0x9400_0000, extendedStyle: 0x0028_0088)))
+        #expect(session.nsWindow(2)?.ignoresMouseEvents == false)
+        session.handle(.windowUpdated(remoteWindow(1, extendedStyle: 0x0008_0020)))
+        #expect(session.nsWindow(1)?.ignoresMouseEvents == true)
+    }
+
     @Test func theWindowMenuListsMainWindowsUnderTheirTitles() throws {
         let session = RemoteAppSessionOnTheMac()
         let menu = NSMenu(title: "Window")

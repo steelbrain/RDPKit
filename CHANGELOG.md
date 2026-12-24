@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `RDPRemoteAppWindowsController` leaves the mouse to what is behind a remote
+  window that Windows clicks through, one with both `WS_EX_LAYERED` and
+  `WS_EX_TRANSPARENT`. Windows Server 2025 can lay such a window, all clear,
+  over the top 360 points of the screen while a RemoteApp window is dragged by
+  its title bar (observed live once in three drags); until it went, clicks
+  there reached none of the Mac's windows below it.
+
 ## 0.11.0
 
 ### Compatibility and fixes

@@ -18,7 +18,8 @@ class RDPRemoteAppNSWindow: NSWindow {
         super.init(contentRect: .zero, styleMask: [.borderless, .miniaturizable], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         tabbingMode = .disallowed
-        // What the remote window leaves clear shows what is behind it, and still takes the mouse.
+        // What the remote window leaves clear shows what is behind it, and still takes the mouse,
+        // unless Windows clicks through all of the window.
         isOpaque = false
         backgroundColor = .clear
         ignoresMouseEvents = false
@@ -171,6 +172,7 @@ final class RDPRemoteAppWindowPresenter: NSObject, NSWindowDelegate {
         self.remoteWindow = remoteWindow
         window.takesKeyboard = !presentation.isPopup
         window.isMaximized = remoteWindow.showState == .maximized
+        window.ignoresMouseEvents = presentation.isClickedThrough
         inputView.tracksPointerWithoutKeyWindow = presentation.isPopup
         if window.title != presentation.title {
             window.title = presentation.title
